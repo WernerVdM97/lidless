@@ -216,6 +216,7 @@ class InstallTest(InstallCase):
     self.assertIn("--uninstall", out)
     self.assertEqual(self.files(), [])
 
+  @unittest.skipUnless(shutil.which("curl"), "needs curl")
   def test_the_download_path_and_latest_tag_through_file_urls(self):
     web = os.path.join(self.home, "web")
     os.makedirs(os.path.join(web, "archive"))
@@ -229,6 +230,7 @@ class InstallTest(InstallCase):
     self.assertEqual(os.readlink(os.path.join(self.data, "current")), "v2.0.0")
     self.assertIn("downloading", out)
 
+  @unittest.skipUnless(shutil.which("curl"), "needs curl")
   def test_no_release_and_no_ref_says_how_to_continue(self):
     web = os.path.join(self.home, "web")
     os.makedirs(web)
