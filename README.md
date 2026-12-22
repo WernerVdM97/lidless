@@ -1,6 +1,8 @@
 <div align="center">
 
-<h1>👁️<br>lidless</h1>
+<img src="docs/assets/eye.gif" alt="A pixel eye with a slit pupil, looking left and right" width="270">
+
+<h1>lidless</h1>
 
 **The eye that never sleeps on your git repos.**
 
