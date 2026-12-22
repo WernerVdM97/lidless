@@ -18,6 +18,7 @@ worktrees lie about. The dict `scan` fills:
   ci prs mine fail                    from github.py
   error                               why it could not be read, or ""
 """
+import glob
 import os
 import queue
 import re
@@ -27,12 +28,12 @@ from collections import namedtuple
 
 TIMEOUT = 60
 # git shrugs these off with exit status 0, but they mean that something was not read
-_ALARMS = ("could not open directory", "ignoring broken ref", "unable to access")
+_ALARMS = ("could not open directory", "ignoring broken ref", "ignoring ref with broken name", "unable to access")
 # they would point every command at one repo when lidless runs from a git hook
 _LOCAL = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY",
           "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_PREFIX", "GIT_CEILING_DIRECTORIES")
 # status may not refresh the index, nothing may start a daemon, ask for a password or print signatures
-_ALWAYS = ("-c", "core.fsmonitor=false", "-c", "log.showSignature=false")
+_ALWAYS = ("-c", "core.fsmonitor=false", "-c", "log.showSignature=false", "-c", "log.mailmap=false")
 SKIP = {"node_modules", ".git", ".cache", ".Trash"}
 TRUNK = {"main", "master", "develop", "dev", "trunk"}
 LETTER = {"feature": "F", "feat": "F", "hotfix": "H", "bugfix": "B", "fix": "B", "review": "R",
@@ -50,6 +51,8 @@ Found = namedtuple("Found", "path error name nested", defaults=("", "", False))
 def git(d, *args, lax=False):
   env = {k: v for k, v in os.environ.items() if k not in _LOCAL}
   env.update(GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0", GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="none", LC_ALL="C")
+  if _module(d):
+    env["GIT_WORK_TREE"] = d  # its own one is gone, and git would refuse to start
   try:
     p = subprocess.run(("git", "-C", d) + _ALWAYS + args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                        stderr=subprocess.PIPE, env=env, timeout=TIMEOUT)
@@ -87,11 +90,36 @@ def _bare(d):
   return os.path.isfile(os.path.join(d, "HEAD")) and all(os.path.isdir(os.path.join(d, n)) for n in ("objects", "refs"))
 
 
+def _module(d):
+  """Is d the git dir of a submodule: <git dir>/modules/<name>."""
+  sep = os.sep + "modules" + os.sep
+  return sep in d and os.path.isfile(os.path.join(d, "HEAD")) and os.path.isfile(os.path.join(d.rpartition(sep)[0], "HEAD"))
+
+
+def _modules(common):
+  """The checkout, or without one the git dir, of every submodule this git dir keeps. A branch without
+  the submodule, or `submodule deinit`, takes the checkout away and leaves the commits."""
+  out = []
+  for top in [os.path.join(common, "modules")] + glob.glob(os.path.join(glob.escape(common), "worktrees", "*", "modules")):
+    for d, dirs, _ in os.walk(top):
+      if _bare(d):
+        dirs[:] = []  # the ones inside it are its own
+        at = re.search(r"^\s*worktree\s*=\s*(.+?)\s*$", _read(os.path.join(d, "config")), re.M)
+        at = os.path.normpath(os.path.join(d, at[1].strip('"'))) if at else ""
+        out.append((os.path.relpath(d, top), at if at and os.path.exists(os.path.join(at, ".git")) else d))
+  return out
+
+
 def locate(d):
   """(repo path, shared git dir, error) when d is a checkout or a bare repo, else None."""
   dot = os.path.join(d, ".git")
   if os.path.isdir(dot):
-    return (d, os.path.realpath(dot), "") if os.path.isfile(os.path.join(dot, "HEAD")) else None
+    if os.path.isfile(os.path.join(dot, "HEAD")):
+      return d, os.path.realpath(dot), ""
+    try:
+      return (d, os.path.realpath(dot), "its .git folder has no HEAD") if os.listdir(dot) else None
+    except OSError:
+      return d, os.path.realpath(dot), "no permission to read its .git folder"
   if os.path.isfile(dot):
     text = _read(dot)
     own = os.path.realpath(os.path.join(d, text[len("gitdir:"):].strip())) if text.startswith("gitdir:") else ""
@@ -159,6 +187,14 @@ def discover(roots, depth=4, skip=()):
           found[d] = Found(d, "no permission to look inside", os.path.basename(d))
       except OSError:
         pass  # gone since it was listed
+  todo = [(common, f) for common, f in found.items() if not f.error]
+  while todo:
+    common, f = todo.pop()
+    for name, d in _modules(common):
+      own = os.path.realpath(d) if _module(d) else locate(d)[1]
+      if own not in found:
+        found[own] = Found(d, "", os.path.join(f.name, name), True)
+        todo.append((own, found[own]))
   return sorted(found.values(), key=lambda f: f.name.lower())
 
 
@@ -243,7 +279,10 @@ def _scan(r, emails):
     r["host"], r["owner"], r["repo"] = web(maybe(p, "remote", "get-url", "origin" if "origin" in remotes else remotes[0]))
     r["web"] = "https://%s/%s/%s" % (r["host"], r["owner"], r["repo"]) if r["host"] else ""
   r["remote"] = bool(git(p, "for-each-ref", "--count=1", "refs/remotes"))
-  mine = [maybe(p, "config", "--get-all", k + ".email") for k in ("user", "author", "committer")]
+  where = [p]
+  if maybe(p, "config", "--type=bool", "extensions.worktreeConfig") == "true":  # each may have its own
+    where += [w for w in re.findall(r"^worktree (.+)$", maybe(p, "worktree", "list", "--porcelain"), re.M)[1:] if os.path.isdir(w)]
+  mine = [maybe(d, "config", "--get-all", k + ".email") for d in where for k in ("user", "author", "committer")]
   mine += [os.environ.get(k, "") for k in ("GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL", "EMAIL")]
   r["me"] = sorted({e.lower() for e in " ".join(mine).split() + list(emails)})
 
@@ -269,7 +308,11 @@ def _scan(r, emails):
   for i, block in enumerate(git(p, "worktree", "list", "--porcelain").strip().split("\n\n")):
     kv = dict((line.split(" ", 1) + [""])[:2] for line in block.split("\n"))
     d = p if i == 0 else kv.get("worktree", "")
-    if "bare" in kv:
+    if "bare" in kv or i == 0 and _module(p):  # no checkout, but its HEAD may stand on a commit of its own
+      oid = "" if maybe(p, "symbolic-ref", "--quiet", "HEAD") else maybe(p, "rev-parse", "--verify", "--quiet", "HEAD")
+      if oid:
+        own, other = unpushed(r, oid)
+        r["trees"].append(_item("tree", "HEAD", letter="W", oid=oid, commit=own, other=other))
       continue
     if i and not os.path.exists(os.path.join(d, ".git")):
       # moved by hand, so its files are somewhere unseen; its commits are still here to count

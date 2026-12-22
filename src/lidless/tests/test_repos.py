@@ -110,6 +110,16 @@ class WorkHereOnly(Case):
     self.git("app", "config", "author.email", "old@example.invalid")
     self.assertEqual(self.scan()["commit"], 2)
 
+  def test_an_identity_of_one_worktree_and_a_mailmap(self):
+    self.clone()
+    self.git("app", "config", "extensions.worktreeConfig", "true")
+    self.git("app", "worktree", "add", "-q", "-b", "wt", "../wt")
+    self.git("wt", "config", "--worktree", "user.email", "other@example.invalid")
+    self.commit("wt", author="Me <other@example.invalid>")
+    self.assertEqual(self.scan()["commit"], 1)
+    self.git("app", "config", "mailmap.file", self.write(".", "map", "Me <canon@example.invalid> <other@example.invalid>\n"))
+    self.assertEqual(self.scan()["commit"], 1)
+
   def test_a_merge_counts_when_it_holds_a_resolution(self):
     self.clone()
     for b in ("one", "two"):
@@ -139,6 +149,22 @@ class WorkHereOnly(Case):
     self.commit("app/deps/lib")
     self.git("app/deps/lib", "checkout", "-q", "main")
     self.assertEqual([(r["name"], r["n"]) for r in repos.load([self.at])], [("app/deps/lib", 1), ("app", 0), ("lib", 0)])
+
+  def test_work_in_a_submodule_without_a_checkout(self):
+    self.clone("lib")
+    self.clone("app")
+    self.git("app", "submodule", "--quiet", "add", os.path.join(self.top, "remotes", "lib.git"), "deps/lib")
+    self.git("app", "commit", "-q", "-m", "add lib")
+    self.publish("app", "main")
+    self.git("app/deps/lib", "checkout", "-q", "--detach")
+    self.commit("app/deps/lib")
+    expect = [("app/deps/lib", 1, ""), ("app", 0, ""), ("lib", 0, "")]
+    os.rename(os.path.join(self.at, "app/deps"), os.path.join(self.top, "gone"))
+    # the missing folder itself is an edit of app
+    self.assertEqual([(r["name"], r["n"], r["error"]) for r in repos.load([self.at])], [("app", 1, "")] + expect[:1] + expect[2:])
+    os.rename(os.path.join(self.top, "gone"), os.path.join(self.at, "app/deps"))
+    self.git("app", "submodule", "--quiet", "deinit", "-f", "deps/lib")
+    self.assertEqual([(r["name"], r["n"], r["error"]) for r in repos.load([self.at])], expect)
 
   def test_a_clone_inside_an_ignored_folder(self):
     self.clone("app")
@@ -245,6 +271,27 @@ class Unreadable(Case):
         f.write(was)
     self.assertEqual(self.scan()["error"], "")
 
+  def test_a_copy_of_a_ref_by_a_file_sync(self):
+    self.clone()
+    self.git("app", "branch", "work")
+    refs = os.path.join(self.at, "app", ".git", "refs", "heads")
+    os.rename(os.path.join(refs, "work"), os.path.join(refs, "work 2"))
+    self.assertIn("broken name", self.scan()["error"])
+
+  def test_a_damaged_git_folder(self):
+    self.clone()
+    os.remove(os.path.join(self.at, "app", ".git", "HEAD"))
+    os.makedirs(os.path.join(self.at, "empty", ".git"))
+    self.assertEqual([(r["name"], r["error"]) for r in repos.load([self.at])], [("app", "its .git folder has no HEAD")])
+
+  @unittest.skipIf(os.geteuid() == 0, "root may read everything")
+  def test_a_git_folder_without_permission(self):
+    self.clone()
+    path = os.path.join(self.at, "app", ".git")
+    os.chmod(path, 0)
+    self.addCleanup(os.chmod, path, 0o700)
+    self.assertIn("no permission", repos.load([self.at])[0]["error"])
+
   def test_a_bug_in_reading_is_an_error_too(self):
     self.clone()
     with mock.patch.object(repos, "changes", side_effect=TypeError("oops")):
@@ -285,6 +332,16 @@ class BareLayout(Case):
     sh(self.at, "git", "clone", "-q", "--bare", "app", "copy.git")
     # it has a remote but no tracking refs, so nothing here can say its commit was pushed
     self.assertEqual([(r["name"], r["commit"]) for r in repos.load([self.at])], [("copy.git", 1), ("app", 0)])
+
+  def test_a_bare_repo_whose_head_stands_alone(self):
+    self.clone()
+    oid = self.commit("app")
+    sh(self.at, "git", "clone", "-q", "--bare", "app", "copy")
+    self.git("copy", "update-ref", "refs/remotes/origin/main", oid + "~1")
+    self.git("copy", "update-ref", "--no-deref", "HEAD", oid)
+    for b in ("main", "develop"):
+      self.git("copy", "update-ref", "-d", "refs/heads/" + b)
+    self.assertEqual([(r["name"], r["commit"]) for r in repos.load([os.path.join(self.at, "copy")])], [("copy", 1)])
 
   def test_a_worktree_of_a_bare_repo_without_the_suffix(self):
     self.clone()
