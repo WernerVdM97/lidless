@@ -1,4 +1,7 @@
+import os
+import tempfile
 import unittest
+from unittest import mock
 
 from lidless import views
 from lidless.glyphs import TIERS
@@ -114,6 +117,14 @@ class Words(unittest.TestCase):
     self.assertEqual([views.human(n) for n in (0, 999, 1500, 5 << 20, 3 << 30, 40 << 30)], ["0B", "999B", "1K", "5M", "3.0G", "40G"])
     self.assertEqual([views.ago(NOW - s, NOW) for s in (5, 120, 7200, 86400, 86400 * 20)], ["now", "2m", "2h", "1d", "2w"])
     self.assertEqual(views.ago(None), "never")
+
+  def test_home_is_a_tilde_even_through_a_link(self):
+    with tempfile.TemporaryDirectory() as top:
+      os.makedirs(os.path.join(top, "real", "code"))
+      os.symlink("real", os.path.join(top, "me"))
+      with mock.patch.dict(os.environ, HOME=os.path.join(top, "me")):
+        self.assertEqual([views.home(os.path.join(top, "me", "code")), views.home(os.path.realpath(os.path.join(top, "me", "code"))), views.home(top + "/meet")],
+                         ["~/code", "~/code", top + "/meet"])
 
   def test_a_tile_says_what_is_wrong(self):
     self.assertIn("unsafe repository", text(state([repo("a", [], error="fatal: unsafe repository")])))

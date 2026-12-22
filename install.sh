@@ -12,7 +12,8 @@ main() {
 
   local url_base="${LIDLESS_URL_BASE:-https://github.com/$OWNER/$REPO/archive}"
   local api_base="${LIDLESS_API_BASE:-https://api.github.com/repos/$OWNER/$REPO}"
-  local data="${XDG_DATA_HOME:-$HOME/.local/share}/lidless"
+  local data="$HOME/.local/share/lidless"
+  case "${XDG_DATA_HOME:-}" in /*) data="$XDG_DATA_HOME/lidless" ;; esac  # a relative one is invalid
   local bin="$HOME/.local/bin"
   local ref="" uninstall=0
 
@@ -32,10 +33,16 @@ main() {
   fi
 
   check_prereqs
-  local tmp
+  if { [ -e "$bin/lidless" ] || [ -L "$bin/lidless" ]; } && ! ours "$data" "$bin/lidless"; then
+    die "$bin/lidless exists and is not a link this installer made; move it away and re-run"
+  fi
+  if [ ! -f "$data/.installer" ] && [ -n "$(ls -A "$data" 2>/dev/null)" ]; then
+    die "$data exists and this installer did not make it; move it away and re-run"
+  fi
+  local tmp stage="$data/.new.$$"
   tmp="$(mktemp -d "${TMPDIR:-/tmp}/lidless-install.XXXXXX")"
   # shellcheck disable=SC2064
-  trap "rm -rf '$tmp'" EXIT
+  trap "rm -rf '$tmp' '$stage'" EXIT
 
   local tarball
   if [ -n "${LIDLESS_TARBALL:-}" ]; then
@@ -61,6 +68,7 @@ main() {
     [ -n "$version" ] || version=local
   fi
   version="$(printf '%s' "$version" | tr '/ ' '--')"
+  case "$version" in current|.*|-*) die "cannot install a version called $version" ;; esac
 
   local made_bin=0
   if [ ! -d "$bin" ]; then made_bin=1; fi
@@ -70,18 +78,24 @@ main() {
     if [ "$made_bin" = 1 ]; then echo "created-bin-dir" >>"$data/.installer"; fi
   fi
 
-  rm -rf "${data:?}/${version:?}"
-  mv "$tmp/x" "$data/$version"
+  # Staged next to the live version, so that putting it in place is only renames: a run that fails
+  # or is interrupted leaves the version that worked.
+  mv "$tmp/x" "$stage" || die "could not write to $data"
+  local old="$data/.old.$$"
+  trap '' INT TERM HUP
+  if [ -d "$data/$version" ]; then mv "$data/$version" "$old"; fi
+  if ! mv "$stage" "$data/$version"; then
+    if [ -d "$old" ]; then mv "$old" "$data/$version"; fi
+    die "could not write to $data"
+  fi
   ln -sfn "$version" "$data/current"
+  grep -qx "version $version" "$data/.installer" || echo "version $version" >>"$data/.installer"
+  trap - INT TERM HUP
   say "installed $data/$version"
   say "linked    $data/current -> $version"
 
-  # drop older versions; the new one is live
-  local d
-  for d in "$data"/*; do
-    if [ -d "$d" ] && [ ! -L "$d" ] && [ "$(basename "$d")" != "$version" ]; then rm -rf "$d"; fi
-  done
-
+  # the new one is live: drop what earlier runs installed
+  drop_versions "$data" "$version"
   link "$data/current/bin/lidless" "$bin/lidless"
 
   case ":$PATH:" in
@@ -133,35 +147,43 @@ latest_tag() {
   printf '%s\n' "$tag"
 }
 
+# ours DATA LINK: is it a link that this installer made
+ours() {
+  [ -L "$2" ] || return 1
+  case "$(readlink "$2")" in
+    "$1/current/bin/lidless"|*/share/lidless/current/bin/lidless) return 0 ;;
+  esac
+  return 1
+}
+
 link() {
-  local target="$1" at="$2"
-  if [ -e "$at" ] || [ -L "$at" ]; then
-    if [ -L "$at" ]; then
-      case "$(readlink "$at")" in
-        */lidless/*) ;;
-        *) die "$at exists and is not a lidless link; move it away and re-run" ;;
-      esac
-    else
-      die "$at exists and is not a link; move it away and re-run"
-    fi
-  fi
-  ln -sfn "$target" "$at"
-  say "linked    $at -> $target"
+  ln -sfn "$1" "$2"
+  say "linked    $2 -> $1"
+}
+
+# drop_versions DATA KEEP: remove the versions this installer recorded, except KEEP
+drop_versions() {
+  local data="$1" keep="$2" v
+  while read -r _ v; do
+    if [ -n "$v" ] && [ "$v" != "$keep" ]; then rm -rf "${data:?}/${v:?}"; fi
+  done <<VERSIONS
+$(grep '^version ' "$data/.installer" || true)
+VERSIONS
+  rm -rf "${data:?}"/.new.* "${data:?}"/.old.*
+  { grep -v '^version ' "$data/.installer" || true; if [ -n "$keep" ]; then echo "version $keep"; fi; } >"$data/.installer.new"
+  mv "$data/.installer.new" "$data/.installer"
 }
 
 do_uninstall() {
   local data="$1" bin="$2" at="$2/lidless" found=0
-  if [ -L "$at" ]; then
-    case "$(readlink "$at")" in
-      */lidless/*) rm -f "$at"; say "removed   $at"; found=1 ;;
-    esac
-  fi
-  if [ -d "$data" ]; then
+  if ours "$data" "$at"; then rm -f "$at"; say "removed   $at"; found=1; fi
+  if [ -f "$data/.installer" ]; then
     local made_bin=0 real
     real="$(cd "$data" && pwd -P)"
-    if [ -f "$data/.installer" ] && grep -q '^created-bin-dir$' "$data/.installer"; then made_bin=1; fi
-    rm -rf "${data:?}"
-    say "removed   $data"
+    if grep -q '^created-bin-dir$' "$data/.installer"; then made_bin=1; fi
+    drop_versions "$data" ""
+    rm -f "$data/current" "$data/.installer"
+    if rmdir "$data" 2>/dev/null; then say "removed   $data"; else warn "left $data: it holds files this installer did not write"; fi
     found=1
     # macOS's python keeps bytecode under ~/Library/Caches, mirroring the source path
     if [ -d "$HOME/Library/Caches/com.apple.python$real" ]; then
@@ -169,6 +191,8 @@ do_uninstall() {
       say "removed   $HOME/Library/Caches/com.apple.python$real"
     fi
     if [ "$made_bin" = 1 ] && rmdir "$bin" 2>/dev/null; then say "removed   $bin (it was empty)"; fi
+  elif [ -d "$data" ]; then
+    warn "left $data: this installer did not make it"
   fi
   [ "$found" = 1 ] || say "nothing to remove"
   local conf="${XDG_CONFIG_HOME:-$HOME/.config}/lidless" cache="${XDG_CACHE_HOME:-$HOME/.cache}/lidless"

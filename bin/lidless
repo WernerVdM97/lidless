@@ -8,6 +8,12 @@ import sys
 here = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(here), "src"))
 
-from lidless.cli import main  # noqa: E402
+try:
+  from lidless.cli import main  # noqa: E402
+except Exception as e:  # 1 would mean "work exists only here"
+  try:
+    sys.stderr.write("lidless: this install is damaged, run the installer again: %s\n" % e)
+  finally:
+    os._exit(2)
 
 sys.exit(main(sys.argv[1:]))

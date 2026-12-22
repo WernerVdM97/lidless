@@ -4,6 +4,7 @@ import os
 import shutil
 import subprocess
 import sys
+import traceback
 
 from . import __version__, config, github, glyphs, palette, repos, views
 
@@ -160,8 +161,19 @@ def cmd_doctor(conf):
   return 1 if any(state == "missing" for _, state, _ in rows) else 0
 
 
+def complain(text):
+  """A line on stderr. Nobody there to read it must not change the exit status."""
+  try:
+    print("lidless: %s" % text, file=sys.stderr, flush=True)
+  except OSError:
+    os.dup2(os.open(os.devnull, os.O_WRONLY), 2)
+
+
 def main(args=None):
   args = sys.argv[1:] if args is None else args
+  for name in ("stdout", "stderr"):
+    if getattr(sys, name) is None:  # started with it closed
+      setattr(sys, name, open(os.devnull, "w"))
   if "--" not in args and any(a in ("-h", "--help") for a in args):
     print(USAGE, end="")
     return 0
@@ -196,7 +208,7 @@ def main(args=None):
     sys.stdout.flush()
     return done
   except Usage as e:
-    print("lidless: %s" % e, file=sys.stderr)
+    complain(e)
     return UNSURE
   except BrokenPipeError:
     os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
@@ -204,7 +216,6 @@ def main(args=None):
   except KeyboardInterrupt:
     return 130
   except Exception as e:  # never exit 1 by accident, that means something here
-    if os.environ.get("LIDLESS_DEBUG"):
-      raise
-    print("lidless: %s: %s (LIDLESS_DEBUG=1 shows where)" % (type(e).__name__, e), file=sys.stderr)
+    debug = os.environ.get("LIDLESS_DEBUG")
+    complain(traceback.format_exc() if debug else "%s: %s (LIDLESS_DEBUG=1 shows where)" % (type(e).__name__, e))
     return UNSURE

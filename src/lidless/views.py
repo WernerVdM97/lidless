@@ -42,8 +42,10 @@ def many(n, one, more=None):
 
 
 def home(path):
-  h = os.path.expanduser("~")
-  return "~" + path[len(h):] if path == h or path.startswith(h + os.sep) else path
+  for h in (os.path.expanduser("~"), os.path.realpath(os.path.expanduser("~"))):  # repos are found by their real path
+    if path == h or path.startswith(h + os.sep):
+      return "~" + path[len(h):]
+  return path
 
 
 def verdict(rs):

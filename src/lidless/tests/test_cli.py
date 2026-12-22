@@ -2,6 +2,7 @@ import contextlib
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import unittest
@@ -61,6 +62,21 @@ class Check(Case):
     p = subprocess.run([sys.executable, BIN, "check", self.at], stdout=w, stderr=subprocess.PIPE, timeout=60, env=dict(os.environ, PYTHONUNBUFFERED="1"))
     os.close(w)
     self.assertEqual((p.returncode, p.stderr), (1, b""))
+
+  def test_nobody_reads_the_error(self):
+    for redirect in ("2>&-", ">&- 2>&-", ""):
+      for debug in ("", "1"):
+        r, w = os.pipe()
+        os.close(r)
+        p = subprocess.run(["/bin/sh", "-c", '"$0" check /nowhere ' + redirect, BIN], stdout=w, stderr=w, timeout=60, env=dict(os.environ, PYTHONUNBUFFERED="1", LIDLESS_DEBUG=debug))
+        os.close(w)
+        self.assertEqual(p.returncode, 2, (redirect, debug))
+
+  def test_a_damaged_install(self):
+    os.makedirs(os.path.join(self.top, "bad", "bin"))
+    shutil.copy(BIN, os.path.join(self.top, "bad", "bin"))
+    p = subprocess.run([os.path.join(self.top, "bad", "bin", "lidless"), "check", self.at], stderr=subprocess.PIPE, timeout=60)
+    self.assertEqual((p.returncode, b"lidless: " in p.stderr), (2, True))
 
   def test_a_merged_branch_is_safe_with_github_only(self):
     self.clone("app")
