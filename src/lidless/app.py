@@ -1,0 +1,342 @@
+"""The dashboard: what is open and selected (State), the threads that fill it (App), and the loop.
+
+Threads only read git and GitHub and post messages. `pump` applies them on the thread that
+draws, so the dicts of repos.py are never changed under a frame.
+"""
+import base64
+import errno
+import os
+import queue
+import subprocess
+import sys
+import threading
+import time
+
+from . import glyphs, github, palette, repos, term, views
+
+KEYS = "ABCDEFGHIJKLMNOPRSTUVWXYZ"  # without Q, which quits
+
+
+class State:
+  def __init__(self, conf, tier="auto"):
+    self.conf, self.tier, self.g = conf, tier, glyphs.Glyphs("nerd")
+    self.stale = conf.number("stale_days", 1)
+    self.repos, self.view, self.under = [], "scan", "wall"
+    self.hot, self.open, self.shown = None, "", []
+    self.rows, self.row, self.top, self.height = [], 0, 0, 10
+    self.busy, self.found, self.partial, self.total, self.scanned = False, [], {}, 0, 0
+    self.now = self.seen = time.time()
+    self.message = ""
+
+  def repo_at(self, path):
+    return next((r for r in self.repos if r["path"] == path), None)
+
+  def current(self):
+    b = self.rows[self.row] if self.row < len(self.rows) else None
+    return b if isinstance(b, dict) else None
+
+  def zoom(self, path, kind="", name=""):
+    r = self.repo_at(path)
+    if r:
+      self.view, self.open, self.top = "tree", path, 0
+      self.hot = ("repo", path)
+      self.list(kind, name)
+
+  def list(self, kind="", name=""):
+    """Rebuild the tree's lines and stand on the named one, else on the first."""
+    self.rows = views.rows(self.repo_at(self.open))
+    items = [i for i, b in enumerate(self.rows) if isinstance(b, dict)]
+    self.row = next((i for i in items if self.rows[i]["kind"] == kind and name in ("", views.ident(self.rows[i])[1])), items[0] if items else 0)
+
+  def move(self, by):
+    items = [i for i, b in enumerate(self.rows) if isinstance(b, dict)]
+    if items:
+      at = items.index(self.row) if self.row in items else 0
+      self.row = items[min(max(at + by, 0), len(items) - 1)]
+
+  def keep_in_view(self):
+    first = next((i for i, b in enumerate(self.rows) if isinstance(b, dict)), 0)
+    self.top = max(self.top, self.row - self.height + 1)
+    self.top = min(self.top, 0 if self.row == first else self.row, max(0, len(self.rows) - self.height))
+
+  def step(self, by):
+    """Next or previous repo on the wall."""
+    if self.shown:
+      at = self.shown.index(self.hot[1]) if self.hot and self.hot[1] in self.shown else -1 if by > 0 else 0
+      self.hot = ("repo", self.shown[(at + by) % len(self.shown)])
+
+
+class App:
+  def __init__(self, roots, conf, tier="auto", use_github=True):
+    self.s = State(conf, tier)
+    self.roots, self.conf, self.use_github = roots, conf, use_github and conf.flag("github")
+    self.inbox, self.run_id, self.raw = queue.Queue(), 0, []
+    self.wake = lambda: None
+
+  # threads
+  def start(self, fresh=False):
+    s = self.s
+    self.run_id += 1
+    s.busy, s.found, s.partial, s.total, s.scanned = True, [], {}, 0, 0
+    threading.Thread(target=self._work, args=(self.run_id, fresh), daemon=True).start()
+
+  def _post(self, run_id, *message):
+    self.inbox.put((run_id,) + message)
+    self.wake()
+
+  def _work(self, run_id, fresh):
+    post = lambda *m: self._post(run_id, *m)
+    try:
+      found = repos.discover(self.roots, self.conf.number("depth"), self.conf.items("skip"))
+      post("found", [(f.path, f.name) for f in found])
+      emails, rs = self.conf.items("emails"), []
+      for _, r in repos.each(lambda f: repos.scan(f, emails), found):
+        rs.append(r)
+        post("scanned", r)
+      post("done")
+      if self.use_github:
+        threading.Thread(target=self._ask_github, args=(post, rs, fresh), daemon=True).start()
+      for r, got in repos.each(repos.sizes, rs, 4):
+        post("sized", r["path"], got)
+    except Exception as e:  # a bug here must not look like a clean machine
+      post("failed", "%s: %s" % (type(e).__name__, e))
+
+  @staticmethod
+  def _ask_github(post, rs, fresh):
+    try:
+      for got in (github.known(rs), github.fetch(rs, fresh)):  # what was known shows at once
+        for r in rs:
+          if r["path"] in got:
+            post("github", r["path"], got[r["path"]], github.recount(r, got[r["path"]]))
+    except Exception:
+      post("note", "GitHub did not answer")
+
+  def pump(self):
+    while True:
+      try:
+        run_id, kind, *rest = self.inbox.get_nowait()
+      except queue.Empty:
+        return
+      if run_id == self.run_id:
+        getattr(self, "_" + kind)(*rest)
+
+  # messages
+  def _found(self, found):
+    self.s.found, self.s.total = found, len(found)
+
+  def _scanned(self, r):
+    self.s.partial[r["path"]] = r
+    self.s.scanned += 1
+
+  def _done(self):
+    s = self.s
+    old = {r["path"]: r for r in s.repos}
+    s.repos = repos.order(s.partial.values())
+    taken = {old[r["path"]]["key"] for r in s.repos if r["path"] in old}
+    free = [k for k in KEYS if k not in taken]
+    for r in s.repos:
+      was = old.get(r["path"])
+      if was:  # a repo keeps its letter, and shows the old sizes until the new ones are in
+        r["key"], r["ignored"] = was["key"], was["ignored"]
+        for k in ("ci", "prs", "mine", "fail"):
+          r[k] = was[k]
+      if not r["key"] and free:
+        r["key"] = free.pop(0)
+    s.busy, s.seen, s.partial = False, s.now, {}
+    if s.view == "scan":
+      s.view = "wall"
+    if s.hot and not s.repo_at(s.hot[1]):
+      s.hot = None
+    if s.open and not s.repo_at(s.open):
+      s.open, s.under = "", "wall"
+      s.view = "wall" if s.view == "tree" else s.view
+    self._relist()
+    if s.repos and not s.hot:
+      s.hot = ("repo", next((r["path"] for r in s.repos if views.on_wall(r)), s.repos[0]["path"]))
+
+  def _relist(self):
+    s = self.s
+    if s.open:
+      b = s.current()
+      s.list(*(views.ident(b) if b else ()))
+
+  def _sized(self, path, got):
+    r = self.s.repo_at(path)
+    if r:
+      r["ignored"] = got
+      self._relist()
+
+  def _github(self, path, data, counts):
+    r = self.s.repo_at(path)
+    if r:
+      github.apply(r, data, counts)
+      self._relist()
+
+  def _note(self, text):
+    self.s.message = text
+
+  def _failed(self, text):
+    raise RuntimeError(text)
+
+  # input
+  def handle(self, ev):
+    """False when it is time to quit."""
+    s = self.s
+    if ev[0] in ("click", "hover"):
+      act = self.frame.at(ev[2], ev[1])
+      if ev[0] == "hover":
+        if act and act[0] in ("repo", "brick") and s.view == "wall":
+          s.hot = act
+        elif act and act[0] == "row":
+          s.row = act[1]
+      elif act:
+        s.message = ""
+        self._click(act)
+    elif ev[0] == "wheel" and s.view == "tree":
+      s.move(3 * ev[1])
+    elif ev[0] == "wheel" and s.view == "wall":
+      s.step(ev[1])
+    elif ev[0] == "key":
+      s.message = ""
+      return self._key(ev[1])
+    return ev[0] != "eof"
+
+  def _click(self, act):
+    s = self.s
+    if act[0] == "url":
+      self.browse(act[1])
+    elif act[0] == "repo":
+      s.zoom(act[1])
+    elif act[0] == "brick":
+      s.zoom(act[1], act[2], act[3])
+    elif act[0] == "row":
+      s.row = act[1]
+    elif act[0] == "help":
+      s.view, s.under = "help", s.view
+    elif act[0] == "back":
+      s.view = s.under if s.view == "help" else "wall"
+
+  def _key(self, k):
+    s = self.s
+    if k in ("q", "ctrl-c"):
+      return False
+    if s.view == "scan":
+      return k != "esc"
+    if k == "?" or s.view == "help":
+      self._click(("back",) if s.view == "help" else ("help",))
+    elif k == "ctrl-r":
+      if not s.busy:
+        self.start(fresh=True)
+    elif s.view == "tree":
+      self._tree_key(k)
+    elif k == "esc":
+      return False
+    elif k in ("down", "right", "tab"):
+      s.step(1)
+    elif k in ("up", "left", "btab"):
+      s.step(-1)
+    elif k == "enter" and s.hot:
+      self._click(s.hot)
+    elif len(k) == 1 and k.isalpha():
+      r = next((r for r in s.repos if r["key"] == k.upper()), None)
+      if r:
+        s.zoom(r["path"])
+    return True
+
+  def _tree_key(self, k):
+    s = self.s
+    page = max(1, s.height - 1)
+    moves = {"up": -1, "k": -1, "down": 1, "j": 1, "pgup": -page, "pgdn": page, "home": -10 ** 6, "g": -10 ** 6, "end": 10 ** 6, "G": 10 ** 6}
+    if k in moves:
+      s.move(moves[k])
+    elif k in ("esc", "left", "h", "backspace"):
+      s.view = "wall"
+    elif k in ("tab", "btab"):
+      work = [r["path"] for r in s.repos if views.on_wall(r)]
+      if work:
+        at = work.index(s.open) if s.open in work else -1
+        s.zoom(work[(at + (1 if k == "tab" else -1)) % len(work)])
+    elif k in ("enter", "o"):
+      r, b = s.repo_at(s.open), s.current() or {}
+      pr = b.get("pr") or b.get("merged")
+      url = pr["url"] if pr else views.branch_url(r, b) if b.get("up") and r["web"] else r["web"]
+      if url:
+        self.browse(url)
+      else:
+        s.message = "no web page"
+    elif k == "y":
+      r, b = s.repo_at(s.open), s.current() or {}
+      where = b.get("tree") or b.get("path") or (os.path.join(os.path.dirname(r["path"]), b["name"]) if b.get("kind") == "ignored" else r["path"])
+      self.copy(where, "copied %s" % views.home(where))
+
+  def browse(self, url):
+    if not url.startswith("https://"):
+      return
+    if os.environ.get("SSH_CONNECTION"):  # a browser here would open on the wrong machine
+      return self.copy(url, "link copied")
+    try:
+      subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", url], stdin=subprocess.DEVNULL,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    except OSError:
+      self.copy(url, "link copied")
+
+  def copy(self, text, message):
+    self.raw.append("\033]52;c;%s\a" % base64.b64encode(os.fsencode(text)).decode())
+    self.s.message = message
+
+  # frames
+  def draw(self, w, h):
+    self.s.now = time.time()
+    self.s.g = glyphs.Glyphs(glyphs.tier(self.s.tier, w))
+    self.frame = views.draw(self.s, w, h)
+    return self.frame
+
+  def patience(self):
+    """Seconds until the screen has to change by itself."""
+    s = self.s
+    if s.view == "scan":
+      return .1 if s.g.tier == "nerd" else 1
+    every = self.conf.number("refresh")
+    if every and not s.busy:
+      if time.time() - s.seen >= every:
+        self.start()
+      return min(30, every)
+    return 30
+
+
+
+def run(app):
+  """Until the user quits. Gives the exit status, or None when there was nothing to show."""
+  try:
+    return _loop(app)
+  except OSError as e:
+    if e.errno in (errno.EIO, errno.EPIPE, errno.ENXIO, errno.EBADF):
+      return 129  # the terminal is gone
+    raise
+
+
+def _loop(app):
+  with term.Terminal() as t:
+    app.wake = t.wake
+    app.start()
+    size, last = None, []
+    while True:
+      app.pump()
+      if not app.s.repos and app.s.view == "wall":
+        return None  # nothing found, the caller says so
+      w, h = t.size()
+      colours = palette.load(app.conf)
+      lines = app.draw(w, h).lines(colours)
+      if (w, h) != size:
+        size, last = (w, h), []
+        t.write("\033[0m\033[2J")
+      # only what changed, or a moving mouse floods a slow line
+      out = "".join("\033[%d;1H%s" % (i + 1, line) for i, line in enumerate(lines) if i >= len(last) or line != last[i])
+      last = lines
+      out = "".join(app.raw) + ("\033[?2026h%s\033[?2026l" % out if out else "")
+      app.raw = []
+      if out:
+        t.write(out)
+      for ev in t.wait(app.patience()):
+        if not app.handle(ev):
+          return 0

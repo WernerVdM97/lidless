@@ -1,0 +1,532 @@
+"""Draws the four views: scan, wall, tree and help. Each takes the State and a size and gives a Canvas.
+
+Colour carries one meaning everywhere: red commits on no remote, yellow uncommitted files, purple
+stashes, green merged and ready to go, grey nothing to do.
+"""
+import math
+import os
+import time
+from urllib.parse import quote
+
+from . import config
+from .canvas import Canvas
+from .glyphs import cells, cut
+
+DAY = 86400
+HEAVY = 500 << 20
+CI = {"SUCCESS": ("ok", "green"), "FAILURE": ("bad", "red"), "ERROR": ("bad", "red"),
+      "PENDING": ("run", "yellow"), "EXPECTED": ("run", "yellow")}
+MIN_W, MIN_H = 40, 14
+
+
+# words -----------------------------------------------------------------
+def human(n):
+  for unit in "BKMG":
+    if n < 1000 or unit == "G":
+      return ("%.1f%s" if n < 10 and unit == "G" else "%d%s") % (n, unit)
+    n /= 1024
+
+
+def ago(t, now=None):
+  if not t:
+    return "never"
+  s = max(0, (time.time() if now is None else now) - t)
+  for n, unit in ((7 * DAY, "w"), (DAY, "d"), (3600, "h"), (60, "m")):
+    if s >= n:
+      return "%d%s" % (s // n, unit)
+  return "now"
+
+
+def many(n, one, more=None):
+  return "%d %s" % (n, one if n == 1 else more or one + "s")
+
+
+def home(path):
+  h = os.path.expanduser("~")
+  return "~" + path[len(h):] if path == h or path.startswith(h + os.sep) else path
+
+
+def verdict(rs):
+  """(what to say, is it safe). The one place that decides."""
+  risky, broken = sum(1 for r in rs if r["n"]), sum(1 for r in rs if r["error"])
+  if risky:
+    return "%s work only on this machine" % many(risky, "repo keeps", "repos keep"), False
+  if broken:
+    return "%s could not be read" % many(broken, "repo"), False
+  return "it is safe, sign off", True
+
+
+def ident(b):
+  """What tells an item from the others of its repo. Two worktrees may well have the same name."""
+  return b["kind"], b.get("path") or b["name"]
+
+
+def tone(b):
+  """An item's colour: the one thing to do about it."""
+  if b["kind"] == "stash":
+    return "purple"
+  if b["commit"]:
+    return "red"
+  if b["edit"] + b["new"]:
+    return "yellow"
+  return "green" if b["clear"] else None
+
+
+# pieces ----------------------------------------------------------------
+def eye(c, y, x, h, w, look=0.0, hues=("yellow", "orange", "red")):
+  """Half-block pixels, two per cell. `look` turns the iris from -1 to 1."""
+  def pixel(i, j):
+    u, v = (i + .5) / w * 2 - 1, (j + .5) / h - 1
+    if abs(v) > (1 - u * u) ** .9:
+      return None
+    dx, dy = (u - look * .45) * w / 2, v * h
+    if abs(dx) < h * .11 * (1.2 - abs(v)) and abs(v) < .72:
+      return None
+    d = math.hypot(dx * .85, dy) / h
+    return hues[0] if d < .42 else hues[1] if d < .72 else hues[2] if d < 1.05 else "surface_2"
+  for r in range(h):
+    for i in range(w):
+      top, low = pixel(i, 2 * r), pixel(i, 2 * r + 1)
+      if top and low:
+        c.put(y + r, x + i, "\u2580", top, low)
+      elif top or low:
+        c.put(y + r, x + i, "\u2580" if top else "\u2584", top or low)
+
+
+def headline(s, c):
+  text, safe = verdict(s.repos)
+  colour = "green" if safe else "red"
+  c.fill(0, 0, c.w, colour)
+  end = c.put(0, 1, cut(s.g("ok" if safe else "warn", text), c.w - 2), "on_accent", bold=True) + 2
+  notes = []
+  if s.busy:
+    notes.append("%d/%d" % (s.scanned, s.total))
+  elif s.now - s.seen >= 60:
+    notes.append("seen %s ago" % ago(s.seen, s.now))
+  broken = sum(1 for r in s.repos if r["error"])
+  if broken and any(r["n"] for r in s.repos):
+    notes.append(s.g("bad", "%d unreadable" % broken))
+  old = sum(1 for r in s.repos if r["remote"] and (not r["fetched"] or s.now - r["fetched"] > s.stale * DAY))
+  if old:
+    notes.append(s.g("clock", "%d stale" % old))
+  while notes and end + cells("  ".join(notes)) > c.w - 1:
+    notes.pop()
+  c.right(0, c.w - 1, "  ".join(notes), fg="on_accent")
+
+
+def totals(s, c, y):
+  t = lambda k: sum(r[k] for r in s.repos)
+  clear = sum(b["clear"] for r in s.repos for b in r["branches"])
+  parts = [("commit", t("commit"), "commit", "red"), ("edit", t("edit") + t("new"), "file", "yellow"),
+           ("stash", sum(len(r["stashes"]) for r in s.repos), "stash", "purple"), ("broom", clear, "to clear", "green"),
+           ("bad", t("fail"), "failing", "red"), ("pr", sum(len(r["mine"]) for r in s.repos), "your PR", "blue"),
+           ("commit", t("other"), "not yours", "fg_mute")]
+  x = 1
+  for i, (icon, n, word, colour) in enumerate(p for p in parts if p[1]):
+    word = word if word in ("to clear", "failing", "not yours") else many(n, word, word + "es" if word == "stash" else None).split(" ", 1)[1]
+    icon = s.g[icon] + " " if s.g[icon] and s.g[icon] != "PR" else ""
+    if x + cells(icon) + len(str(n)) + 1 + len(word) > c.w - 1:
+      break
+    x = c.put(y, x, icon, colour)
+    x = c.put(y, x, n, bold=word != "not yours", italic=word == "not yours", fg="fg_mute" if word == "not yours" else "fg")
+    x = c.put(y, x, " " + word, "fg_mute") + 2
+
+
+def footer(s, c, h, title, colour, lines):
+  y = c.h - h
+  c.box(y, 0, h, c.w)
+  c.put(y, 2, " %s " % cut(title, c.w - 8), colour, bold=True)
+  for r, parts in enumerate([p for p in lines if p][:h - 2], 1):
+    x = 2
+    for text, style in parts:
+      if x < c.w - 4 and text:
+        x = c.put(y + r, x, cut(text, c.w - 2 - x), **style) + 2
+  hint = s.message or "? help"
+  c.right(c.h - 1, c.w - 2, " %s " % cut(hint, c.w - 6), fg="fg" if s.message else "fg_mute", act=None if s.message else ("help",))
+
+
+def about(s, r, b):
+  """Footer for one item: (title, colour, lines)."""
+  g, dim = s.g, {"fg": "fg_mute"}
+  if b["kind"] == "ignored":
+    return b["name"], "orange", [[(human(b["size"]), {"fg": "orange", "bold": True}), ("ignored by git, so only on this disk", dim)],
+                                 [(home(os.path.join(os.path.dirname(r["path"]), b["name"])), {"fg": "fg_mute", "italic": True})]]
+  if b["kind"] == "stash":
+    return b["name"], "purple", [[(b["subject"], {})], [("%s old" % ago(b["ts"], s.now), dim), ("shared by every worktree", {"fg": "fg_mute", "italic": True})]]
+  state = []
+  for n, icon, text, style in ((b["commit"], "commit", "%d on no remote", {"fg": "red", "bold": True}),
+                               (b["edit"], "edit", "%d edited", {"fg": "yellow", "bold": True}),
+                               (b["new"], "new", "%d new", {"fg": "sky", "bold": True}),
+                               (b["other"], "commit", "%d on no remote, merges or not yours", {"fg": "fg_mute", "italic": True}),
+                               (b["behind"], "down", "%d behind", {"fg": "teal"})):
+    if n:
+      state.append((g(icon, text % n), style))
+  if b["merged"]:
+    state.append((g("broom", "merged in #%d" % b["merged"]["number"]), {"fg": "green", "bold": True, "link": b["merged"]["url"]}))
+  elif b["clear"]:
+    state.append((g("broom", "nothing on it that is not merged"), {"fg": "green", "bold": True}))
+  lines = [state or [(g("ok", "in sync"), {"fg": "green"})]]
+  if b["subject"]:
+    lines.append([(ago(b["ts"], s.now), dim), (b["subject"], {})])
+  if b["pr"]:
+    p = b["pr"]
+    mark = CI.get(p["ci"])
+    number = "PR #%d" % p["number"] if g.tier == "plain" else g("pr", "#%d" % p["number"])
+    lines.append([(number, {"fg": "blue", "bold": True, "link": p["url"]}), (g[mark[0]] if mark else "", {"fg": mark[1] if mark else "fg"}),
+                  (p["title"], {"link": p["url"]})])
+  if b["files"]:
+    lines.append([(os.path.basename(n.rstrip("/")), {"fg": "sky" if k == "new" else "yellow"}) for k, n in b["files"][:8]])
+  links = []
+  t = config.ticket(b["branch"] or b["name"], s.conf)
+  if t:
+    links.append((g("ticket", t[0]), {"fg": "blue", "link": t[1]}))
+  if b["kind"] == "branch":
+    links.append((g("link", "remote"), {"fg": "blue", "link": branch_url(r, b)}) if b["up"] and r["web"] else
+                 ("" if b["up"] else "no upstream", dim))
+  at = b["tree"] or b["path"]
+  if at:
+    links.append((g("tree", home(at)), {"fg": "fg_mute", "italic": True}))
+  lines.append(links)
+  return b["name"], tone(b) or "fg", lines
+
+
+def branch_url(r, b):
+  return "%s/tree/%s" % (r["web"], quote(os.fsencode(b["name"]), safe="/"))
+
+
+def about_repo(s, r):
+  g, dim = s.g, {"fg": "fg_mute"}
+  if r["error"]:
+    return r["name"], "red", [[(g("bad", r["error"]), {"fg": "red", "bold": True})], [(home(r["path"]), {"fg": "fg_mute", "italic": True})]]
+  state = [(g(icon, text), dict(fg=colour, bold=True)) for n, icon, text, colour in (
+    (r["commit"], "commit", many(r["commit"], "commit"), "red"), (r["edit"] + r["new"], "edit", many(r["edit"] + r["new"], "file"), "yellow"),
+    (r["stashes"], "stash", many(len(r["stashes"]), "stash", "stashes"), "purple")) if n]
+  if not state:
+    state = [(g("ok", "clean"), {"fg": "green"})]
+  if r["behind"]:
+    state.append((g("down", "%d behind" % r["behind"]), {"fg": "teal"}))
+  if r["other"]:
+    state.append(("%d not yours" % r["other"], {"fg": "fg_mute", "italic": True}))
+  links = []
+  if r["web"]:
+    links.append((g("link", "%s/%s" % (r["owner"], r["repo"])), {"fg": "blue", "link": r["web"]}))
+  if r["prs"]:
+    yours = ", %d yours" % len(r["mine"]) if r["mine"] else ""
+    links.append((("%d PRs open%s" if g.tier == "plain" else g("pr", "%d open%s")) % (r["prs"], yours), {"fg": "blue", "link": r["web"] + "/pulls"}))
+  if r["ci"]:
+    links.append((g(CI[r["ci"]][0], "checks"), {"fg": CI[r["ci"]][1], "link": r["web"] + "/actions"}))
+  disk = [(g("clock", "fetched %s" % ago(r["fetched"], s.now)) if r["remote"] else "never pushed or fetched" if r["remotes"] else "no remote", dim)]
+  weight = sum(n for n, _ in r["ignored"] or ())
+  if weight > 5 << 20:
+    disk += [(g("disk", "%s ignored" % human(weight)), {"fg": "orange" if weight > HEAVY else "fg_mute"}), (r["ignored"][0][1], {"fg": "fg_mute", "italic": True})]
+  return r["name"], "fg", [state, links, disk]
+
+
+# scan ------------------------------------------------------------------
+def scan(s, w, h):
+  c = Canvas(w, h)
+  c.fill(0, 0, w, "surface_1")
+  c.put(0, 1, "looking at %s" % many(s.total, "repo") if s.total else "looking for repos", bold=True)
+  if s.total:
+    c.right(0, w - 1, "%d/%d" % (s.scanned, s.total), fg="fg_mute")
+  eh = max(3, min(9, h // 3))
+  ew = min(w - 4, eh * 5)
+  look = math.sin(s.now * 2.4) if s.g.tier == "nerd" else 0
+  eye(c, 2, (w - ew) // 2, eh, ew, look)
+  y, x = 3 + eh, 1
+  for n, (path, name) in enumerate(s.found):
+    r = s.partial.get(path)
+    name = cut(name, w - 4)
+    if x + cells(name) > w - 1:
+      y, x = y + 1, 1
+    if y >= h - (len(s.found) - n > 1):
+      c.put(h - 1, 1, "+%d more" % (len(s.found) - n), "fg_mute", italic=True)
+      break
+    x = c.put(y, x, name, "surface_3" if r is None else "red" if r["error"] or r["commit"] else "yellow" if r["edit"] + r["new"] else
+              "purple" if r["stashes"] else "green", bold=bool(r and (r["n"] or r["error"]))) + 3
+  return c
+
+
+# wall ------------------------------------------------------------------
+def on_wall(r):
+  return bool(r["n"] or r["error"] or r["mine"] or any(b["clear"] for b in r["branches"]))
+
+
+def split(items, y, x, h, w):
+  """Treemap: halve the weight, cut the longer side (a cell is about twice as tall as wide)."""
+  if len(items) == 1:
+    return [(items[0][0], y, x, h, w)]
+  total, acc, best = sum(v for _, v in items), 0, None
+  for i, (_, v) in enumerate(items[:-1], 1):
+    acc += v
+    if best is None or abs(acc - total / 2) < best[0]:
+      best = (abs(acc - total / 2), i, acc / total)
+  _, i, part = best
+  if w >= 32 and (w > h * 2.4 or h < 8):
+    a = min(max(round(w * part), 16), w - 16)
+    return split(items[:i], y, x, h, a) + split(items[i:], y, x + a, h, w - a)
+  a = min(max(round(h * part), 3), h - 3)
+  return split(items[:i], y, x, a, w) + split(items[i:], y + a, x, h - a, w)
+
+
+def fit(risky, room, want, w):
+  """(tiles, height), every tile tall enough to show a brick, or (None, 0)."""
+  for power in (.8, .4, 0):
+    for h in range(min(want, room), room + 1):
+      tiles = split([(r, max(len(r["bricks"]) + bool(r["stashes"]), 3) ** power) for r in risky], 0, 0, h, w)
+      if min(t[3] for t in tiles) >= 3:
+        return tiles, h
+  return None, 0
+
+
+def detail(s, b):
+  n = b["commit"] or b["edit"] + b["new"]
+  if n:
+    return "%2s" % (n if n < 100 else "++")
+  if b["pr"]:
+    return " " + s.g[CI[b["pr"]["ci"]][0]] if b["pr"]["ci"] else " #" if s.g.tier == "plain" else " " + s.g["pr"]
+  return "  "
+
+
+def tile(s, c, r, y, x, h, w):
+  hot = s.hot and s.hot[0] == "repo" and s.hot[1] == r["path"]
+  c.box(y, x, h, w, "fg" if hot else "red" if r["error"] else "surface_3")
+  c.area(y, x, h, w, ("repo", r["path"]))
+  at = x + 2
+  if r["key"]:
+    at = c.put(y, at, " %s " % r["key"], "on_accent", "fg_mute", bold=True)
+  at = c.put(y, at, " %s " % cut(r["name"], w - 9 - 2 * bool(r["ci"])), bold=True)
+  if r["ci"]:
+    c.put(y, at, s.g[CI[r["ci"]][0]] + " ", CI[r["ci"]][1])
+  if r["error"]:
+    c.put(y + 1, x + 2, cut(r["error"], w - 4), "red")
+    return
+  bricks = [ident(b) + (b,) for b in r["bricks"]]
+  if r["stashes"]:  # after the bricks that hold work
+    bricks.insert(sum(1 for b in r["bricks"] if b["commit"] or b["edit"] + b["new"]), ("stash", "", None))
+  per = max(1, (w - 3) // 6)
+  tall = 2 if -(-len(bricks) // per) * 2 <= h - 1 else 1
+  room = per * ((h - 2 + (tall == 2)) // tall)
+  for n, (kind, name, b) in enumerate(bricks[:room]):
+    by, bx, act = y + 1 + n // per * tall, x + 2 + n % per * 6, ("brick", r["path"], kind, name)
+    colour = "purple" if kind == "stash" else tone(b)
+    bg, fg = ("fg", "on_accent") if s.hot == act else (colour or "surface_2", "on_accent" if colour else "fg")
+    k = len(r["stashes"])
+    text = " %s%2s " % (s.g["stash"], k if k < 100 else "++") if kind == "stash" else " %s%s " % (b["letter"], detail(s, b))
+    c.put(by, bx, text, fg, bg, bold=True, act=act)
+    if tall == 2 and by + 1 < y + h - 1:
+      c.put(by + 1, bx, "\u2580" * 5, bg, act=act)
+  if len(bricks) > room:
+    c.right(y + h - 1, x + w - 2, " +%d " % (len(bricks) - room))
+
+
+def ledger(s, c, y, h, risky):
+  """The wall when there are more repos than tiles fit: a line each."""
+  for i, r in enumerate(risky[:h]):
+    if i == h - 1 and len(risky) > h:
+      c.put(y + i, 1, "+%d more" % (len(risky) - i), "fg_mute", italic=True)
+      return
+    hot = s.hot and s.hot[1] == r["path"]
+    if hot:
+      c.fill(y + i, 0, c.w, "surface_2")
+    c.area(y + i, 0, 1, c.w, ("repo", r["path"]))
+    c.put(y + i, 1, r["key"], "fg_mute", bold=True)
+    c.put(y + i, 3, cut(r["name"], c.w - 24), "red" if r["error"] else "fg", bold=True)
+    if r["error"]:
+      c.right(y + i, c.w - 1, "unreadable", fg="red")
+      continue
+    for x, n, icon, colour in ((c.w - 13, r["commit"], "commit", "red"), (c.w - 7, r["edit"] + r["new"], "edit", "yellow"),
+                               (c.w - 1, len(r["stashes"]), "stash", "purple")):
+      if n:
+        c.right(y + i, x, "%s%d" % (s.g[icon] + (" " if s.g.tier == "nerd" else ""), n), fg=colour, bold=True)
+
+
+def wall(s, w, h):
+  c = Canvas(w, h)
+  headline(s, c)
+  totals(s, c, 2)
+  risky, clean = [r for r in s.repos if on_wall(r)], [r for r in s.repos if not on_wall(r)]
+  s.shown = [r["path"] for r in risky + clean]
+  fh = 5 if h >= 28 else 4
+  lines = []
+  for r in clean:
+    size = (2 if r["key"] else 0) + cells(cut(r["name"], w - 12)) + (len(str(r["behind"])) + 2 if r["behind"] else 0) + 3
+    if not lines or lines[-1][0] + size > w - 1:
+      lines.append([0, []])
+    lines[-1][0] += size
+    lines[-1][1].append(r)
+  space = h - 4 - fh  # between the totals and the footer
+  panel = len(lines) + 2 if clean else 0
+  if clean and space - panel < (10 if risky else 0):
+    panel = 1
+  used = 0
+  if risky:
+    for ch in sorted({panel, min(panel, 1)}, reverse=True):
+      tiles, used = fit(risky, space - ch, max(12, h // 2), w)
+      if tiles:
+        panel = ch
+        break
+    if tiles:
+      for r, y, x, th, tw in tiles:
+        tile(s, c, r, y + 4, x, th, tw)
+    else:
+      panel = min(panel, 1)
+      used = min(len(risky), space - panel)
+      ledger(s, c, 4, used, risky)
+      used += used < space - panel
+  elif space - panel >= 5:
+    eh = min(9, space - panel - 1)
+    eye(c, 3, (w - min(w - 4, eh * 5)) // 2, eh, min(w - 4, eh * 5), 0, ("yellow", "green", "teal"))
+    used = eh + 1
+  y = 4 + used
+  if panel > 1:
+    c.box(y, 0, panel, w)
+    c.put(y, 2, " %s " % s.g("ok", "%d CLEAN" % len(clean)), "green", bold=True)
+    for i, (_, line) in enumerate(lines, 1):
+      x = 2
+      for r in line:
+        act = ("repo", r["path"])
+        on = s.hot == act
+        if r["key"]:
+          x = c.put(y + i, x, r["key"] + " ", "fg" if on else "surface_3", bold=True, act=act)
+        x = c.put(y + i, x, cut(r["name"], w - 12), "fg" if on else "fg_mute", act=act)
+        if r["behind"]:
+          x = c.put(y + i, x, " \u2193%d" % r["behind"], "teal")
+        x += 3
+  elif panel:
+    c.put(y, 1, s.g("ok", "%d clean" % len(clean)), "green")
+  r = s.repo_at(s.hot[1]) if s.hot else None
+  if r is None:
+    r = s.repo_at(s.shown[0])
+  if s.hot and s.hot[0] == "brick" and r["path"] == s.hot[1]:
+    if s.hot[2] == "stash":
+      footer(s, c, fh, "%s  %s" % (r["name"], many(len(r["stashes"]), "stash", "stashes")), "purple",
+             [[(ago(b["ts"], s.now), {"fg": "fg_mute"}), (b["subject"], {})] for b in r["stashes"]])
+      return c
+    b = next((b for b in r["bricks"] if ident(b) == s.hot[2:]), None)
+    if b:
+      footer(s, c, fh, *about(s, r, b))
+      return c
+  footer(s, c, fh, *about_repo(s, r))
+  return c
+
+
+# tree ------------------------------------------------------------------
+def rows(r):
+  """What the tree lists: dicts are items, tuples the headings and gaps between them."""
+  out = []
+  heavy = [{"kind": "ignored", "name": p, "size": n} for n, p in r["ignored"] or () if n > 1 << 20][:12]
+  for icon, name, items in (("branch", "BRANCHES", r["branches"]), ("tree", "WORKTREES", r["trees"]),
+                            ("stash", "STASHES", r["stashes"]), ("disk", "IGNORED", heavy)):
+    if items:
+      out += ([()] if out else []) + [(icon, name, len(items))] + items
+  return out
+
+
+def tree(s, w, h):
+  c, r, g = Canvas(w, h), s.repo_at(s.open), s.g
+  c.fill(0, 0, w, "surface_1")
+  x = c.put(0, 1, g["back"] + " ", "fg_mute", act=("back",))
+  x = c.put(0, x, cut(r["name"], w - 24), bold=True, act=("back",)) + 2
+  prs = ("%d PRs" if g.tier == "plain" else g("pr", "%d")) % r["prs"] if r["prs"] else ""
+  room = w - 2 - cells(prs) - x - 4
+  if r["owner"] and room > 6:
+    x = c.put(0, x, cut(r["owner"], room), "fg_mute", italic=True, link=r["web"]) + 2
+  if r["ci"]:
+    c.put(0, x, g[CI[r["ci"]][0]], CI[r["ci"]][1], link=r["web"] + "/actions")
+  c.right(0, w - 1, prs, fg="blue", link=r["web"] + "/pulls" if prs else "")
+  if r["error"]:
+    c.put(1, 1, cut(g("bad", r["error"]), w - 2), "red", bold=True)
+  fh = 7 if h >= 24 else 5
+  s.height = vh = h - 2 - fh
+  s.keep_in_view()
+  cols = {"commit": w - 24, "edit": w - 19, "new": w - 14, "pr": w - 7, "age": w - 2}
+  for i in range(s.top, min(len(s.rows), s.top + vh)):
+    y, b = i - s.top + 2, s.rows[i]
+    if not b:
+      continue
+    if isinstance(b, tuple):
+      e = c.put(y, 1, g(b[0], b[1]), "fg_mute", bold=True)
+      c.put(y, e + 2, b[2], "surface_3", bold=True)
+      if b[1] in ("BRANCHES", "WORKTREES"):
+        for k in ("commit", "edit", "new") + (("pr",) if b[1] == "BRANCHES" else ()):
+          c.right(y, cols[k], g[k], fg="surface_3")
+      continue
+    on = i == s.row
+    if on:
+      c.fill(y, 0, w - 1, "surface_2")
+    c.area(y, 0, 1, w - 1, ("row", i))
+    last = i + 1 >= len(s.rows) or isinstance(s.rows[i + 1], tuple)
+    c.put(y, 1, "\u2514" if last else "\u251c", "surface_3")
+    if b["kind"] == "ignored":
+      c.put(y, 3, cut(b["name"], w - 14))
+      c.right(y, cols["age"], human(b["size"]), fg="orange" if b["size"] > HEAVY else "fg_mute", bold=b["size"] > HEAVY)
+      continue
+    c.right(y, cols["age"], ago(b["ts"], s.now) if b["ts"] else "", fg="fg_mute")
+    if b["kind"] == "stash":
+      c.put(y, 3, cut(b["subject"], w - 11), "fg" if on else "fg_mute")
+      continue
+    colour = tone(b)
+    c.put(y, 3, " %s " % b["letter"], "on_accent" if colour else "fg", colour or "surface_1", bold=True)
+    name = b["name"].split("/", 1)[-1] if b["letter"] != "\u2022" else b["name"]
+    e = c.put(y, 7, cut(name, cols["commit"] - 11), bold=on or bool(colour))
+    room = cols["commit"] - 5 - e
+    if b["kind"] == "tree" and room > 6:
+      c.put(y, e + 1, cut(b["branch"] or "detached", room), "fg_mute", italic=True)
+    elif b["tree"] and room > 2:
+      c.put(y, e + 1, g["tree"], "fg_mute")
+    if b["other"] and not b["commit"]:
+      c.right(y, cols["commit"], b["other"], fg="fg_mute", italic=True)
+    for k, col in (("commit", "red"), ("edit", "yellow"), ("new", "sky")):
+      if b[k]:
+        c.right(y, cols[k], b[k], fg=col, bold=True)
+    if b["pr"]:
+      mark = CI.get(b["pr"]["ci"])
+      c.right(y, cols["pr"], "%s%d" % (g[mark[0]] + " " if mark else "#", b["pr"]["number"]), fg=mark[1] if mark else "blue", link=b["pr"]["url"])
+    elif b["clear"]:
+      c.right(y, cols["pr"], g["broom"] if g.tier == "nerd" else "merged", fg="green")
+  if len(s.rows) > vh:
+    k = max(1, vh * vh // len(s.rows))
+    t = round(s.top / (len(s.rows) - vh) * (vh - k))
+    for i in range(vh):
+      c.put(i + 2, w - 1, "\u2588" if t <= i < t + k else "\u2502", "fg_mute" if t <= i < t + k else "surface_3")
+  b = s.current()
+  footer(s, c, fh, *(about(s, r, b) if b else about_repo(s, r)))
+  return c
+
+
+# help ------------------------------------------------------------------
+def help(s, w, h):
+  c, g = Canvas(w, h), s.g
+  c.fill(0, 0, w, "surface_1")
+  c.put(0, 1, g["back"] + " ", "fg_mute", act=("back",))
+  c.put(0, 3, cut("a brick is a branch, or a worktree without one", w - 4), bold=True, act=("back",))
+  y = 2
+  for colour, text in (("red", "commits on no remote"), ("yellow", "files not committed"), ("purple", "stashes"),
+                       ("green", "merged, can be deleted"), ("surface_2", "nothing to do")):
+    c.put(y, 1, "     ", bg=colour)
+    c.put(y, 8, text)
+    y += 1
+  y += 1
+  for i, (l, word) in enumerate((("F", "feature"), ("H", "hotfix"), ("B", "bugfix"), ("R", "review"), ("L", "release"), ("C", "chore"),
+                                 ("M", "main"), ("D", "develop"), ("W", "worktree"), ("\u2022", "other"))):
+    x = 1 + i % 4 * 14
+    if x + 12 <= w:
+      c.put(y + i // 4, x, l, bold=True)
+      c.put(y + i // 4, x + 2, word, "fg_mute")
+  y += 4
+  for keys, text in (("A-Z", "open that repo"), ("arrows, wheel", "move"), ("Enter", "open the repo, or the web page of a line"),
+                     ("Tab", "next repo with work"), ("y", "copy the path"), ("ctrl-r", "look again"), ("Esc", "back"), ("q", "quit")):
+    if y < h:
+      c.put(y, 1, keys, bold=True)
+      c.put(y, 16, cut(text, w - 17), "fg_mute")
+      y += 1
+  return c
+
+
+def draw(s, w, h):
+  if w < MIN_W or h < MIN_H:
+    c = Canvas(w, h)
+    c.put(0, 0, cut("needs %dx%d" % (MIN_W, MIN_H), w), "fg_mute")
+    return c
+  return {"scan": scan, "wall": wall, "tree": tree, "help": help}[s.view](s, w, h)

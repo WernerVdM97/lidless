@@ -1,0 +1,210 @@
+"""The lidless command: the dashboard, the same as text, and a check for scripts."""
+import json
+import os
+import shutil
+import subprocess
+import sys
+
+from . import __version__, config, github, glyphs, palette, repos, views
+
+USAGE = """usage: lidless [DIR...]             the dashboard; a list when the output is not a terminal
+       lidless ls [--all] [--json] [DIR...]
+       lidless check [--quiet] [DIR...]
+       lidless doctor
+
+Shows which git repos under DIR hold work that exists only on this machine.
+Without DIR: the `roots` setting, else the current folder. Never writes to a repo, never fetches.
+
+  --depth N          how many folders deep to look (4)
+  --no-github        do not ask GitHub
+  --tier nerd|plain  glyphs; by default plain under 63 columns
+  --version, --help
+
+check exits 0 when it is safe, 1 when work exists only here, 2 when it could not tell.
+"""
+SAFE, WORK, UNSURE = 0, 1, 2
+
+
+class Usage(Exception):
+  pass
+
+
+def parse(args):
+  """(command, options, dirs)"""
+  o = {"all": False, "json": False, "quiet": False, "github": True, "tier": None, "depth": None}
+  command, dirs, args = "", [], list(args)
+  if args and args[0] in ("ls", "check", "doctor"):
+    command = args.pop(0)
+  allowed = {"ls": ("all", "json"), "check": ("quiet",)}.get(command, ())
+  while args:
+    a = args.pop(0)
+    name, eq, value = a.partition("=")
+    if a in ("--" + n for n in allowed) or a == "-q" and "quiet" in allowed:
+      o["quiet" if a == "-q" else a[2:]] = True
+    elif a == "--no-github":
+      o["github"] = False
+    elif name in ("--tier", "--depth"):
+      if not eq:
+        if not args:
+          raise Usage("%s needs a value" % name)
+        value = args.pop(0)
+      if name == "--tier" and value not in glyphs.TIERS or name == "--depth" and not value.isdigit():
+        raise Usage("%s cannot be %s" % (name, value))
+      o[name[2:]] = value
+    elif a == "--":
+      dirs += args
+      break
+    elif a.startswith("-"):
+      raise Usage("unknown option %s" % a)
+    else:
+      dirs.append(a)
+  return command, o, dirs
+
+
+def roots(dirs, conf):
+  out = dirs or conf.items("roots") or ["."]
+  for d in out:
+    if not os.path.isdir(os.path.expanduser(d)):
+      raise Usage("%s is not a folder" % d)
+  return out
+
+
+def look(where, conf, use_github):
+  """Every repo, once. GitHub is asked only when it could change the answer."""
+  rs = repos.load(where, conf.number("depth"), conf.items("emails"), conf.items("skip"))
+  doubt = [r for r in rs if r["commit"]]
+  if use_github and conf.flag("github") and doubt:
+    for path, data in github.fetch(doubt).items():
+      r = next(r for r in doubt if r["path"] == path)
+      try:
+        github.apply(r, data, github.recount(r, data))
+      except repos.GitError as e:
+        r["error"] = str(e)
+  return repos.order(rs)
+
+
+def status(rs):
+  return WORK if any(r["n"] for r in rs) else UNSURE if any(r["error"] for r in rs) else SAFE
+
+
+def cmd_ls(rs, o, conf):
+  if o["json"]:
+    keep = ("name", "path", "web", "commit", "edit", "new", "other", "behind", "fetched", "error")
+    item = ("kind", "name", "commit", "edit", "new", "other", "behind", "subject")
+    out = [dict({k: r[k] for k in keep}, stashes=len(r["stashes"]), items=[{k: b[k] for k in item} for b in r["bricks"] if b["commit"] + b["edit"] + b["new"]])
+           for r in rs]
+    print(json.dumps({"safe": status(rs) == SAFE, "repos": out}, indent=2))
+    return
+  colours = palette.load(conf) if sys.stdout.isatty() and not os.environ.get("NO_COLOR") else {}
+
+  def paint(s, name, bold=False):
+    h = colours.get(name)
+    return "\033[%s38;2;%d;%d;%dm%s\033[0m" % ("1;" * bold, int(h[1:3], 16), int(h[3:5], 16), int(h[5:7], 16), s) if h else s
+
+  shown = [r for r in rs if o["all"] or r["n"] or r["error"]]
+  names = [glyphs.clean(r["name"]) for r in shown]
+  wide = max([glyphs.cells(n) for n in names] + [4])
+  if shown:
+    print(paint("%s  commits  files  stashes" % (" " * wide), "fg_mute"))
+  for r, name in zip(shown, names):
+    line = paint(name + " " * (wide - glyphs.cells(name)), "fg", True)
+    if r["error"]:
+      print("%s  %s" % (line, paint(glyphs.clean(r["error"]), "red")))
+      continue
+    for n, size, colour in ((r["commit"], 9, "red"), (r["edit"] + r["new"], 7, "yellow"), (len(r["stashes"]), 9, "purple")):
+      line += paint("%*s" % (size, n or ""), colour, True)
+    print(line.rstrip())
+  text, safe = views.verdict(rs)
+  print(("\n" if shown else "") + paint(text, "green" if safe else "red", True))
+
+
+def cmd_check(rs, o):
+  """Prints the verdict. The exit status is worked out first, so that no reader who left can change it."""
+  if not o["quiet"]:
+    text, safe = views.verdict(rs)
+    names = [glyphs.clean(r["name"]) for r in rs if (r["n"] if status(rs) == WORK else r["error"])]
+    print(text + (": " + ", ".join(names) if names else ""))
+
+
+def cmd_doctor(conf):
+  rows = []
+
+  def ran(*cmd):
+    try:
+      p = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=20)
+      return p.returncode == 0, p.stdout.decode("utf-8", "replace").strip().split("\n")[0]
+    except (OSError, subprocess.SubprocessError):
+      return False, ""
+  ok, said = ran("git", "--version")
+  rows.append(("git", "ok" if ok else "missing", said or "git is not on PATH"))
+  if not conf.flag("github"):
+    rows.append(("github", "off", "github=0 in the settings"))
+  elif not github.command():
+    rows.append(("github", "off", "install gh for pull requests and checks: https://cli.github.com"))
+  else:
+    ok, _ = ran(github.command(), "auth", "status", "--hostname", "github.com")
+    rows.append(("github", "ok" if ok else "warn", "gh is logged in" if ok else "run: gh auth login"))
+  p = config.path()
+  bad = conf.unknown()
+  rows.append(("settings", "warn" if bad else "ok", "unknown in %s: %s" % (views.home(p), ", ".join(bad)) if bad else
+               views.home(p) if os.path.isfile(p) else "defaults, no %s" % views.home(p)))
+  missing = [d for d in conf.items("roots") if not os.path.isdir(os.path.expanduser(d))]
+  rows.append(("roots", "warn" if missing else "ok", "no such folder: " + ", ".join(missing) if missing else
+               ", ".join(conf.items("roots")) or "the current folder"))
+  wanted, used = conf.text("palette"), palette.path(conf)
+  rows.append(("palette", "warn" if wanted and not used else "ok", "cannot read %s" % wanted if wanted and not used else
+               views.home(used) if used else "built-in Catppuccin Mocha"))
+  rows.append(("terminal", "ok", "%d columns, %s glyphs" % (shutil.get_terminal_size().columns, glyphs.tier(conf.text("tier"), shutil.get_terminal_size().columns))))
+  for name, state, text in rows:
+    print("%-9s %-8s %s" % (name, state, glyphs.clean(text)))
+  return 1 if any(state == "missing" for _, state, _ in rows) else 0
+
+
+def main(args=None):
+  args = sys.argv[1:] if args is None else args
+  if "--" not in args and any(a in ("-h", "--help") for a in args):
+    print(USAGE, end="")
+    return 0
+  if args and args[0] in ("-V", "--version"):
+    print("lidless " + __version__)
+    return 0
+  done = UNSURE  # what to say when it ends early
+  try:
+    command, o, dirs = parse(args)
+    conf = config.load()
+    if o["depth"]:
+      conf.asked["depth"] = o["depth"]
+    if command == "doctor":
+      return cmd_doctor(conf)
+    where = roots(dirs, conf)
+    if not command and sys.stdin.isatty() and sys.stdout.isatty():
+      from . import app
+      got = app.run(app.App(where, conf, o["tier"] or conf.text("tier"), o["github"]))
+      if got is not None:
+        return got
+      rs = []
+    else:
+      rs = look(where, conf, o["github"])
+    if not rs:
+      raise Usage("no git repos in %s" % ", ".join(where))
+    if command == "check":
+      done = status(rs)
+      cmd_check(rs, o)
+    else:
+      done = 0
+      cmd_ls(rs, o, conf)
+    sys.stdout.flush()
+    return done
+  except Usage as e:
+    print("lidless: %s" % e, file=sys.stderr)
+    return UNSURE
+  except BrokenPipeError:
+    os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+    return done
+  except KeyboardInterrupt:
+    return 130
+  except Exception as e:  # never exit 1 by accident, that means something here
+    if os.environ.get("LIDLESS_DEBUG"):
+      raise
+    print("lidless: %s: %s (LIDLESS_DEBUG=1 shows where)" % (type(e).__name__, e), file=sys.stderr)
+    return UNSURE
