@@ -1,0 +1,71 @@
+"""Repo dicts without git, and a stand-in for the gh command."""
+import json
+import os
+import stat
+
+from lidless import config, repos
+
+NOW = 1_800_000_000
+
+
+def branch(name, **k):
+  return repos._item("branch", name, **dict({"letter": repos.letter(name), "oid": name, "ts": NOW - 3600, "subject": "about " + name, "up": True}, **k))
+
+
+def tree(name, **k):
+  return repos._item("tree", name, **dict({"letter": "W", "path": "/code/x/" + name, "oid": name, "ts": NOW - 7200}, **k))
+
+
+def stash(i, subject="WIP"):
+  return repos._item("stash", "stash@{%d}" % i, letter="S", ts=NOW - 86400 * i, subject=subject)
+
+
+def repo(name, branches=None, trees=(), stashes=0, error="", **k):
+  r = repos.new_repo("/code/" + name, error)
+  r.update({"owner": "acme", "repo": name, "host": "github.com", "web": "https://github.com/acme/" + name, "remote": True, "remotes": 1,
+            "fetched": NOW - 3600, "branches": [branch("main")] if branches is None else branches, "trees": list(trees),
+            "stashes": [stash(i) for i in range(stashes)]})
+  r["commit"] = sum(b["commit"] for b in r["branches"])
+  repos.tally(r)
+  r["edit"], r["new"] = (sum(b[n] for b in r["branches"]) or r[n] for n in ("edit", "new"))
+  r["n"] = r["commit"] + r["edit"] + r["new"] + len(r["stashes"])
+  r.update(k)
+  return r
+
+
+def state(rs, tier="nerd", conf=None):
+  from lidless.app import KEYS, State
+  from lidless.glyphs import Glyphs
+  s = State(config.Settings(conf), tier)
+  s.repos, s.view, s.now, s.seen = repos.order(rs), "wall", NOW, NOW
+  s.g = Glyphs(tier)
+  for k, r in zip(KEYS, s.repos):
+    r["key"] = k
+  if s.repos:
+    s.hot = ("repo", s.repos[0]["path"])
+  return s
+
+
+def gh(folder, answers, code=0):
+  """A gh that logs each call and prints `answers`. Gives (command, log file)."""
+  path, log, out = (os.path.join(folder, n) for n in ("gh", "gh.log", "gh.json"))
+  with open(out, "w") as f:
+    f.write(answers if isinstance(answers, str) else json.dumps(answers))
+  with open(path, "w") as f:
+    f.write("#!/bin/sh\ncat >>'%s.in'\necho call >>'%s'\ncat '%s'\nexit %d\n" % (log, log, out, code))
+  os.chmod(path, os.stat(path).st_mode | stat.S_IXUSR)
+  return path, log
+
+
+def pr(number, head, mine=True, state="SUCCESS", title="A change", fork=False):
+  return {"number": number, "title": title, "url": "https://github.com/acme/app/pull/%d" % number, "headRefName": head, "viewerDidAuthor": mine, "isCrossRepository": fork,
+          "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": state} if state else None}}]}}
+
+
+def answer(prs=(), merged=None, ci="SUCCESS"):
+  """One repository in GitHub's shape. merged: {index of the branch in name order: (number, oid)}"""
+  out = {"defaultBranchRef": {"target": {"statusCheckRollup": {"state": ci} if ci else None}},
+         "open": {"totalCount": len(prs), "nodes": list(prs)}}
+  for i, (number, oid) in (merged or {}).items():
+    out["b%d" % i] = {"nodes": [{"number": number, "url": "https://github.com/acme/app/pull/%d" % number, "headRefOid": oid}]}
+  return out
