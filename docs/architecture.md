@@ -1,0 +1,52 @@
+# Architecture
+
+lidless answers one question: does this machine hold git work that exists nowhere else? Everything else on screen is there because you are looking anyway.
+
+## What counts
+
+Counted as work, per clone:
+
+- your commits that no remote-tracking branch contains, on any branch, detached worktree or bare clone;
+- a merge only when it holds a resolution made by hand, since git can make the others again;
+- edited and new files in every worktree;
+- stashes, and the autostash of a rebase that has stopped;
+- the same inside submodules, also those without a checkout, and in clones that lie inside another repo.
+
+Shown, never counted: commits by other people ("not yours"), and files that git ignores, with their size.
+
+Not seen, so mind these: tags that were never pushed, a merge conflict solved by taking one side whole, clones in an ignored folder you may not read, files marked `assume-unchanged` or `skip-worktree`, and what somebody did to the remote since the last fetch. A remote is taken at its word, even when it is a folder on the same disk.
+
+A branch whose tip is the head of a pull request that GitHub merged is safe, whatever git thinks: after a squash merge the commits themselves are nowhere on the remote. The tip must match exactly.
+
+What cannot be read is an error, and an error is never "safe".
+
+## How it fits
+
+```
+repos.py   git, read only      -> one dict per clone
+github.py  gh api graphql      -> pull requests, checks, merged tips; cached 10 minutes
+views.py   dicts               -> a grid of cells, with what each cell does when clicked
+app.py     threads and keys    -> cli.py runs it, or prints the same as text
+```
+
+- Threads read git and GitHub and post messages. One thread applies them and draws, so no frame shows a half-read repo.
+- git runs with `GIT_OPTIONAL_LOCKS=0`, so not even the index is refreshed, with no prompt and no network protocol allowed. `core.fsmonitor` is off. git still runs the clean filters a repo is configured with, as in any `git status`.
+- Names, subjects and paths are other people's text: control characters, bidi marks and odd links are removed before they reach the terminal.
+- The palette is read again for every frame, which is why a theme change shows at once. Only changed rows are written, so it is light over SSH.
+- The launcher is stdlib-only Python 3.9+ and resolves its own real path, so a symlink to `bin/lidless` finds `src/lidless/`.
+
+## Files
+
+| Path | Holds |
+| --- | --- |
+| `bin/lidless`, `src/lidless/` | launcher and package; `src/lidless/tests/` is `unittest`, stdlib only |
+| `~/.config/lidless/lidless.conf` | settings, `KEY=value`, parsed and never sourced |
+| `~/.cache/lidless/github.json` | the last answers from GitHub, `600` |
+
+## Tests
+
+```sh
+python3 -m unittest discover -s src/lidless/tests -t src
+```
+
+They make real repos in a temporary home, stub `gh`, and run the dashboard on a pseudo terminal. Nothing touches your own repos, settings or the network.

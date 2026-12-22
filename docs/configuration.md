@@ -1,0 +1,37 @@
+# Configuration
+
+Settings live in `~/.config/lidless/lidless.conf` (`$XDG_CONFIG_HOME/lidless/lidless.conf`; override the whole path with `LIDLESS_CONFIG`). One `KEY=value` per line, `#` comment lines, parsed and never sourced. `lidless doctor` names unknown keys. Booleans take `1/0`, `on/off`, `yes/no` or `true/false`. A bad value falls back to the default.
+
+```sh
+roots=~/code,~/dotfiles
+jira_url=https://jira.example.com
+```
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `roots` | empty | folders to look in, comma separated; empty takes the current folder |
+| `depth` | `4` | how many folders deep |
+| `skip` | empty | folder names never to look in, on top of `node_modules`, `.cache` and `.Trash` |
+| `emails` | empty | other addresses you commit with; the `user.email` git uses in each repo is always yours |
+| `stale_days` | `14` | after how many days without a fetch a repo counts as stale |
+| `refresh` | `0` | seconds between automatic looks; `0` waits for <kbd>Ctrl</kbd> <kbd>r</kbd> |
+| `github` | `1` | ask GitHub through `gh` |
+| `tier` | `auto` | `nerd`, `plain`, or `auto`: plain under 63 columns |
+| `palette` | empty | path to a palette file; empty uses the current huemax theme, else the built-in Catppuccin Mocha |
+| `jira_url` | empty | your Jira site; a key such as `AB-123` in a branch name then links to its ticket |
+| `jira_projects` | empty | project keys that count (`AB,CD`); empty takes any `KEY-123` in capitals |
+
+## Environment
+
+`LIDLESS_<KEY>` (`LIDLESS_ROOTS`, `LIDLESS_DEPTH`) wins over the file, and a command line option wins over both.
+
+| Variable | Meaning |
+| --- | --- |
+| `LIDLESS_CONFIG` | settings file, replacing `~/.config/lidless/lidless.conf` |
+| `LIDLESS_GH` | the command to use for `gh` |
+| `LIDLESS_DEBUG` | `1` prints a traceback when something breaks |
+| `NO_COLOR` | `lidless ls` without colours |
+
+## Palette
+
+lidless draws with the colour names swarmdeck, tmux-onebar and nocap share. Without a `palette` key it reads the current [huemax](https://github.com/WernerVdM97/hue-maxxing) theme, `${XDG_STATE_HOME:-~/.local/state}/huemax/current/palette.env`, so `huemax set <name>` recolours it on its next frame. Without huemax it uses Catppuccin Mocha. A palette file is `name=#rrggbb` lines, never sourced; names it lacks keep their built-in colour.
