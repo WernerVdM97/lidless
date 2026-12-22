@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "lidless"
+dynamic = ["version"]
+description = "A read-only dashboard of the git work that exists only on this machine."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.9"
+dependencies = []
+authors = [{ name = "WernerVdM97" }]
+classifiers = [
+  "License :: OSI Approved :: MIT License",
+  "Programming Language :: Python :: 3",
+  "Operating System :: MacOS",
+  "Operating System :: POSIX :: Linux",
+]
+
+[project.urls]
+Homepage = "https://github.com/WernerVdM97/lidless"
+
+[project.scripts]
+lidless = "lidless.cli:main"
+
+[tool.setuptools.dynamic]
+version = { attr = "lidless.__version__" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+exclude = ["lidless.tests", "lidless.tests.*"]
