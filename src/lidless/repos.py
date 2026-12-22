@@ -1,0 +1,409 @@
+"""Finds git repos and reads what they hold. Never writes, never fetches.
+
+The verdict rests on this file, so two rules. Whatever cannot be read is an error on the repo,
+never a clean repo. And the user's git config must not be able to hide work: status and log
+get their options spelled out.
+
+A repo is one clone: its branches, its stashes and every worktree, found once however many
+worktrees lie about. The dict `scan` fills:
+
+  path name key owner repo host web   where it is, here and on the web
+  nested                              a submodule
+  branches trees stashes              items, see `scan`
+  remotes remote                      how many are set up, and whether one was ever heard from
+  commit edit new n                   what is only on this machine; n adds the stashes
+  other                               commits on no remote by somebody else, or merges git made alone
+  behind fetched                      as of the last fetch, which lidless never does itself
+  ignored                             [(bytes, path)], None until `sizes` has run
+  ci prs mine fail                    from github.py
+  error                               why it could not be read, or ""
+"""
+import os
+import queue
+import re
+import subprocess
+import threading
+from collections import namedtuple
+
+TIMEOUT = 60
+# git shrugs these off with exit status 0, but they mean that something was not read
+_ALARMS = ("could not open directory", "ignoring broken ref", "unable to access")
+# they would point every command at one repo when lidless runs from a git hook
+_LOCAL = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY",
+          "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_PREFIX", "GIT_CEILING_DIRECTORIES")
+# status may not refresh the index, nothing may start a daemon, ask for a password or print signatures
+_ALWAYS = ("-c", "core.fsmonitor=false", "-c", "log.showSignature=false")
+SKIP = {"node_modules", ".git", ".cache", ".Trash"}
+TRUNK = {"main", "master", "develop", "dev", "trunk"}
+LETTER = {"feature": "F", "feat": "F", "hotfix": "H", "bugfix": "B", "fix": "B", "review": "R",
+          "release": "L", "chore": "C"}
+
+
+class GitError(Exception):
+  pass
+
+
+# nested: a submodule, which is only worth showing when it holds work
+Found = namedtuple("Found", "path error name nested", defaults=("", "", False))
+
+
+def git(d, *args, lax=False):
+  env = {k: v for k, v in os.environ.items() if k not in _LOCAL}
+  env.update(GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0", GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="none", LC_ALL="C")
+  try:
+    p = subprocess.run(("git", "-C", d) + _ALWAYS + args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                       stderr=subprocess.PIPE, env=env, timeout=TIMEOUT)
+  except subprocess.TimeoutExpired:
+    raise GitError("git %s took longer than %d s" % (args[0], TIMEOUT))
+  except OSError as e:
+    raise GitError("git did not start: %s" % e)
+  said = os.fsdecode(p.stderr).strip().splitlines()
+  if p.returncode:
+    raise GitError(said[0] if said else "git %s failed" % args[0])
+  for line in () if lax else said:
+    if any(a in line for a in _ALARMS):
+      raise GitError(line)
+  return os.fsdecode(p.stdout)
+
+
+def maybe(d, *args):
+  """git output, or "" where failing is an answer (no such ref, no such setting)."""
+  try:
+    return git(d, *args).strip()
+  except GitError:
+    return ""
+
+
+# finding ---------------------------------------------------------------
+def _read(path):
+  try:
+    with open(path, encoding="utf-8", errors="surrogateescape") as f:
+      return f.read().strip()
+  except OSError:
+    return ""
+
+
+def _bare(d):
+  return os.path.isfile(os.path.join(d, "HEAD")) and all(os.path.isdir(os.path.join(d, n)) for n in ("objects", "refs"))
+
+
+def locate(d):
+  """(repo path, shared git dir, error) when d is a checkout or a bare repo, else None."""
+  dot = os.path.join(d, ".git")
+  if os.path.isdir(dot):
+    return (d, os.path.realpath(dot), "") if os.path.isfile(os.path.join(dot, "HEAD")) else None
+  if os.path.isfile(dot):
+    text = _read(dot)
+    own = os.path.realpath(os.path.join(d, text[len("gitdir:"):].strip())) if text.startswith("gitdir:") else ""
+    if not own or not os.path.isdir(own):
+      return d, os.path.realpath(dot), "its .git file points at nothing"
+    common = _read(os.path.join(own, "commondir"))
+    if not common:
+      return d, own, ""  # a submodule, or a separate git dir
+    common = os.path.realpath(os.path.join(own, common))
+    return (os.path.dirname(common) if os.path.basename(common) == ".git" else common), common, ""
+  return (d, os.path.realpath(d), "") if _bare(d) else None
+
+
+def _submodules(d):
+  """The submodule folders of a checkout that are filled in."""
+  paths = re.findall(r"^\s*path\s*=\s*(.+?)\s*$", _read(os.path.join(d, ".gitmodules")), re.M)
+  return [p for p in (os.path.normpath(os.path.join(d, p.strip('"'))) for p in paths) if p.startswith(d + os.sep) and os.path.exists(os.path.join(p, ".git"))]
+
+
+def discover(roots, depth=4, skip=()):
+  """[Found], one per clone, sorted by name. Does not follow symlinks.
+
+  It looks inside repos too, for clones that git ignores, and at the repo a root lies in.
+  """
+  found, best, skip = {}, {}, SKIP | set(skip)
+  library = os.path.join(os.path.realpath(os.path.expanduser("~")), "Library")
+
+  def note(d, outer=""):
+    hit = locate(d)
+    if hit:
+      path, common, error = hit
+      # its own .git file, and not one of a worktree
+      nested = bool(outer) and path == d and not error and os.path.isfile(os.path.join(d, ".git"))
+      name = os.path.relpath(d, os.path.dirname(outer)) if nested else os.path.basename(path)
+      if common not in found or found[common].nested and not nested:
+        found[common] = Found(path, error, name, nested)
+    return hit
+
+  for root in roots:
+    top = os.path.realpath(os.path.expanduser(root))
+    up = top
+    while up != os.path.dirname(up):
+      up = os.path.dirname(up)
+      if note(up):
+        break
+    todo = [(top, 0, "")]
+    while todo:
+      d, level, outer = todo.pop()
+      if best.get(d, level + 1) <= level:
+        continue
+      best[d] = level
+      hit = note(d, outer)
+      if hit:
+        outer = hit[0]
+        todo += [(p, level + 1, outer) for p in _submodules(d)]
+        if d == hit[1]:
+          continue  # inside a bare repo lies only what is git's own
+      if level >= depth or d == library:
+        continue
+      try:
+        with os.scandir(d) as it:
+          todo += [(e.path, level + 1, outer) for e in it if e.name not in skip and e.is_dir(follow_symlinks=False)]
+      except PermissionError:
+        if not outer:  # inside a repo git says so itself, unless it is ignored
+          found[d] = Found(d, "no permission to look inside", os.path.basename(d))
+      except OSError:
+        pass  # gone since it was listed
+  return sorted(found.values(), key=lambda f: f.name.lower())
+
+
+# reading ---------------------------------------------------------------
+def letter(branch):
+  if branch in TRUNK:
+    return "D" if branch.startswith("dev") else "M"
+  return LETTER.get(branch.split("/")[0].lower(), "•") if "/" in branch else "•"
+
+
+def web(url):
+  """(host, owner, repo) of a remote URL, without any password in it. ("", "", "") for a path."""
+  m = re.match(r"(?:\w+://)?(?:[^@/]+@)?((?:[\w-]+\.)+[\w-]+)(?::\d+(?=/))?[:/]+([\w./~-]+)/([\w.~-]+?)(?:\.git)?/?\Z", url, re.ASCII)
+  return m.groups() if m else ("", "", "")
+
+
+def changes(d):
+  """[(kind, path)] of one checkout, kind is edit or new."""
+  out = []
+  fields = iter(git(d, "status", "--porcelain=v2", "-z", "--untracked-files=normal", "--ignore-submodules=none").split("\0"))
+  for f in fields:
+    if f[:2] == "? ":
+      out.append(("new", f[2:]))
+    elif f[:2] in ("1 ", "2 ", "u "):
+      out.append(("edit", f.split(" ", {"1": 8, "2": 9, "u": 10}[f[0]])[-1]))
+      if f[0] == "2":
+        next(fields, None)  # the name it had
+  return out
+
+
+def unpushed(r, *revs):
+  """(yours, other) commits on no remote. Without a remote every one is yours to lose."""
+  if not revs:
+    return 0, 0
+  every = int(git(r["path"], "rev-list", "--count", *revs, "--not", "--remotes"))
+  if not every or not r["remote"]:
+    return every, 0
+  if not r["me"]:
+    return every, 0
+  mine = ["--fixed-strings", "--regexp-ignore-case"] + ["--author=<%s>" % e for e in r["me"]] + list(revs) + ["--not", "--remotes"]
+  own = int(git(r["path"], "rev-list", "--count", "--no-merges", *mine))
+  if own < every:
+    # a merge only holds work where it differs from every parent: a conflict solved by hand
+    merges = git(r["path"], "log", "--merges", "--cc", "--no-ext-diff", "--no-textconv", "--no-color", "--format=%x00%H%x00", *mine)
+    own += sum(bool(diff.strip()) for diff in merges.split("\0")[2::2])
+  return own, every - own
+
+
+def new_repo(path, error="", name="", nested=False):
+  return {"path": path, "name": name or os.path.basename(path), "nested": nested, "key": "", "owner": "", "repo": "", "host": "", "web": "",
+          "branches": [], "trees": [], "stashes": [], "bricks": [], "commit": 0, "edit": 0, "new": 0, "n": 0, "other": 0,
+          "behind": 0, "fetched": None, "remotes": 0, "remote": False, "me": [], "ignored": None, "ci": "", "prs": 0, "mine": [],
+          "fail": 0, "error": error}
+
+
+def _item(kind, name, **k):
+  out = {"kind": kind, "name": name, "letter": "", "oid": "", "ts": 0, "subject": "", "commit": 0, "other": 0, "edit": 0, "new": 0,
+         "files": [], "behind": 0, "up": False, "tree": "", "path": "", "branch": "", "clear": False, "pr": None, "merged": None}
+  out.update(k)
+  return out
+
+
+def scan(found, emails=()):
+  """Everything git knows about one clone. An error ends up in the dict, with what was read so far."""
+  r = new_repo(*found)
+  if not found.error:
+    try:
+      _scan(r, emails)
+    except Exception as e:  # whatever it was, this repo has not been read
+      r["error"] = str(e) if isinstance(e, GitError) else "%s: %s" % (type(e).__name__, e)
+  tally(r)
+  return r
+
+
+def _scan(r, emails):
+  p = r["path"]
+  git(p, "rev-parse", "--git-dir")  # says why when git refuses the repo altogether
+  bare = maybe(p, "config", "--type=bool", "core.bare") == "true"
+  remotes = git(p, "remote").split()
+  r["remotes"] = len(remotes)
+  if remotes:
+    r["host"], r["owner"], r["repo"] = web(maybe(p, "remote", "get-url", "origin" if "origin" in remotes else remotes[0]))
+    r["web"] = "https://%s/%s/%s" % (r["host"], r["owner"], r["repo"]) if r["host"] else ""
+  r["remote"] = bool(git(p, "for-each-ref", "--count=1", "refs/remotes"))
+  mine = [maybe(p, "config", "--get-all", k + ".email") for k in ("user", "author", "committer")]
+  mine += [os.environ.get(k, "") for k in ("GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL", "EMAIL")]
+  r["me"] = sorted({e.lower() for e in " ".join(mine).split() + list(emails)})
+
+  merged = set()
+  for base in ("HEAD", "develop", "dev"):
+    if maybe(p, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/" + base):
+      merged |= set(git(p, "for-each-ref", "refs/heads", "--merged", "refs/remotes/origin/" + base, "--format=%(refname)").split())
+  fmt = "%00".join("%%(%s)" % f for f in ("refname", "objectname", "upstream", "upstream:track", "committerdate:unix", "worktreepath", "contents:subject"))
+  for line in git(p, "for-each-ref", "refs/heads", "--format=" + fmt).split("\n"):
+    if not line:
+      continue
+    ref, oid, up, track, ts, tree, subject = line.split("\0")
+    name = ref[len("refs/heads/"):]
+    up = up.startswith("refs/remotes/") and "gone" not in track  # a branch may also track a local one
+    own, other = (0, 0) if up and "ahead" not in track else unpushed(r, oid)
+    behind = re.search(r"behind (\d+)", track)
+    r["branches"].append(_item("branch", name, letter=letter(name), oid=oid, up=up, ts=int(ts or 0), subject=subject,
+                               behind=int(behind[1]) if behind else 0, commit=own, other=other,
+                               tree="" if bare and tree == p else tree,  # a bare clone's HEAD is no checkout
+                               # checked out means in use, or only just made
+                               clear=ref in merged and name not in TRUNK and not own + other and (not tree or bare and tree == p)))
+
+  for i, block in enumerate(git(p, "worktree", "list", "--porcelain").strip().split("\n\n")):
+    kv = dict((line.split(" ", 1) + [""])[:2] for line in block.split("\n"))
+    d = p if i == 0 else kv.get("worktree", "")
+    if "bare" in kv:
+      continue
+    if i and not os.path.exists(os.path.join(d, ".git")):
+      # moved by hand, so its files are somewhere unseen; its commits are still here to count
+      r["trees"].append(_item("tree", os.path.basename(d), letter="W", oid=kv.get("HEAD", "").strip("0") and kv["HEAD"], branch=kv.get("branch", "")[len("refs/heads/"):]))
+      r["error"] = "worktree %s is gone or moved: git worktree repair, or prune" % os.path.basename(d)
+      continue
+    files, branch = changes(d), kv.get("branch", "")[len("refs/heads/"):]
+    oid = kv.get("HEAD", "").strip("0") and kv["HEAD"]
+    ts, _, subject = maybe(d, "log", "-1", "--format=%ct%x00%s").partition("\0")
+    own, other = unpushed(r, oid) if oid and not branch else (0, 0)
+    t = _item("tree", os.path.basename(d), letter="W", path=d, branch=branch, oid=oid, ts=int(ts or 0), subject=subject, files=files,
+              edit=sum(k == "edit" for k, _ in files), new=sum(k == "new" for k, _ in files), commit=own, other=other)
+    r["trees"].append(t)
+    for b in r["branches"]:
+      if b["name"] == branch:
+        b.update(edit=t["edit"], new=t["new"], files=files, clear=b["clear"] and not files)
+        break
+    else:
+      if branch:  # checked out but without a commit yet
+        r["branches"].append(_item("branch", branch, letter=letter(branch), tree=d, files=files, edit=t["edit"], new=t["new"]))
+
+  # `git stash list` wants a work tree and fails in a bare clone, the reflog does not
+  if git(p, "for-each-ref", "refs/stash"):
+    for line in git(p, "log", "-g", "--format=%gd%x00%ct%x00%gs", "refs/stash", "--").rstrip("\n").split("\n"):
+      name, ts, subject = line.split("\0")
+      r["stashes"].append(_item("stash", name.replace("refs/", ""), letter="S", ts=int(ts), subject=subject))
+  common = os.path.join(p, git(p, "rev-parse", "--git-common-dir").rstrip("\n"))
+  dirs = [common]
+  if os.path.isdir(os.path.join(common, "worktrees")):
+    dirs += [e.path for e in os.scandir(os.path.join(common, "worktrees"))]
+  for d in dirs:  # a stopped rebase or merge keeps its autostash out of the stash list
+    for f in ("rebase-merge/autostash", "rebase-apply/autostash", "MERGE_AUTOSTASH"):
+      if os.path.exists(os.path.join(d, f)):
+        r["stashes"].append(_item("stash", "autostash", letter="S", ts=int(os.path.getmtime(os.path.join(d, f))), subject="set aside by a rebase or merge that has stopped"))
+  r["behind"] = max([b["behind"] for b in r["branches"]] or [0])
+  r["fetched"] = _fetched(common, dirs)
+  r["commit"], r["other"] = count(r)
+
+
+def _fetched(common, dirs):
+  """When this clone last heard from a remote. FETCH_HEAD is per worktree, so the newest counts."""
+  def newest(paths):
+    times = []
+    for f in paths:
+      try:
+        times.append(os.path.getmtime(f))
+      except OSError:
+        pass
+    return max(times) if times else None
+
+  # a fresh clone has heard from its remote too, but writes no FETCH_HEAD
+  return (newest(os.path.join(d, "FETCH_HEAD") for d in dirs)
+          or newest(os.path.join(common, f) for f in ("refs/remotes/origin/HEAD", "packed-refs")))
+
+
+def count(r, safe=()):
+  """Commits on no remote over the whole clone. One held by a branch and three worktrees is one commit."""
+  return unpushed(r, *sorted({i["oid"] for i in r["branches"] + r["trees"] if i["oid"] and i["oid"] not in safe}))
+
+
+def tally(r):
+  """The sums and the order that follow from the items. Runs again when GitHub has answered."""
+  r["edit"], r["new"] = (sum(t[k] for t in r["trees"]) for k in ("edit", "new"))
+  r["n"] = r["commit"] + r["edit"] + r["new"] + len(r["stashes"])
+  # new lists: another thread may be reading these, and a list is empty while it is sorted in place
+  r["branches"], r["trees"] = sorted(r["branches"], key=urgency), sorted(r["trees"], key=urgency)
+  r["bricks"] = sorted(r["branches"] + [t for t in r["trees"] if not t["branch"]], key=urgency)
+
+
+def urgency(b):
+  return -bool(b["commit"]), -bool(b["edit"] + b["new"]), -b["clear"], -b["ts"]
+
+
+# ignored files ---------------------------------------------------------
+def _size(path):
+  try:
+    st = os.lstat(path)
+  except OSError:
+    return 0
+  total = st.st_blocks * 512
+  if os.path.isdir(path) and not os.path.islink(path):
+    for d, dirs, files in os.walk(path):
+      for f in files:
+        try:
+          total += os.lstat(os.path.join(d, f)).st_blocks * 512
+        except OSError:
+          pass
+  return total
+
+
+def sizes(r):
+  """[(bytes, path)] of what git ignores in every checkout, biggest first. Slow: it walks node_modules."""
+  out = []
+  for t in (t for t in r["trees"] if t["path"]):
+    try:
+      names = git(t["path"], "ls-files", "-oi", "--exclude-standard", "--directory", "-z", lax=True).split("\0")
+    except GitError:
+      continue
+    out += [(_size(os.path.join(t["path"], n)), os.path.relpath(os.path.join(t["path"], n), os.path.dirname(r["path"]))) for n in names if n]
+  return sorted(out, reverse=True)
+
+
+# many at once ----------------------------------------------------------
+def each(fn, items, workers=12):
+  """Yields (item, result) as they finish. Daemon threads, so quitting never waits for a slow one."""
+  todo, done = queue.Queue(), queue.Queue()
+  items = list(items)
+  for i in items:
+    todo.put(i)
+
+  def work():
+    while True:
+      try:
+        i = todo.get_nowait()
+      except queue.Empty:
+        return
+      try:
+        done.put((i, fn(i), None))
+      except Exception as e:  # handed to the caller
+        done.put((i, None, e))
+
+  for _ in range(min(workers, len(items))):
+    threading.Thread(target=work, daemon=True).start()
+  for _ in items:
+    i, result, err = done.get()
+    if err:
+      raise err
+    yield i, result
+
+
+def order(rs):
+  """Work first. A submodule only counts when there is something to see."""
+  return sorted((r for r in rs if r["n"] or r["error"] or not r["nested"]), key=lambda r: (-bool(r["error"]), -r["n"], r["name"].lower()))
+
+
+def load(roots, depth=4, emails=(), skip=()):
+  return order([r for _, r in each(lambda f: scan(f, emails), discover(roots, depth, skip))])
