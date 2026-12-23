@@ -18,7 +18,7 @@ jira_url=https://jira.example.com
 | `github` | `1` | ask GitHub through `gh` |
 | `tier` | `auto` | `nerd`, `plain`, or `auto`: plain under 63 columns |
 | `palette` | empty | path to a palette file; empty uses the current huemax theme, else the built-in Catppuccin Mocha |
-| `jira_url` | empty | your Jira site; a key such as `AB-123` in a branch name then links to its ticket |
+| `jira_url` | empty | your Jira site; a key such as `AB-123` in a branch name then links to its ticket. `lidless doctor` shows the address in use |
 | `jira_projects` | empty | project keys that count (`AB,CD`); empty takes any `KEY-123` in capitals |
 
 ## Environment

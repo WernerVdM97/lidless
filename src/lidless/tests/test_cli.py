@@ -121,6 +121,15 @@ class Rest(Case):
     self.assertEqual(code, 0)
     self.assertRegex(out, r"(?m)^git +ok")
 
+  def test_doctor_says_whether_tickets_link(self):
+    for text, line in (("", r"jira +off +tickets are no links, add jira_url=https://<your-site>\.atlassian\.net to .*l\.conf"),
+                       ("jira_url=https://j.example/\n", r"jira +ok +https://j\.example/browse"),
+                       ("jira_url=j.example\n", r"jira +warn +jira_url is no web address: j\.example")):
+      with mock.patch.dict(os.environ, LIDLESS_CONFIG=self.write(".", "l.conf", text)):
+        code, out, _ = self.run_cli("doctor")
+      self.assertEqual(code, 0)
+      self.assertRegex(out, "(?m)^%s$" % line)
+
   def test_doctor_names_what_is_wrong(self):
     conf = self.write(".", "l.conf", "roots=/nowhere\npalette=/nope\ncolour=1\n")
     with mock.patch.dict(os.environ, LIDLESS_CONFIG=conf):
