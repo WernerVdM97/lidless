@@ -80,10 +80,18 @@ def load():
     return Settings()
 
 
-def ticket(name, conf):
-  """(key, url) for the Jira ticket a branch name carries, or None. Nothing without jira_url."""
+def jira(conf):
+  """The address in front of a ticket's key, or None without a usable jira_url."""
   base = conf.text("jira_url").rstrip("/")
   if not base.startswith(("https://", "http://")):
+    return None
+  return base if base.endswith("/browse") else base + "/browse"
+
+
+def ticket(name, conf):
+  """(key, url) for the Jira ticket a branch name carries, or None. Nothing without jira_url."""
+  base = jira(conf)
+  if not base:
     return None
   projects = "|".join(re.escape(p) for p in conf.items("jira_projects"))
   # branches are often lower case, which only is safe to match when the projects are known
@@ -91,4 +99,4 @@ def ticket(name, conf):
   if not m:
     return None
   key = m[0].upper()
-  return key, "%s%s/%s" % (base, "" if base.endswith("/browse") else "/browse", key)
+  return key, "%s/%s" % (base, key)

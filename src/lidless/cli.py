@@ -146,6 +146,11 @@ def cmd_doctor(conf):
     ok, _ = ran(github.command(), "auth", "status", "--hostname", "github.com")
     rows.append(("github", "ok" if ok else "warn", "gh is logged in" if ok else "run: gh auth login"))
   p = config.path()
+  site = conf.text("jira_url")
+  if site:
+    rows.append(("jira", "ok" if config.jira(conf) else "warn", config.jira(conf) or "jira_url is no web address: " + site))
+  else:
+    rows.append(("jira", "off", "tickets are no links, add jira_url=https://<your-site>.atlassian.net to %s" % views.home(p)))
   bad = conf.unknown()
   rows.append(("settings", "warn" if bad else "ok", "unknown in %s: %s" % (views.home(p), ", ".join(bad)) if bad else
                views.home(p) if os.path.isfile(p) else "defaults, no %s" % views.home(p)))
