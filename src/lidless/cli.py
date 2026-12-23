@@ -153,8 +153,12 @@ def cmd_doctor(conf):
   rows.append(("roots", "warn" if missing else "ok", "no such folder: " + ", ".join(missing) if missing else
                ", ".join(conf.items("roots")) or "the current folder"))
   wanted, used = conf.text("palette"), palette.path(conf)
-  rows.append(("palette", "warn" if wanted and not used else "ok", "cannot read %s" % wanted if wanted and not used else
-               views.home(used) if used else "built-in Catppuccin Mocha"))
+  if wanted and not used:
+    rows.append(("palette", "warn", "cannot read %s" % wanted))
+  elif palette.is_catppuccin(conf):
+    rows.append(("palette", "warn", "not used: %s has Catppuccin's colour names, which huemax reads: %s" % (views.home(used), palette.HUEMAX_DOCS)))
+  else:
+    rows.append(("palette", "ok", views.home(used) if used else "built-in Catppuccin Mocha"))
   rows.append(("terminal", "ok", "%d columns, %s glyphs" % (shutil.get_terminal_size().columns, glyphs.tier(conf.text("tier"), shutil.get_terminal_size().columns))))
   for name, state, text in rows:
     print("%-9s %-8s %s" % (name, state, glyphs.clean(text)))

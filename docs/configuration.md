@@ -35,3 +35,5 @@ jira_url=https://jira.example.com
 ## Palette
 
 lidless draws with the colour names swarmdeck, tmux-onebar and nocap share. Without a `palette` key it reads the current [huemax](https://github.com/WernerVdM97/hue-maxxing) theme, `${XDG_STATE_HOME:-~/.local/state}/huemax/current/palette.env`, so `huemax set <name>` recolours it on its next frame. Without huemax it uses Catppuccin Mocha. A palette file is `name=#rrggbb` lines, never sourced; names it lacks keep their built-in colour.
+
+Palettes with other names, such as Catppuccin's (`mauve`, `surface0`), Omarchy's or base16, are [huemax's to translate](https://github.com/WernerVdM97/hue-maxxing/blob/main/docs/themes.md#palettes-from-elsewhere). lidless leaves a file with Catppuccin's names alone and uses its own colours, and `lidless doctor` says so. For such a palette: save the file as `~/.config/huemax/themes/<name>/colors.toml` (`base16.yaml` for a base16 scheme), run `huemax set <name>` and remove `palette`.

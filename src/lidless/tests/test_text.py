@@ -101,11 +101,21 @@ class Files(World):
     self.assertIsNone(config.ticket("feature/XY-1", c))
 
   def test_palettes(self):
-    path = self.write(".", "p.env", "# c\nred=#010203\npeach=#040506\nsky=#070809\nsapphire = \"#0a0b0c\"\nfg=nonsense\n")
+    path = self.write(".", "p.env", "# c\nred=#010203\norange=#040506\nsky = \"#0a0b0c\"\nfg=nonsense\nnord8=#070809\n")
     got = palette.load(self.conf("palette=" + path))
     self.assertEqual((got["red"], got["orange"], got["sky"], got["fg"]), ("#010203", "#040506", "#0a0b0c", palette.BUILTIN["fg"]))
+    self.assertEqual(set(got), set(palette.BUILTIN))
     self.assertEqual(palette.load(self.conf("palette=/nowhere")), palette.BUILTIN)
     self.assertEqual(palette.load(self.conf("")), palette.BUILTIN)
+
+  def test_a_catppuccin_palette_is_left_alone(self):
+    for name in ("mauve", "peach", "base", "text", "surface0", "crust"):
+      conf = self.conf("palette=" + self.write(".", "c.env", "%s=#010203\nred=#040506\nsky=#070809\n" % name))
+      self.assertTrue(palette.is_catppuccin(conf), name)
+      self.assertEqual(palette.load(conf), palette.BUILTIN, name)
+    ours = self.conf("palette=" + self.write(".", "o.env", "bg=#000000\nfg=#ffffff\nsky=#070809\nmauve=#010203\n"))
+    self.assertFalse(palette.is_catppuccin(ours))
+    self.assertEqual((palette.load(ours)["fg"], palette.load(ours)["sky"]), ("#ffffff", "#070809"))
 
 
 if __name__ == "__main__":
