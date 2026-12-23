@@ -129,12 +129,20 @@ class Rest(Case):
       self.assertIn(text, out)
 
   def test_doctor_points_a_catppuccin_palette_to_huemax(self):
-    pal = self.write(".", "p.env", "base=#1e1e2e\nmauve=#cba6f7\n")
+    pal = self.write(".", "p.env", "base=#1e1e2e\ntext=#cdd6f4\nmauve=#cba6f7\n")
     conf = self.write(".", "l.conf", "roots=%s\npalette=%s\n" % (self.at, pal))
     with mock.patch.dict(os.environ, LIDLESS_CONFIG=conf):
       code, out, _ = self.run_cli("doctor")
     self.assertEqual(code, 0)
     self.assertRegex(out, r"(?m)^palette +warn +not used: .*p\.env has Catppuccin's colour names, which huemax reads: https://")
+
+  def test_doctor_lists_palette_names_it_does_not_know(self):
+    pal = self.write(".", "p.env", "red=#010203\npink=#010203\ntext=#010203\nnord8=#010203\n")
+    conf = self.write(".", "l.conf", "roots=%s\npalette=%s\n" % (self.at, pal))
+    with mock.patch.dict(os.environ, LIDLESS_CONFIG=conf):
+      code, out, _ = self.run_cli("doctor")
+    self.assertEqual(code, 0)
+    self.assertRegex(out, r"(?m)^palette +warn +unknown in .*p\.env: text, nord8$")
 
   def test_pyproject_reads_the_one_version(self):
     with open(os.path.join(TOP, "pyproject.toml"), encoding="utf-8") as f:

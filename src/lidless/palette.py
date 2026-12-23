@@ -12,11 +12,10 @@ BUILTIN = {
   "surface_1": "#313244", "surface_2": "#45475a", "surface_3": "#585b70",
   "fg": "#cdd6f4", "fg_mute": "#7f849c", "on_accent": "#11111b",
 }
-# Any of these in a file without our bg and fg says it has Catppuccin's names. Such a file is left
-# alone: red, green or sky from it on our built-in greys would be neither theme.
-CATPPUCCIN_ONLY = frozenset((
-  "rosewater", "flamingo", "mauve", "maroon", "peach", "sapphire", "lavender", "text", "subtext1", "subtext0",
-  "overlay2", "overlay1", "overlay0", "surface2", "surface1", "surface0", "base", "mantle", "crust"))
+# Shared names lidless has no use for, so that only the others count as unknown
+UNUSED = frozenset((
+  "coral", "amber", "lime", "cyan", "indigo", "magenta", "pink", "rose", "bg_sunk", "bg", "border", "fg_dim",
+  "fg_faint", "accent", "ok", "warn", "error", "info", "muted"))
 HUEMAX_DOCS = "https://github.com/WernerVdM97/hue-maxxing/blob/main/docs/themes.md#palettes-from-elsewhere"
 _LINE = re.compile(r"^\s*([a-z0-9_]+)\s*=\s*[\"']?(#[0-9a-fA-F]{6})\b", re.M)
 
@@ -47,12 +46,19 @@ def _names(conf):
 
 
 def _is_catppuccin(names):
-  return not {"bg", "fg"} <= set(names) and not CATPPUCCIN_ONLY.isdisjoint(names)
+  """A whole palette in Catppuccin's names, by huemax's rule. It is left alone: red, green or sky from it
+  on our built-in greys would be neither theme."""
+  return {"base", "text"} <= names.keys() and not {"bg", "fg"} <= names.keys()
 
 
 def is_catppuccin(conf):
-  """Whether the file in use has Catppuccin's names, so that load() gives the built-in palette."""
+  """Whether the file in use is a Catppuccin palette, so that load() gives the built-in one."""
   return _is_catppuccin(_names(conf))
+
+
+def unknown(conf):
+  """The names in the file in use that no tool knows."""
+  return [name for name in _names(conf) if name not in BUILTIN and name not in UNUSED]
 
 
 def load(conf):

@@ -157,6 +157,8 @@ def cmd_doctor(conf):
     rows.append(("palette", "warn", "cannot read %s" % wanted))
   elif palette.is_catppuccin(conf):
     rows.append(("palette", "warn", "not used: %s has Catppuccin's colour names, which huemax reads: %s" % (views.home(used), palette.HUEMAX_DOCS)))
+  elif palette.unknown(conf):
+    rows.append(("palette", "warn", "unknown in %s: %s" % (views.home(used), ", ".join(palette.unknown(conf)))))
   else:
     rows.append(("palette", "ok", views.home(used) if used else "built-in Catppuccin Mocha"))
   rows.append(("terminal", "ok", "%d columns, %s glyphs" % (shutil.get_terminal_size().columns, glyphs.tier(conf.text("tier"), shutil.get_terminal_size().columns))))

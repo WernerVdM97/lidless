@@ -109,13 +109,19 @@ class Files(World):
     self.assertEqual(palette.load(self.conf("")), palette.BUILTIN)
 
   def test_a_catppuccin_palette_is_left_alone(self):
-    for name in ("mauve", "peach", "base", "text", "surface0", "crust"):
-      conf = self.conf("palette=" + self.write(".", "c.env", "%s=#010203\nred=#040506\nsky=#070809\n" % name))
-      self.assertTrue(palette.is_catppuccin(conf), name)
-      self.assertEqual(palette.load(conf), palette.BUILTIN, name)
-    ours = self.conf("palette=" + self.write(".", "o.env", "bg=#000000\nfg=#ffffff\nsky=#070809\nmauve=#010203\n"))
+    conf = self.conf("palette=" + self.write(".", "c.env", "base=#010203\ntext=#010203\nmauve=#010203\nred=#040506\nsky=#070809\n"))
+    self.assertTrue(palette.is_catppuccin(conf))
+    self.assertEqual(palette.load(conf), palette.BUILTIN)
+    ours = self.conf("palette=" + self.write(".", "o.env", "bg=#000000\nfg=#ffffff\nsky=#070809\nbase=#010203\ntext=#010203\n"))
     self.assertFalse(palette.is_catppuccin(ours))
     self.assertEqual((palette.load(ours)["fg"], palette.load(ours)["sky"]), ("#ffffff", "#070809"))
+
+  def test_catppuccin_names_without_base_and_text_leave_the_rest_working(self):
+    want = dict(palette.BUILTIN, red="#040506", sky="#070809")
+    for names in (["text"], ["base"], ["mauve", "peach"]):
+      conf = self.conf("palette=" + self.write(".", "c.env", "red=#040506\nsky=#070809\nbg=#000000\npink=#000000\n" + "".join("%s=#010203\n" % n for n in names)))
+      self.assertFalse(palette.is_catppuccin(conf), names)
+      self.assertEqual((palette.load(conf), palette.unknown(conf)), (want, names))
 
 
 if __name__ == "__main__":
