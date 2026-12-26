@@ -45,7 +45,7 @@ The repos with work take the space. The clean ones fold into a corner.
 
 ### 🔍 One key deeper
 
-Press a letter or click a tile: branches, worktrees, stashes and the files behind them.
+Press a letter or click a tile twice: branches, worktrees, stashes and the files behind them.
 
 </td>
 </tr>
@@ -98,7 +98,7 @@ Reading the script first, the dev channel, uninstalling: [docs/install.md](docs/
 | `lidless ls` | the same as a list, or `--json` |
 | `lidless check` | one line and an exit status, for scripts |
 
-In the dashboard: <kbd>A</kbd> to <kbd>Z</kbd> open a repo, <kbd>↑</kbd> <kbd>↓</kbd> move, <kbd>Enter</kbd> the web page, <kbd>y</kbd> copy the path, <kbd>Ctrl</kbd> <kbd>r</kbd> look again, <kbd>Ctrl</kbd> <kbd>g</kbd> lazygit, <kbd>?</kbd> help, <kbd>q</kbd> quit. The mouse works everywhere.
+In the dashboard: <kbd>A</kbd> to <kbd>Z</kbd> open a repo, <kbd>↑</kbd> <kbd>↓</kbd> move, <kbd>Enter</kbd> the web page, <kbd>y</kbd> copy the path, <kbd>Ctrl</kbd> <kbd>r</kbd> look again, <kbd>Ctrl</kbd> <kbd>g</kbd> lazygit, <kbd>?</kbd> help, <kbd>q</kbd> quit. The mouse works everywhere: a click pins an item in the footer, a second one opens it, and the footer has buttons for a phone.
 
 <table>
 <tr>

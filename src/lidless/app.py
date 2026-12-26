@@ -18,6 +18,7 @@ import time
 from . import deck, github, glyphs, landed, palette, repos, term, views
 
 KEYS = "ABCDEFGHIJKLMNOPRSTUVWXYZ"  # without Q, which quits
+TWICE = .4  # seconds in which a Tab after a click is the other half of a double tap, as a phone sends it
 REST = .15  # seconds a selection has to hold still before git is asked about it
 
 
@@ -35,6 +36,12 @@ def checkout(r, b):
   if r["path"] in trees or not trees and r["error"] and os.path.exists(os.path.join(r["path"], ".git")):
     return r["path"]
   return next((p for p in trees if os.path.basename(p) == "base"), trees[0] if trees else "")
+
+
+def web_page(r, b):
+  """The web page of an item itself, "" without one."""
+  pull = b.get("pr") or b.get("merged")
+  return pull["url"] if pull else views.branch_url(r, b) if b.get("up") and r["web"] else ""
 
 
 def run_lazygit(command, folder):
@@ -71,7 +78,9 @@ class State:
     self.stale = conf.number("stale_days", 1)
     self.repos, self.view, self.under = [], "scan", "wall"
     self.hot, self.open, self.shown = None, "", []
-    self.pointed = None  # what lies under the pointer
+    # what lies under the pointer; the item it was on last; the clicked item, which is the selected one then. Items
+    # are the actions of a frame, which name them: their places change when an answer comes
+    self.pointed = self.hover = self.pin = None
     self.seat = 0  # the columns kept before every name of the wall for the face of an agent
     self.lazygit = None  # the command, where there is one
     self.rows, self.row, self.top, self.height = [], 0, 0, 10
@@ -93,8 +102,46 @@ class State:
     r = self.repo_at(path)
     if r:
       self.view, self.open, self.top = "tree", path, 0
+      self.pin = self.hover = None
       self.hot = ("repo", path)
       self.list(kind, name)
+
+  def find(self, act):
+    """(repo, item) of an action that names one, or None when it is gone. The item is None for a repo and for the brick
+    of its stashes."""
+    r = self.repo_at(act[1])
+    if not r or act[0] == "repo":
+      return r and (r, None)
+    if act[0] == "brick" and act[2] == "stash":
+      return (r, None) if r["stashes"] else None
+    items = r["bricks"] if act[0] == "brick" else [b for b in views.rows(r) if isinstance(b, dict)]
+    return next(((r, b) for b in items if views.ident(b) == act[2:]), None)
+
+  def chosen(self):
+    """The selected item. None without any repo."""
+    if self.view == "tree":
+      b = self.current()
+      return ("row", self.open) + views.ident(b) if b else ("repo", self.open)
+    hot = self.hot if self.hot and self.repo_at(self.hot[1]) else self.shown and ("repo", self.shown[0])
+    return hot and (hot if self.find(hot) else ("repo", hot[1])) or None
+
+  def shows(self):
+    """The item in the footer, which keys and buttons act on: the selected one, or while nothing is pinned the one
+    hovered over since the last key."""
+    return self.hover if self.hover and not self.pin and self.find(self.hover) else self.chosen()
+
+  def select(self, act, pin=False):
+    if act[0] == "row":
+      self.row = next((i for i, b in enumerate(self.rows) if isinstance(b, dict) and views.ident(b) == act[2:]), self.row)
+    else:
+      self.hot = act
+    self.pin, self.hover = act if pin else None, None
+
+  def settle(self):
+    """Let go of what is gone."""
+    self.pin, self.hover = (act if act and self.find(act) else None for act in (self.pin, self.hover))
+    if self.hot and self.repo_at(self.hot[1]) and not self.find(self.hot):
+      self.hot = ("repo", self.hot[1])
 
   def list(self, kind="", name=""):
     """Rebuild the tree's lines and stand on the named one, else on the first."""
@@ -103,6 +150,7 @@ class State:
     self.row = next((i for i in items if self.rows[i]["kind"] == kind and name in ("", views.ident(self.rows[i])[1])), items[0] if items else 0)
 
   def move(self, by):
+    self.pin = self.hover = None
     items = [i for i, b in enumerate(self.rows) if isinstance(b, dict)]
     if items:
       at = items.index(self.row) if self.row in items else 0
@@ -118,6 +166,7 @@ class State:
 
   def step(self, by):
     """Next or previous repo on the wall."""
+    self.pin = self.hover = None
     if self.shown:
       at = self.shown.index(self.hot[1]) if self.hot and self.hot[1] in self.shown else -1 if by > 0 else 0
       self.hot = ("repo", self.shown[(at + by) % len(self.shown)])
@@ -159,6 +208,8 @@ class App:
     self.s.lazygit = lazygit_command()
     self.agents = []  # as swarmdeck last told
     self.deck = deck.Deck(lambda got: self._post(None, "agents", got))  # of no run: a rescan keeps it
+    self.drawn = None  # (view, repo) of the frame
+    self._tap = None  # the last click: (what it pinned or None, when), until a key follows
     # the look the bases belong to, whether git is being asked, and since when what has been wanted
     self.looks, self.asking, self.resting = 0, False, (None, 0)
 
@@ -194,7 +245,7 @@ class App:
       post("failed", "%s: %s" % (type(e).__name__, e))
 
   def _wonder(self):
-    """Ask where the selected branch forked, once the selection rests, and never two at a time."""
+    """Ask where the branch in the footer forked, once the footer rests on it, and never two at a time."""
     want = self.s.want
     key = want and want[0]
     if key != self.resting[0]:
@@ -310,6 +361,7 @@ class App:
     if s.open:
       b = s.current()
       s.list(*(views.ident(b) if b else ()))
+    s.settle()
 
   def _sized(self, path, got):
     r = self.s.repo_at(path)
@@ -343,14 +395,17 @@ class App:
     """False when it is time to quit."""
     s = self.s
     if ev[0] in ("click", "hover"):
-      act = self.frame.at(ev[2], ev[1])
+      # an earlier event may have opened another view, whose places nobody has seen yet
+      act = self.frame.at(ev[2], ev[1]) if self.drawn == (s.view, s.open) else None
       if ev[0] == "hover":
-        self.s.pointed = act
-        if act and act[0] in ("repo", "brick") and s.view == "wall":
-          s.hot = act
-        elif act and act[0] == "row":
-          s.row = act[1]
-      elif act == ("quit",):
+        s.pointed = act
+        if act and act[0] in ("repo", "brick", "row"):
+          s.hover = act
+        elif s.pin:
+          s.hover = None  # without a pin the footer keeps it, so that its buttons can be reached
+        return True
+      self._tap = None, time.monotonic()
+      if act == ("quit",):
         return False
       elif act:
         s.message = ""
@@ -362,6 +417,11 @@ class App:
     elif ev[0] == "wheel" and s.view == "help":
       s.scroll_help(3 * ev[1])
     elif ev[0] == "key":
+      tap, self._tap = self._tap, None
+      if ev[1] == "tab" and tap and time.monotonic() - tap[1] < TWICE:
+        if tap[0] and tap[0] == s.pin:
+          self._open(tap[0])
+        return True  # whatever else was tapped twice has had its click
       s.message = ""
       return self._key(ev[1])
     return ev[0] != "eof"
@@ -370,18 +430,49 @@ class App:
     s = self.s
     if act[0] == "url":
       self.browse(act[1])
-    elif act[0] == "repo":
-      s.zoom(act[1])
-    elif act[0] == "brick":
-      s.zoom(act[1], act[2], act[3])
-    elif act[0] == "row":
-      s.row = act[1]
+    elif act[0] in ("repo", "brick", "row"):
+      if act == s.pin:
+        self._open(act)
+      elif s.find(act):
+        s.select(act, True)
+        self._tap = act, time.monotonic()
+    elif act[0] == "open":
+      self._open(act[1])
+    elif act[0] == "copy":
+      self._copy_path(act[1])
     elif act[0] == "lazygit":
-      self.open_lazygit()
+      self.open_lazygit(act[1] if len(act) > 1 else None)  # the one at the top of a page names none
     elif act[0] == "help":
       s.view, s.under, s.help_top = "help", s.view, 0
     elif act[0] == "back":
-      s.view = s.under if s.view == "help" else "wall"
+      if s.view == "help":
+        s.view = s.under
+      else:
+        self._leave()
+
+  def _leave(self):
+    """From a repo's page to the wall."""
+    self.s.view, self.s.pin, self.s.hover = "wall", None, None
+
+  def _open(self, act):
+    """What a second click does: from the wall the repo's page, there the web page of that very line."""
+    s, found = self.s, self.s.find(act)
+    if not found:
+      return
+    if s.view != "tree":
+      return s.zoom(*act[1:])
+    r, b = found
+    url = web_page(r, b) if b else r["web"]
+    if url:
+      self.browse(url)
+    else:
+      s.message = "no web page"
+
+  def _copy_path(self, act):
+    found = self.s.find(act)
+    if found:
+      where = views.place(*found)
+      self.copy(where, "copied %s" % views.home(where))
 
   def _key(self, k):
     s = self.s
@@ -401,6 +492,8 @@ class App:
         self.start(fresh=True)
     elif k == "ctrl-g":
       self.open_lazygit()
+    elif k == "esc" and s.pin:
+      s.pin = None
     elif s.view == "tree":
       self._tree_key(k)
     elif k == "esc":
@@ -409,8 +502,8 @@ class App:
       s.step(1)
     elif k in ("up", "left", "btab"):
       s.step(-1)
-    elif k == "enter" and s.hot:
-      self._click(s.hot)
+    elif k == "enter" and s.shows():
+      self._open(s.shows())
     elif len(k) == 1 and k.isalpha():
       r = next((r for r in s.repos if r["key"] == k.upper()), None)
       if r:
@@ -424,39 +517,28 @@ class App:
     if k in moves:
       s.move(moves[k])
     elif k in ("esc", "left", "h", "backspace"):
-      s.view = "wall"
+      self._leave()
     elif k in ("tab", "btab"):
       work = [r["path"] for r in s.repos if views.on_wall(r)]
       if work:
         at = work.index(s.open) if s.open in work else -1
         s.zoom(work[(at + (1 if k == "tab" else -1)) % len(work)])
     elif k in ("enter", "o"):
-      r, b = s.repo_at(s.open), s.current() or {}
-      pr = b.get("pr") or b.get("merged")
-      url = pr["url"] if pr else views.branch_url(r, b) if b.get("up") and r["web"] else r["web"]
+      r, b = s.find(s.shows())
+      url = web_page(r, b or {}) or r["web"]
       if url:
         self.browse(url)
       else:
         s.message = "no web page"
     elif k == "y":
-      r, b = s.repo_at(s.open), s.current() or {}
-      where = b.get("tree") or b.get("path") or (os.path.join(os.path.dirname(r["path"]), b["name"]) if b.get("kind") == "ignored" else r["path"])
-      self.copy(where, "copied %s" % views.home(where))
+      self._copy_path(s.shows())
 
-  def _selected(self):
-    """(repo, item or None) that a key acts on."""
+  def open_lazygit(self, act=None):
+    """For the item a button names, else the one in the footer."""
     s = self.s
-    if s.view == "tree":
-      return s.repo_at(s.open), s.current()
-    hot = s.hot or (s.shown and ("repo", s.shown[0]))
-    r = s.repo_at(hot[1]) if hot else None
-    b = next((b for b in r["bricks"] if views.ident(b) == hot[2:]), None) if r and hot[0] == "brick" else None
-    return r, b
-
-  def open_lazygit(self):
-    s = self.s
+    act = act or s.shows()
     command = s.lazygit = lazygit_command()
-    r, b = self._selected()
+    r, b = act and s.find(act) or (None, None)
     folder = checkout(r, b) if r else ""
     if not command:
       s.message = "lazygit is not installed"
@@ -486,7 +568,7 @@ class App:
   def draw(self, w, h):
     self.s.now = time.time()
     self.s.g = glyphs.Glyphs(glyphs.tier(self.s.tier, w))
-    self.frame = views.draw(self.s, w, h)
+    self.frame, self.drawn = views.draw(self.s, w, h), (self.s.view, self.s.open)
     self._wonder()
     return self.frame
 

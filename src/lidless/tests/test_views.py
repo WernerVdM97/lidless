@@ -197,7 +197,7 @@ class Room(unittest.TestCase):
         c = views.draw(s, w, h)
         self.assertEqual(h - self.foot(c), want, (w, h, hot))
         areas.add(tuple(x for x in c.hits if x[-1][0] == "brick"))
-        self.assertEqual(c.text()[h - 2].strip("\u2502 "), "", (w, h, hot))  # kept for buttons
+        self.assertRegex(c.text()[h - 2], "^\u2502  open    copy path  ", (w, h, hot))
       self.assertEqual(len(areas), 1)
 
   def test_the_last_line_of_a_pages_footer_is_kept_too(self):
@@ -206,7 +206,7 @@ class Room(unittest.TestCase):
       s = state([repo("app", [b])])
       s.zoom("/code/app")
       c = views.draw(s, w, h)
-      self.assertEqual(c.text()[h - 2].strip("\u2502 "), "", (w, h))
+      self.assertRegex(c.text()[h - 2], "^\u2502  open    copy path  ", (w, h))
       self.assertIn("A change", "\n".join(c.text()), (w, h))
       if h >= 24:
         self.assertIn("no upstream", "\n".join(c.text()), (w, h))  # the last line of all

@@ -61,22 +61,33 @@ One line per repo that needs attention; `--all` adds the clean ones. After the n
 | arrows, wheel | next, previous repo | <kbd>↓</kbd> <kbd>↑</kbd> next, previous line, <kbd>j</kbd> <kbd>k</kbd> too |
 | <kbd>PgUp</kbd> <kbd>PgDn</kbd> | | a page |
 | <kbd>Home</kbd> <kbd>End</kbd> <kbd>g</kbd> <kbd>G</kbd> | | the top, the end |
-| <kbd>Enter</kbd> | open the selected repo | open its web page: the pull request, else the branch, else the repo; <kbd>o</kbd> too |
+| click | pin the item, a second click opens its repo | pin the line, a second click opens its own web page |
+| <kbd>Enter</kbd> | open the repo in the footer | open its web page: the pull request, else the branch, else the repo; <kbd>o</kbd> too |
 | <kbd>Tab</kbd> <kbd>Shift</kbd> <kbd>Tab</kbd> | next, previous repo | next, previous repo with work |
 | <kbd>y</kbd> | | copy the path |
 | <kbd>Ctrl</kbd> <kbd>r</kbd> | look again | look again |
-| <kbd>Ctrl</kbd> <kbd>g</kbd> | open lazygit for the selected repo or brick | open lazygit for the selected line |
-| <kbd>Esc</kbd> | quit | back to the wall; <kbd>←</kbd> <kbd>h</kbd> <kbd>Backspace</kbd> too |
+| <kbd>Ctrl</kbd> <kbd>g</kbd> | open lazygit for the repo or brick in the footer | open lazygit for the line in the footer |
+| <kbd>Esc</kbd> | drop the pin, without one quit | drop the pin, without one back to the wall; straight back: <kbd>←</kbd> <kbd>h</kbd> <kbd>Backspace</kbd> |
 | <kbd>?</kbd> | help | help |
 | <kbd>q</kbd> <kbd>Ctrl</kbd> <kbd>c</kbd> | quit | quit |
 
 Where the help screen does not fit, arrows, <kbd>j</kbd> <kbd>k</kbd>, <kbd>PgUp</kbd> <kbd>PgDn</kbd>, <kbd>Home</kbd>, <kbd>End</kbd>, <kbd>g</kbd> <kbd>G</kbd> and the wheel (a swipe on a phone) scroll it. Any other key closes it, and <kbd>q</kbd> quits.
 
-The letter that opens a repo follows its name, lowercase and dim. <kbd>Q</kbd> quits, so no repo gets that letter; from the 26th repo on, use the arrows or the mouse. Hover selects and a click opens. Over SSH a web page is copied to your clipboard instead of opened. The cross in the top right corner quits from every view.
+The letter that opens a repo follows its name, lowercase and dim. <kbd>Q</kbd> quits, so no repo gets that letter; from the 26th repo on, use the arrows or the mouse. Over SSH a web page is copied to your clipboard instead of opened. The cross in the top right corner quits from every view.
+
+## Mouse and phone
+
+Hovering only tints an item, and the footer shows it as long as nothing is pinned. A click selects an item and pins it: the footer stays on it, with a brighter frame, until you click another one, press <kbd>Esc</kbd> or move with the arrows, <kbd>Tab</kbd> or the wheel. A second click on the pinned item opens it, however long after. The keys and the buttons act on the item in the footer. A pin stays with its item when the dashboard looks again and the lines move, and goes when the item is gone; a stash is known by its commit, not by its number.
+
+On a repo's page a second click opens the pull request, else the branch. A stash, a worktree without a pull request, an ignored folder and a branch that was never pushed have no web page, and the footer says so. Links open with one click.
+
+The last line of the footer has buttons for the item it shows: `open` does what a second click does, `copy path` copies the path beside it, and `lazygit` is there when it is installed. An item without a folder of its own, such as a branch that is not checked out, has that of its repo, after the word `repo`.
+
+Some phone clients send a <kbd>Tab</kbd> for a quick double tap. Within 0.4 seconds of a click it counts as the second click.
 
 ## lazygit
 
-With [lazygit](https://github.com/jesseduffield/lazygit) installed, <kbd>Ctrl</kbd> <kbd>g</kbd>, or the button at the top of a repo's page, opens it in the checkout of the selected item, else in the main checkout (in a bare repo the one named `base`, else the first). The dashboard looks again when it closes. lazygit is its own program: it can change the repo, and it fetches by itself unless its own setting `git.autoFetch` is off. `lidless doctor` says whether it is found.
+With [lazygit](https://github.com/jesseduffield/lazygit) installed, <kbd>Ctrl</kbd> <kbd>g</kbd>, or a button in the footer or at the top of a repo's page, opens it in the checkout of the item in the footer, else in the main checkout (in a bare repo the one named `base`, else the first). The dashboard looks again when it closes. lazygit is its own program: it can change the repo, and it fetches by itself unless its own setting `git.autoFetch` is off. `lidless doctor` says whether it is found.
 
 ## Bricks
 

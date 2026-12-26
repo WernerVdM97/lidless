@@ -32,8 +32,8 @@ ESC_S = 0.15  # an ssh hop can split an arrow's bytes by more than 50 ms
 LEAVE_S = 0.5
 _MAX_PENDING = 64
 
-ENTER = "\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[?1003h\x1b[?1006h"
-LEAVE = "\x1b[?2026l\x1b[0m\x1b[?1006l\x1b[?1003l\x1b[?7h\x1b[?25h\x1b[?1049l"
+ENTER = "\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[?1000h\x1b[?1003h\x1b[?1006h"  # clicks first: not every terminal knows motion
+LEAVE = "\x1b[?2026l\x1b[0m\x1b[?1006l\x1b[?1003l\x1b[?1000l\x1b[?7h\x1b[?25h\x1b[?1049l"
 
 _CSI_KEYS = {"A": "up", "B": "down", "C": "right", "D": "left", "H": "home", "F": "end", "Z": "btab"}
 _CSI_TILDE = {"1": "home", "7": "home", "4": "end", "8": "end", "5": "pgup", "6": "pgdn", "3": "delete"}

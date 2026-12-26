@@ -366,7 +366,7 @@ class Drawn(unittest.TestCase):
       self.assertIn("landed in origin/main as 3b8f21a", text)
       self.assertEqual(views.tone(s.current()), "green")
       s.row += 1
-      row = next(y for y, x, _, a in views.draw(s, w, 39).hits if a == ("row", s.row - 1))
+      row = next(y for y, x, _, a in views.draw(s, w, 39).hits if a == ("row", "/code/app") + views.ident(s.rows[s.row - 1]))
       self.assertEqual(c.rows[row][3][1], "green")
 
   def test_being_checked(self):

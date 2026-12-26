@@ -28,6 +28,7 @@ PULL = {"open": ("open", "open", "blue"), "draft": ("draft", "draft", "fg_mute")
 # letter of a branch kind: its word, which names its glyph
 KINDS = {"F": "feature", "H": "hotfix", "B": "bugfix", "R": "review", "L": "release", "C": "chore", "M": "main", "D": "develop",
          "W": "worktree", "T": "tag", "\u2022": "other"}
+BUTTONS = (("open", "open"), ("copy", "copy path"), ("lazygit", "lazygit"))
 MIN_W, MIN_H = 40, 14
 # what was started and not finished: (in few words, what ends it)
 HALF = {"merge": ("merge not committed", "git merge --continue or --abort"),
@@ -65,6 +66,16 @@ def home(path):
     if path == h or path.startswith(h + os.sep):
       return "~" + path[len(h):]
   return path
+
+
+def tail(s, n):
+  """The end of a path in at most n cells, which tells more than its start."""
+  s = clean(s)
+  if cells(s) <= n:
+    return s
+  while s and cells(s) > n - 1:
+    s = s[1:]
+  return "\u2026" + s if n > 0 else ""
 
 
 def since(t, now):
@@ -139,10 +150,20 @@ def agent_face(s, r):
 
 
 def ident(b):
-  """What tells an item from the others of its repo. Two worktrees may well have the same name, or a ref of the same name."""
+  """What tells an item from the others of its repo. Two worktrees may well have the same name, or a ref of the same name,
+  and stash@{0} is another one after a drop."""
+  if b["kind"] == "stash":
+    return "stash", b["folder"] or b["oid"] or b["name"]
   if b["kind"] == "ref":
     return "ref", b["name"] + ("\0" + b["folder"] if b["folder"] else "")
   return b["kind"], b.get("path") or b.get("folder") or b["name"]
+
+
+def place(r, b):
+  """The folder of an item, that of the repo where it has none of its own."""
+  if b and b["kind"] == "ignored":
+    return os.path.join(os.path.dirname(r["path"]), b["name"])
+  return b and (b["tree"] or b["path"]) or r["path"]
 
 
 def tone(b):
@@ -250,14 +271,48 @@ def totals(s, c, y):
     x = c.put(y, x, " " + word, "fg_mute") + 2
 
 
-def footer(s, c, h, title, colour, lines):
+def pack(lines, n, w):
+  """At most n lines where the first ones fit beside each other, so that a low footer drops less. Where only one is
+  left, what to do goes before how much, which the brick says too. A line that is still to come stays apart: nothing
+  may move when it does."""
+  lines = [p for p in lines if p]
+  while len(lines) > max(n, 1) and not lines[1][0][1].get("apart"):
+    both = [p for p in lines[0] + lines[1] if p[0]]
+    if sum(cells(text) + style.get("gap", 2) for text, style in both) - 2 <= w - 4:
+      lines[:2] = [both]
+    elif n < 2 and lines[1][0][1].get("bold"):
+      del lines[0]
+    else:
+      break
+  return lines
+
+
+def buttons(s, c, act):
+  """The last inner line of the footer. Each button carries what it acts on: the item the footer shows."""
+  y, x = c.h - 2, 2
+  for name, words in BUTTONS:
+    if name != "lazygit" or s.lazygit:
+      on = s.pointed and s.pointed[0] == name and len(s.pointed) > 1
+      x = c.put(y, x, " %s " % words, bg="surface_3" if on else "surface_2", bold=True, act=(name, act)) + 2
+  r, b = s.find(act)
+  at = place(r, b)
+  if b and at == r["path"] and at not in (b["tree"], b["path"]):
+    x = c.put(y, x, "repo ", "fg_mute")  # the item has no folder of its own
+  elif b and b["kind"] != "ignored" and s.g["tree"]:
+    x = c.put(y, x, s.g["tree"] + " ", "fg_mute")
+  c.put(y, x, tail(home(at), c.w - 2 - x), "fg_mute", italic=True)
+
+
+def footer(s, c, h, act, title, colour, lines):
   """In h rows, of which the last inner one is kept free for buttons."""
   y = c.h - h
-  c.box(y, 0, h, c.w)
+  c.box(y, 0, h, c.w, "fg_mute" if s.pin else "surface_3")
   c.put(y, 2, " %s " % cut(title, c.w - 8), colour, bold=True)
+  buttons(s, c, act)
   for r, parts in enumerate([p for p in lines if p][:h - 3], 1):
     x = 2
     for text, style in parts:
+      style.pop("apart", None)
       if x < c.w - 4 and text:
         gap = style.pop("gap", 2)
         x = c.put(y + r, x, cut(text, c.w - 2 - x), **style) + gap
@@ -356,8 +411,7 @@ def about(s, r, b, w):
   """Footer for one item: (title, colour, lines)."""
   g, dim = s.g, {"fg": "fg_mute"}
   if b["kind"] == "ignored":
-    return b["name"], "orange", [[(human(b["size"]), {"fg": "orange", "bold": True}), ("ignored by git, so only on this disk", dim)],
-                                 [(home(os.path.join(os.path.dirname(r["path"]), b["name"])), {"fg": "fg_mute", "italic": True})]]
+    return b["name"], "orange", [[(human(b["size"]), {"fg": "orange", "bold": True}), ("ignored by git, so only on this disk", dim)]]
   if b["kind"] == "stash":
     said = checked(g, b)
     return b["name"], tone(b), [[(b["subject"], {})], [("%s old" % ago(b["ts"], s.now), dim), ("shared by every worktree", {"fg": "fg_mute", "italic": True})],
@@ -409,7 +463,7 @@ def about(s, r, b, w):
   if at:  # its line is there before the answer is, so that nothing moves when it comes
     s.want = (r["path"], b["oid"]), b["ts"], at
     found = s.bases.get(s.want[0])
-    lines.append([(forked(s, found) if found else "", {"fg": "fg_mute"})])
+    lines.append([(forked(s, found) if found else "", {"fg": "fg_mute", "apart": True})])
   if p:
     word, glyph, colour = PULL[p["state"]]
     number = "PR #%d" % p["number"] if g.tier == "plain" else g(glyph, "#%d" % p["number"])
@@ -427,9 +481,6 @@ def about(s, r, b, w):
   if b["kind"] == "branch":
     links.append((g("link", "remote"), {"fg": "blue", "link": branch_url(r, b)}) if b["up"] and r["web"] else
                  ("" if b["up"] else "no upstream", dim))
-  at = b["tree"] or b["path"]
-  if at:
-    links.append((g("tree", home(at)), {"fg": "fg_mute", "italic": True}))
   lines.append(links)
   if look(b) == "proving":
     for parts in filter(None, lines):
@@ -475,6 +526,12 @@ def about_repo(s, r):
   if weight > 5 << 20:
     disk += [(g("disk", "%s ignored" % human(weight)), {"fg": "orange" if weight > HEAVY else "fg_mute"}), (r["ignored"][0][1], {"fg": "fg_mute", "italic": True})]
   return r["name"], "fg", [state, links, disk]
+
+
+def tell(s, c, h, act, r, b):
+  """The footer for an item, or for a repo."""
+  title, colour, lines = about(s, r, b, c.w) if b else about_repo(s, r)
+  footer(s, c, h, act, title, colour, pack(lines, h - 3, c.w))
 
 
 # scan ------------------------------------------------------------------
@@ -628,11 +685,15 @@ def half_mark(s, b):
   return s.g["half"] if b["doing"] else s.g["proving"] if look(b) == "proving" and s.g.tier == "plain" else " "
 
 
-def face(s, c, y, x, b, stashes=0, hot=False, act=None):
-  """The five cells of a brick, b None for that of the stashes, of which none are left when all have landed.
+def face(s, c, y, x, b, stashes=0, hot=False, act=None, over=False):
+  """The five cells of a brick, b None for that of the stashes, of which none are left when all have landed. Selected
+  (hot) it is inverted, under the pointer (over) its colour goes from the ground to the text.
   Gives the backgrounds of its left three and its right two."""
   colour = tone(b) if b else "purple" if stashes else "green"
   bg, fg = ("fg", "on_accent") if hot else (colour or "surface_2", "on_accent" if colour and colour != "red_mute" else "fg")
+  over = over and not hot
+  if over:
+    bg, fg = "surface_3", "red_soft" if colour == "red_mute" else colour or "fg"
   here = b is not None and look(b) == "local"
   if b is None:
     text = " %s%2s " % (s.g["stash"], ("++" if stashes > 99 else stashes) if stashes else s.g["broom"])
@@ -641,8 +702,8 @@ def face(s, c, y, x, b, stashes=0, hot=False, act=None):
   c.put(y, x, text, fg, bg, bold=True, act=act)
   tail = bg
   if here and not hot:
-    tail = "green"
-    c.put(y, x + 3, text[-2:], "on_accent", tail, bold=True, act=act)
+    mark, tail = ("green", bg) if over else ("on_accent", "green")
+    c.put(y, x + 3, text[-2:], mark, tail, bold=True, act=act)
   if b and alone(b) and not b["edit"] + b["new"]:  # the number of others' commits, leaning
     c.put(y, x + 2, detail(s, b), fg, bg, bold=True, italic=True, act=act)
   p = b and b["pr"]
@@ -680,7 +741,7 @@ def order(r, bricks, room):
 
 def tile(s, c, r, y, x, h, w):
   hot = s.hot and s.hot[0] == "repo" and s.hot[1] == r["path"]
-  c.box(y, x, h, w, "fg" if hot else "red" if r["error"] else "surface_3")
+  c.box(y, x, h, w, "fg" if hot else "fg_mute" if s.hover == ("repo", r["path"]) else "red" if r["error"] else "surface_3")
   c.area(y, x, h, w, ("repo", r["path"]))
   key = shortcut(r)
   room = w - 6 - s.seat - len(key) - 2 * bool(r["ci"])
@@ -702,7 +763,7 @@ def tile(s, c, r, y, x, h, w):
   bricks = order(r, bricks, room)
   for n, (kind, name, b) in enumerate(bricks[:room]):
     by, bx, act = y + 1 + n // per * tall, x + 2 + n % per * 6, ("brick", r["path"], kind, name)
-    bg, tail = face(s, c, by, bx, b, len(repos.stashes(r)), s.hot == act, act)
+    bg, tail = face(s, c, by, bx, b, len(repos.stashes(r)), s.hot == act, act, s.hover == act)
     if tall == 2 and by + 1 < y + h - 1:
       c.put(by + 1, bx, "\u2580" * 3, bg, act=act)
       c.put(by + 1, bx + 3, "\u2580" * 2, tail, act=act)
@@ -717,8 +778,8 @@ def ledger(s, c, y, h, risky):
       c.put(y + i, 1, "+%d more" % (len(risky) - i), "fg_mute", italic=True)
       return
     hot = s.hot and s.hot[1] == r["path"]
-    if hot:
-      c.fill(y + i, 0, c.w, "surface_2")
+    if hot or s.hover and s.hover[1] == r["path"]:
+      c.fill(y + i, 0, c.w, "surface_2" if hot else "surface_1")
     c.area(y + i, 0, 1, c.w, ("repo", r["path"]))
     key = shortcut(r)
     if s.seat:
@@ -794,32 +855,26 @@ def wall(s, w, h):
       x = 2
       for r in line:
         act = ("repo", r["path"])
-        on = s.hot == act
+        fg, bg = ("on_accent", "fg") if s.hot == act else ("fg", None) if s.hover == act else ("fg_mute", None)
         if s.seat:
-          c.put(y + i, x, agent_face(s, r) or "  ", "fg" if on else "fg_mute", act=act)
-        x = c.put(y + i, x + s.seat, cut(r["name"], w - 12 - s.seat), "fg" if on else "fg_mute", act=act)
+          c.put(y + i, x, agent_face(s, r) or "  ", fg, bg if agent_face(s, r) else None, act=act)
+        x = c.put(y + i, x + s.seat, cut(r["name"], w - 12 - s.seat), fg, bg, act=act)
         x = c.put(y + i, x, shortcut(r), "surface_3", act=act)
         if r["behind"]:
           x = c.put(y + i, x, " \u2193%d" % r["behind"], "teal")
         x += gap
   elif panel:
     c.put(y, 1, s.g("ok", "%d clean" % len(clean)), "green")
-  r = s.repo_at(s.hot[1]) if s.hot else None
-  if r is None:
-    r = s.repo_at(s.shown[0])
-  if s.hot and s.hot[0] == "brick" and r["path"] == s.hot[1]:
-    if s.hot[2] == "stash":
-      left = repos.stashes(r)
-      landed = len(r["stashes"]) - len(left)
-      footer(s, c, fh, "%s  %s%s" % (r["name"], many(len(left or r["stashes"]), "stash", "stashes"), (", %d landed" % landed if left else ", landed") if landed else ""),
-             "purple" if left else "green",
-             [[(ago(b["ts"], s.now), {"fg": "fg_mute"}), ("" if b in left else checked(s.g, b), {"fg": "green"}), (b["subject"], {})] for b in left or r["stashes"]])
-      return c
-    b = next((b for b in r["bricks"] if ident(b) == s.hot[2:]), None)
-    if b:
-      footer(s, c, fh, *about(s, r, b, w))
-      return c
-  footer(s, c, fh, *about_repo(s, r))
+  act = s.shows()
+  r, b = s.find(act)
+  if act[0] == "brick" and act[2] == "stash":
+    left = repos.stashes(r)
+    landed = len(r["stashes"]) - len(left)
+    footer(s, c, fh, act, "%s  %s%s" % (r["name"], many(len(left or r["stashes"]), "stash", "stashes"), (", %d landed" % landed if left else ", landed") if landed else ""),
+           "purple" if left else "green",
+           [[(ago(b["ts"], s.now), {"fg": "fg_mute"}), ("" if b in left else checked(s.g, b), {"fg": "green"}), (b["subject"], {})] for b in left or r["stashes"]])
+  else:
+    tell(s, c, fh, act, r, b)
   return c
 
 
@@ -913,9 +968,10 @@ def tree(s, w, h):
             c.right(y, cols[k], g[k], fg="surface_3")
       continue
     on = i == s.row
-    if on:
-      c.fill(y, 0, w - 1, "surface_2")
-    c.area(y, 0, 1, w - 1, ("row", i))
+    act = ("row", r["path"]) + ident(b)
+    if on or act == s.hover:
+      c.fill(y, 0, w - 1, "surface_2" if on else "surface_1")
+    c.area(y, 0, 1, w - 1, act)
     last = i + 1 >= len(s.rows) or isinstance(s.rows[i + 1], tuple)
     c.put(y, 1, "\u2514" if last else "\u251c", "surface_3")
     if b["kind"] == "ignored":
@@ -959,8 +1015,8 @@ def tree(s, w, h):
     elif b["clear"]:
       c.right(y, cols["pr"], g["broom"] if g.tier == "nerd" else "landed" if look(b) == "landed" and not b["merged"] else "merged", fg="green")
   scrollbar(c, vh, s.top, len(s.rows))
-  b = s.current()
-  footer(s, c, fh, *(about(s, r, b, w) if b else about_repo(s, r)))
+  act = s.shows()
+  tell(s, c, fh, act, *s.find(act))
   return c
 
 
@@ -972,15 +1028,16 @@ BESIDE = 62  # from here what to do stands beside the meaning, else below it
 KEYMAP = (("a-z", "open that repo", "wall"),
           ("down up right left wheel", "next, previous", "wall"),
           ("tab btab", "next, previous", "wall"),
-          ("enter click", "open that repo", "wall"),
-          ("esc", "quit", "wall"),
+          ("enter", "open that repo", "wall"),
+          ("esc", "unpin, then quit", "wall"),
           ("down up j k wheel", "line down, up", "repo"),
           ("pgup pgdn", "a page", "repo"),
           ("home end g G", "top, end", "repo"),
           ("enter o", "open its web page", "repo"),
           ("tab btab", "next with work", "repo"),
           ("y", "copy the path", "repo"),
-          ("esc left h backspace", "back to the wall", "repo"),
+          ("esc left h backspace", "back; Esc unpins", "repo"),
+          ("click", "pin, again opens", ""),
           ("ctrl-r", "look again", ""),
           ("ctrl-g", "open lazygit", ""),
           ("?", "help", ""),

@@ -3,7 +3,7 @@ import time
 import unittest
 from unittest import mock
 
-from lidless.term import Decoder, Terminal
+from lidless.term import ENTER, LEAVE, Decoder, Terminal
 
 
 class Input(unittest.TestCase):
@@ -35,6 +35,13 @@ class Input(unittest.TestCase):
       got += t.wait(0)
       time.sleep(.1)
     self.assertEqual(got, [("hover", 9, 4), ("hover", 10, 4)])
+
+
+class Modes(unittest.TestCase):
+  def test_clicks_are_asked_for_before_motion(self):  # who does not know the second still has the first
+    self.assertLess(ENTER.index("\x1b[?1000h"), ENTER.index("\x1b[?1003h"))
+    for mode in ("1000", "1003", "1006"):
+      self.assertIn("\x1b[?%sl" % mode, LEAVE)
 
 
 class Aside(unittest.TestCase):

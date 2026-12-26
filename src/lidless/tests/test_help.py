@@ -269,9 +269,9 @@ class Keymap(Case):
     self.app.draw(80, 20)
     self.done.clear()
     if event == "click":  # on something that is not selected
-      y, x = next(hit[:2] for hit in self.app.draw(80, 20).hits if hit[-1] in (("repo", "/code/r07"), ("row", 12)))
+      y, x = next(hit[:2] for hit in self.app.draw(80, 20).hits if hit[-1] in (("repo", "/code/r07"), ("row", "/code/r03", "branch", "x12")))
       event = ("click", x, y)
-    state_ = lambda: (s.view, s.open, s.row, s.hot, s.help_top)
+    state_ = lambda: (s.view, s.open, s.row, s.hot, s.pin, s.help_top)
     was = state_()
     on = self.app.handle(event)
     if view == "help":
@@ -292,7 +292,7 @@ class Keymap(Case):
       got = {k for k in tried if self.does(view, ("key", k))}
       if self.does(view, ("wheel", 1)):
         got.add("wheel")
-      if view == "wall" and self.does(view, "click"):  # on a repo's page it only selects, as hovering does
+      if view != "help" and self.does(view, "click"):
         got.add("click")
       self.assertEqual(got, self.table(view), view)
 

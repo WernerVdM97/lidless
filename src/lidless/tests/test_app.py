@@ -483,7 +483,9 @@ class Input(Case):
   def test_hover_and_click(self):
     x, y = self.where("brick", "/code/b")
     self.app.handle(("hover", x, y))
-    self.assertEqual(self.s.hot[:2], ("brick", "/code/b"))
+    self.assertEqual((self.s.hover[:2], self.s.hot[:2]), (("brick", "/code/b"), ("repo", "/code/a")))
+    self.app.handle(("click", x, y))
+    self.assertEqual((self.s.view, self.s.hot[:2]), ("wall", ("brick", "/code/b")))
     self.app.handle(("click", x, y))
     self.assertEqual((self.s.view, self.s.open, self.s.current()["name"]), ("tree", "/code/b", "x"))
     self.app.draw(100, 36)
@@ -564,7 +566,7 @@ class Lazygit(Case):
 
   def test_on_the_wall_it_takes_the_selected_brick(self):
     self.load(self.one())
-    self.app.handle(("hover",) + self.where("brick", "/code/a", "branch", "x"))
+    self.app.handle(("click",) + self.where("brick", "/code/a", "branch", "x"))
     self.key("ctrl-g")
     self.s.hot = ("repo", "/code/a")
     self.key("ctrl-g")
@@ -762,6 +764,62 @@ class Live(World):
     self.assertEqual(self.status(), 143)
     self.assertNotIn("Traceback", self.out)
 
+  def press(self, words, then="", button=0):
+    """A click on the words as they stand on the screen, and what is typed right after it."""
+    rows = {}
+    for y, line in re.findall(r"\033\[(\d+);1H(.*?)(?=\033\[\d+;1H|\033\[\?2026l|\Z)", self.out, re.S):
+      rows[int(y)] = re.sub(r"\033\[[\d;?]*[A-Za-z]|\033\].*?(\033\\|\a)", "", line)
+    x, y = next((line.index(words) + 1, y) for y, line in sorted(rows.items()) if words in line)
+    at = "\033[<%d;%d;%d" % (button, x, y)
+    os.write(self.fd, (at + "M" + (at + "m") * (not button) + then).encode())
+
+  def still(self, words, seconds=.4):
+    """Nothing new on the screen has the words."""
+    seen = len(self.out)
+    end = time.time() + seconds
+    while time.time() < end:
+      if select.select([self.fd], [], [], .05)[0]:
+        self.out += os.read(self.fd, 65536).decode("utf-8", "replace")
+    self.assertNotIn(words, self.out[seen:])
+
+  def test_the_mouse_pins_and_opens(self):
+    self.clone("app")
+    self.git("app", "config", "remote.origin.url", "https://github.com/acme/app.git")
+    self.write("app", "new")
+    self.spawn("--no-github", self.at, SSH_CONNECTION="x", LIDLESS_LAZYGIT="", PATH="/usr/bin:/bin")
+    self.read("only on this machine")
+    self.assertLess(self.out.index("\033[?1000h"), self.out.index("\033[?1003h"))
+    self.press("app a", button=35)
+    self.press("app a")
+    self.still("BRANCHES")
+    self.press("app a")
+    self.read("BRANCHES")
+    self.press("main")
+    self.still("\033]52;")  # over SSH a page is a link to paste
+    self.press("main")
+    self.read("link copied")
+    self.assertIn("\033]52;c;", self.out)
+    self.press("copy path")
+    self.read("copied .*app")
+    os.write(self.fd, b"\033")  # the pin, the page, lidless
+    self.still("only on this machine")
+    os.write(self.fd, b"\033")
+    self.read("(?s)copied .*only on this machine")
+    os.write(self.fd, b"\033")
+    self.assertEqual(self.status(), 0)
+
+  def test_a_quick_double_tap_of_a_phone(self):
+    self.clone("app")
+    self.write("app", "new")
+    self.spawn("--no-github", self.at, SSH_CONNECTION="x")
+    self.read("only on this machine")
+    self.press("app a", "\t")
+    self.read("BRANCHES")
+    self.press("main", "\t")
+    self.read("link copied")
+    os.write(self.fd, b"q")
+    self.assertEqual(self.status(), 0)
+
   def rude(self, end):
     """Open a stand-in that takes raw mode, the other screen and the mouse, and gives none back.
     lidless runs under a shell of sorts, which says at the end whether the tty is as it was.
@@ -792,7 +850,7 @@ class Live(World):
     """The shell's last line, and every mode switched off after it was last switched on."""
     self.read("code %d tty (kept|broken)" % code)
     self.assertIn("tty kept", self.out)
-    for mode, on, off in (("1049", "h", "l"), ("25", "l", "h"), ("1003", "h", "l"), ("1006", "h", "l")):
+    for mode, on, off in (("1049", "h", "l"), ("25", "l", "h"), ("1000", "h", "l"), ("1003", "h", "l"), ("1006", "h", "l")):
       self.assertGreater(self.out.rfind("\033[?" + mode + off), self.out.rfind("\033[?" + mode + on), mode)
     self.assertNotIn("Traceback", self.out)
 
