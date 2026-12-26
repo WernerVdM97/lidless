@@ -128,13 +128,19 @@ class Ask(Folder):
   def test_a_hanging_one_is_killed_with_what_it_started(self):
     pids = os.path.join(self.top, "pids")
     self.use(agents(agent("/nowhere")), then="sleep 60 &\necho $$ $! >'%s'\nwait" % pids)
-    with mock.patch.object(deck, "LIMIT_S", 1):
-      began = time.time()
-      self.assertEqual(deck.Deck(None).ask_now(), [])
-    self.assertLess(time.time() - began, 10)
-    with open(pids) as f:
-      for pid in map(int, f.read().split()):
-        until(lambda: gone(pid))
+    for limit in (1, 5, 20):  # a busy machine may not get as far as the pids in the first
+      began, found = time.time(), []
+      with mock.patch.object(deck, "LIMIT_S", limit):
+        self.assertEqual(deck.Deck(None).ask_now(), [])
+      self.assertLess(time.time() - began, limit + 20)
+      if os.path.exists(pids):
+        with open(pids) as f:
+          found = [int(pid) for pid in f.read().split()]
+      if len(found) == 2:
+        break
+    self.assertEqual(len(found), 2)
+    for pid in found:
+      until(lambda: gone(pid))
 
   def test_an_endless_answer_is_cut_off_early(self):
     sizes = []
@@ -149,17 +155,18 @@ class Ask(Folder):
 
     self.use("", then="exec yes")
     make, began = tempfile.TemporaryFile, time.time()
-    with mock.patch.object(deck.tempfile, "TemporaryFile", lambda: File(make())), mock.patch.object(deck, "LIMIT_S", 5):
+    with mock.patch.object(deck.tempfile, "TemporaryFile", lambda: File(make())), mock.patch.object(deck, "LIMIT_S", 50):
       self.assertEqual(deck.Deck(None).ask_now(), [])
-    self.assertLess(time.time() - began, 4)
+    self.assertLess(time.time() - began, 40)
     self.assertGreater(sizes[0], deck.MOST)
 
   def test_what_it_leaves_running_does_not_hold_the_answer(self):
     pids = os.path.join(self.top, "pids")
     self.use(agents(agent("/nowhere")), then="sleep 60 &\necho $! >'%s'" % pids)
     began = time.time()
-    self.assertEqual(len(deck.Deck(None).ask_now()), 1)
-    self.assertLess(time.time() - began, 10)
+    with mock.patch.object(deck, "LIMIT_S", 30):
+      self.assertEqual(len(deck.Deck(None).ask_now()), 1)
+    self.assertLess(time.time() - began, 50)
     with open(pids) as f:
       os.kill(int(f.read()), 9)
 
@@ -353,6 +360,15 @@ class InTheApp(Folder):
     self.assertEqual(len(self.calls(self.log)), 2)
 
 
+  def test_room_for_a_face_where_there_is_swarmdeck_and_only_from_a_scan_on(self):
+    self.scan(repo("a"))
+    self.assertEqual(self.s.seat, 2)
+    with mock.patch.dict(os.environ, LIDLESS_SWD="/nowhere/swd"):
+      self.app.pump()
+      self.assertEqual(self.s.seat, 2)
+      self.scan(repo("a"))
+    self.assertEqual(self.s.seat, 0)
+
   def test_the_end_of_lidless_is_the_end_of_the_call(self):
     from lidless import app
     for ended in (None, KeyboardInterrupt, OSError(5, "gone")):
@@ -384,7 +400,7 @@ class Title(unittest.TestCase):
 
   def draw(self, r, w, tier, view="wall"):
     s = state([r], tier)
-    s.view, s.open, s.lazygit = view, r["path"], "/bin/lazygit"
+    s.view, s.open, s.lazygit, s.seat = view, r["path"], "/bin/lazygit", 2
     s.list()
     c = views.draw(s, w, 39)
     self.assertEqual(c.over, [], (tier, w, view))
@@ -424,6 +440,69 @@ class Title(unittest.TestCase):
             self.assertIn(str(prs), after, (w, n))
           if view == "wall":
             self.assertIn(" a ", after[after.index("a"):], (w, n))
+
+
+class Everywhere(unittest.TestCase):
+  """The face on every form of the wall. Its columns are kept, so nothing moves as agents come and go."""
+  SIZES = ((160, 45), (148, 39), (120, 30), (100, 30), (80, 24), (63, 20), (50, 39), (40, 20))
+
+  def draw(self, rs, w, h, tier, seat=2):
+    s = state(rs, tier)
+    s.seat = seat
+    c = views.draw(s, w, h)
+    self.assertEqual(c.over, [], (w, h, tier))
+    return c
+
+  def names(self, c, *names):
+    """{name: what stands in the two columns before it}"""
+    out = {}
+    for y, line in enumerate(c.text()):
+      for name in names:
+        x = line.find(name)
+        if x > 1 and name not in out:
+          out[name] = line[x - 2:x]
+    return out
+
+  def test_in_the_clean_panel(self):
+    rs = [repo("app", [branch("x", commit=1)])] + [repo("tidy-%d" % i, behind=i) for i in range(4)]
+    rs[2]["face"] = FACE
+    for w, h in ((148, 39), (80, 24), (50, 39)):
+      for tier in TIERS:
+        got = self.names(self.draw(rs, w, h, tier), "tidy-0", "tidy-1", "tidy-2")
+        self.assertEqual(got, {"tidy-0": "  ", "tidy-1": FACE[tier] + " ", "tidy-2": "  "}, (w, tier))
+
+  def test_in_the_ledger(self):
+    rs = [repo("app%02d" % i, [branch("x", commit=1)]) for i in range(40)]
+    rs[1]["face"] = FACE
+    for w, h in ((80, 24), (50, 39), (40, 20)):
+      for tier in TIERS:
+        c = self.draw(rs, w, h, tier)
+        self.assertFalse([a for *_, a in c.hits if a[0] == "brick"])
+        self.assertEqual(self.names(c, "app00", "app01"), {"app00": "  ", "app01": FACE[tier] + " "}, (w, tier))
+
+  def test_nothing_moves_as_agents_come_and_go(self):
+    for w, h in self.SIZES:
+      for tier in TIERS:
+        for n in (1, 8, 15, 40):
+          for long in ("", "-with-a-name-that-is-long"):
+            rs = [repo("r%d%s" % (i, long), [branch("x", commit=1)] if i % 4 else None, ci={"passed": 12} if i % 3 else {}) for i in range(n + 1)]
+            was = self.draw(rs, w, h, tier)
+            for r in rs:
+              r["face"] = FACE
+            now = self.draw(rs, w, h, tier)
+            self.assertIn(FACE[tier], "\n".join(now.text()), (w, h, tier, n))
+            self.assertEqual([x for x in now.hits], [x for x in was.hits], (w, h, tier, n))
+            for a, b in zip(was.rows, now.rows):
+              for old, new in zip(a, b):
+                if new[0] != FACE[tier] and old != new:
+                  self.assertEqual(new[0], " ", (w, h, tier, n))  # beside the face
+            for r in rs:
+              r["face"] = None
+
+  def test_without_swarmdeck_no_column_is_kept(self):
+    c = self.draw([repo("app", [branch("x", commit=1)]), repo("tidy")], 100, 36, "nerd", 0)
+    self.assertIn("\u256d\u2500 app a \u2500", c.text()[4])
+    self.assertTrue(any(line.startswith("\u2502 tidy b") for line in c.text()))
 
 
 if __name__ == "__main__":

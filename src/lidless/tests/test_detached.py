@@ -58,7 +58,7 @@ class Case(World):
     b = self.item(r, name)
     s.hot = ("brick", r["path"]) + views.ident(b)
     c = views.draw(s, w, h)
-    return "\n".join(c.text()[-5:]), views.tone(b), c
+    return "\n".join(c.text()[-7:]), views.tone(b), c
 
   def shows(self, line, colour, name="wt", code=0, r=None):
     r = r or self.look()

@@ -324,7 +324,7 @@ class Shown(Case):
     s.hot = ("brick", r["path"]) + views.ident(r["tags"][0])
     c = views.draw(s, w, h)
     self.assertFalse(c.over)
-    return "\n".join(c.text()[-5:]), c
+    return "\n".join(c.text()[-7:]), c
 
   def test_check_and_json(self):
     self.tagged()

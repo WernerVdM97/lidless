@@ -113,6 +113,113 @@ class Layout(unittest.TestCase):
       self.assertIsNotNone(s.current())
 
 
+class Room(unittest.TestCase):
+  """Names whole, no empty rows, and a footer that is as high whatever it says."""
+  WALLS = ((160, 45), (148, 39), (120, 30), (100, 30), (80, 24), (63, 20), (50, 39), (40, 20))
+  SHORT = ("app", "api", "infra", "ui-kit", "docs-site", "notes", "web", "dotfiles")
+  LONGER = ("integration-gateway", "mobile-client-shared", "reporting-dashboards", "data-pipeline-runner", "app")
+
+  def work(self, names, n, **k):
+    """n repos of all sizes with work, and four clean ones."""
+    rs = [repo("%s-%02d" % (names[i % len(names)], i), [branch("feature/%d" % j, commit=1) for j in range(1 + i * 7 % 11)],
+               ci={"passed": 3} if i % 2 else {}, **k) for i in range(n)]
+    return rs + [repo("tidy-%d" % i) for i in range(4)]
+
+  def every(self):
+    for w, h in self.WALLS:
+      for tier in TIERS:
+        for n in (1, 8, 15, 40):
+          for names in (self.SHORT, self.LONGER):
+            for seat in (0, 2):
+              s = state(self.work(names, n), tier)
+              s.seat = seat
+              yield (w, h, tier, n, names[0], seat), s, views.draw(s, w, h)
+
+  def foot(self, c):
+    """The row the footer begins at."""
+    return max(y for y, row in enumerate(c.rows) if row[0][0] == "\u256d")
+
+  def test_no_name_is_cut_with_15_repos_on_a_wide_wall(self):
+    for tier in TIERS:
+      for names in (self.SHORT, self.LONGER):
+        for seat in (0, 2):
+          s = state(self.work(names, 15), tier)
+          s.seat = seat
+          wall = "\n".join(views.draw(s, 160, 45).text())
+          self.assertEqual([r["name"] for r in s.repos if " %s %s " % (r["name"], r["key"].lower()) not in wall and r["n"]], [], (tier, seat))
+
+  def test_a_very_long_name_does_not_cost_the_others_theirs(self):
+    for w, h in ((160, 45), (148, 39)):
+      s = state([repo("x" * 60, [branch("a", commit=1)])] + self.work(self.SHORT, 14))
+      wall = views.draw(s, w, h)
+      self.assertEqual([r["name"] for r in s.repos[:15] if len(r["name"]) < 60 and r["name"] + " " not in "\n".join(wall.text())], [], (w, h))
+      self.assertRegex("\n".join(wall.text()), "x{20,}\u2026 [a-z] ")
+
+  def test_tiles_that_cannot_hold_their_names_are_still_tiles(self):
+    c = views.draw(state(self.work(self.LONGER, 15)), 80, 24)
+    self.assertEqual(len({a[1] for *_, a in c.hits if a[0] == "brick"}), 15)
+
+  def test_names_give_way_before_big_repos_lose_their_bricks(self):
+    sizes = (("long-name-of-a-repo-with-work", 1), ("design-system", 34), ("app", 17), ("integration-gateway-service", 3), ("web-shop", 3),
+             ("reporting", 8), ("mobile-client", 3), ("api", 5), ("data-pipeline", 3), ("x", 1), ("notes", 1))
+    s = state([repo(name, [branch("feature/%d" % i, commit=1) for i in range(n)]) for name, n in sizes])
+    seen = {a for *_, a in views.draw(s, 80, 24).hits if a[0] == "brick"}
+    self.assertGreaterEqual(len(seen), 79 - 25)
+
+  def test_a_tile_keeps_its_place_when_the_checks_come(self):
+    for w, h in self.WALLS:
+      rs = self.work(self.LONGER, 15)
+      s = state(rs)
+      areas = lambda: [x for x in views.draw(s, w, h).hits if x[-1][0] == "repo"]
+      for r in rs:
+        r["ci"] = {}
+      was = areas()
+      for r in rs:
+        r["ci"] = {"failed": 1}
+      self.assertEqual(areas(), was, (w, h))
+
+  def test_no_row_is_empty_between_the_tiles_and_the_footer(self):
+    for case, s, c in self.every():
+      self.assertEqual(c.over, [], case)
+      if any(a[0] == "brick" for *_, a in c.hits):
+        rows = c.text()
+        first = next(y for y in range(3, c.h) if rows[y])
+        self.assertLessEqual(first, 4, case)
+        self.assertNotIn("", rows[first:], case)
+
+  def test_the_footer_grows_with_the_screen_and_not_with_what_it_says(self):
+    b = branch("feature/AB-1", commit=1, edit=1, files=[("edit", "a")] * 3, pr=opened(checks={"passed": 1}), up=True)
+    s = state([repo("app", [b, branch("main")], stashes=9), repo("tidy")])
+    for (w, h), want in (((160, 45), 8), ((148, 39), 8), ((120, 30), 7), ((80, 24), 5), ((40, 20), 5)):
+      areas = set()
+      for hot in (("repo", "/code/app"), ("brick", "/code/app", "branch", "feature/AB-1"), ("brick", "/code/app", "stash", ""), ("repo", "/code/tidy")):
+        s.hot = hot
+        c = views.draw(s, w, h)
+        self.assertEqual(h - self.foot(c), want, (w, h, hot))
+        areas.add(tuple(x for x in c.hits if x[-1][0] == "brick"))
+        self.assertEqual(c.text()[h - 2].strip("\u2502 "), "", (w, h, hot))  # kept for buttons
+      self.assertEqual(len(areas), 1)
+
+  def test_the_last_line_of_a_pages_footer_is_kept_too(self):
+    b = branch("feature/AB-1", commit=1, edit=1, files=[("edit", "a")] * 3, pr=opened(checks={"passed": 1}), up=False)
+    for w, h in self.WALLS + ((62, 23),):
+      s = state([repo("app", [b])])
+      s.zoom("/code/app")
+      c = views.draw(s, w, h)
+      self.assertEqual(c.text()[h - 2].strip("\u2502 "), "", (w, h))
+      self.assertIn("A change", "\n".join(c.text()), (w, h))
+      if h >= 24:
+        self.assertIn("no upstream", "\n".join(c.text()), (w, h))  # the last line of all
+
+  def test_the_age_of_the_base_is_in_the_footer(self):
+    b = branch("feature/x", commit=1, files=[("edit", "a")], pr=opened())
+    for w, h in ((160, 45), (148, 39), (120, 30), (100, 30), (50, 39)):
+      s = state([repo("app", [b])])
+      s.hot = ("brick", "/code/app", "branch", "feature/x")
+      with mock.patch.object(repos, "bases", return_value=["origin/main"]), mock.patch.object(s, "bases", {("/code/app", "feature/x"): ("main", 3, NOW - 86400)}):
+        self.assertIn("3 behind main, forked 1 day ago", text(s, w, h), (w, h))
+
+
 class Exit(unittest.TestCase):
   def views_of(self, tier, w, h):
     for view in ("scan", "wall", "tree", "help"):

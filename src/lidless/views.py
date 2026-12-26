@@ -6,6 +6,7 @@ branch that was just made. A muted red is red still
 being checked for having landed, a brick half grey and half green has landed on the local base only.
 Orange words and the mark `half` say that something was started and not finished.
 """
+import functools
 import math
 import os
 import shlex
@@ -131,7 +132,8 @@ def stashes_landed(r):
 
 
 def agent_face(s, r):
-  """What stands before a repo's name while an agent works in it: its face and a space, else ""."""
+  """What stands before a repo's name while an agent works in it: its face and a space, else "". On the wall it
+  has the `s.seat` columns before every name."""
   face = (r["face"] or {}).get(s.g.tier)
   return face + " " if face else ""
 
@@ -249,10 +251,11 @@ def totals(s, c, y):
 
 
 def footer(s, c, h, title, colour, lines):
+  """In h rows, of which the last inner one is kept free for buttons."""
   y = c.h - h
   c.box(y, 0, h, c.w)
   c.put(y, 2, " %s " % cut(title, c.w - 8), colour, bold=True)
-  for r, parts in enumerate([p for p in lines if p][:h - 2], 1):
+  for r, parts in enumerate([p for p in lines if p][:h - 3], 1):
     x = 2
     for text, style in parts:
       if x < c.w - 4 and text:
@@ -520,31 +523,89 @@ def on_wall(r):
               or any(b["clear"] and (r["wall"] is None or b["merged"] or not b["landed"]) for b in r["branches"] + r["trees"]))
 
 
-def split(items, y, x, h, w):
-  """Treemap: halve the weight, cut the longer side (a cell is about twice as tall as wide)."""
+NARROWEST, LOWEST = 16, 3  # a tile with room for a brick
+LONGEST = 28  # as much of a name as widens a tile: four tiles of that stand side by side in 160 columns
+
+
+def halves(items):
+  """A tree of [(weight, least columns)]: (columns, None) of a tile, or (share of the first, (first, second))."""
   if len(items) == 1:
-    return [(items[0][0], y, x, h, w)]
-  total, acc, best = sum(v for _, v in items), 0, None
-  for i, (_, v) in enumerate(items[:-1], 1):
+    return items[0][1], None
+  total, acc, best = sum(v for v, _ in items), 0, None
+  for i, (v, _) in enumerate(items[:-1], 1):
     acc += v
     if best is None or abs(acc - total / 2) < best[0]:
       best = (abs(acc - total / 2), i, acc / total)
   _, i, part = best
-  if w >= 32 and (w > h * 2.4 or h < 8):
-    a = min(max(round(w * part), 16), w - 16)
-    return split(items[:i], y, x, h, a) + split(items[i:], y, x + a, h, w - a)
-  a = min(max(round(h * part), 3), h - 3)
-  return split(items[:i], y, x, a, w) + split(items[i:], y + a, x, h - a, w)
+  return part, (halves(items[:i]), halves(items[i:]))
 
 
-def fit(risky, room, want, w):
-  """(tiles, height), every tile tall enough to show a brick, or (None, 0)."""
-  for power in (.8, .4, 0):
-    for h in range(min(want, room), room + 1):
-      tiles = split([(r, max(r["wall"] or weight(r), 3) ** power) for r in risky], 0, 0, h, w)
-      if min(t[3] for t in tiles) >= 3:
-        return tiles, h
-  return None, 0
+def above(part, h):
+  """The rows of the upper of two."""
+  return min(max(round(h * part), LOWEST), h - LOWEST)
+
+
+def least(node, h, known):
+  """The least columns the tiles of a tree need in h rows. known: the answers so far."""
+  size, two = node
+  if not two:
+    return size if h >= LOWEST else math.inf
+  key = id(node), h
+  if key not in known:
+    a = above(size, h)
+    known[key] = min(least(two[0], h, known) + least(two[1], h, known),
+                     max(least(two[0], a, known), least(two[1], h - a, known)) if h >= 2 * LOWEST else math.inf)
+  return known[key]
+
+
+def split(node, y, x, h, w, known):
+  """Treemap: halve the weight, cut the longer side (a cell is about twice as tall as wide), or the other one
+  where the names would not fit. The tree has to fit, see `least`. Gives [(y, x, h, w)]."""
+  part, two = node
+  if not two:
+    return [(y, x, h, w)]
+  first, second = two
+  left, right = least(first, h, known), least(second, h, known)
+  a = above(part, h)
+  stacks = h >= 2 * LOWEST and max(least(first, a, known), least(second, h - a, known)) <= w
+  if left + right <= w and (not stacks or w > h * 2.4 or h < 8):
+    a = min(max(round(w * part), left), w - right)
+    return split(first, y, x, h, a, known) + split(second, y, x + a, h, w - a, known)
+  return split(first, y, x, a, w, known) + split(second, y + a, x, h - a, w, known)
+
+
+def grid(n, h, w):
+  """How a tile shows n bricks: (bricks in a row, rows of one, bricks there is room for)."""
+  per = max(1, (w - 3) // 6)
+  tall = 2 if -(-n // per) * 2 <= h - 1 else 1
+  return per, tall, per * ((h - 2 + (tall == 2)) // tall)
+
+
+@functools.lru_cache(8)  # for the frames of a loading sign
+def fill(sizes, h, w):
+  """The places (y, x, h, w) of tiles that fill h rows, every one tall enough to show a brick, or None. sizes: (bricks,
+  cells of the name, columns beside it) of each. Of the ways to share the room, from by size to all the same and from
+  whole names to cut ones, the one that hides the least, a brick for three letters."""
+  best = None
+  for longest in range(LONGEST, -1, -2):
+    for power in (.8, .4, 0):
+      tree, known = halves([(max(n, 3) ** power, max(NARROWEST, beside + min(name, longest))) for n, name, beside in sizes]), {}
+      if least(tree, h, known) > w:
+        continue
+      places = split(tree, 0, 0, h, w, known)
+      lost = sum(3 * max(0, n - grid(n, th, tw)[2]) + max(0, min(name, LONGEST) + beside - tw) for (n, name, beside), (_, _, th, tw) in zip(sizes, places))
+      if best is None or lost < best[0]:
+        best = lost, places
+      if not lost:
+        return places
+  return best and best[1]
+
+
+def fit(s, risky, h, w):
+  """The tiles of the wall, none where they do not fit. They go by what a scan leaves as it is: room for the checks is there before
+  GitHub answers, and for a face before an agent comes, so that neither moves a tile."""
+  sizes = tuple((r["wall"] or weight(r), cells(clean(r["name"])), 6 + s.seat + len(shortcut(r)) + 2 * (r["host"] == "github.com")) for r in risky)
+  return [(r,) + at for r, at in zip(risky, fill(sizes, h, w) or ())]
 
 
 def detail(s, b):
@@ -622,16 +683,14 @@ def tile(s, c, r, y, x, h, w):
   c.box(y, x, h, w, "fg" if hot else "red" if r["error"] else "surface_3")
   c.area(y, x, h, w, ("repo", r["path"]))
   key = shortcut(r)
-  mark, room = agent_face(s, r), w - 6 - len(key) - 2 * bool(r["ci"])
+  room = w - 6 - s.seat - len(key) - 2 * bool(r["ci"])
+  if s.seat and agent_face(s, r):
+    c.put(y, x + 2, " " + agent_face(s, r), bold=True)
+  at = c.put(y, x + 2 + s.seat, " " + cut(r["name"], room), bold=True)
+  at = c.put(y, c.put(y, at, key, "fg_mute"), " ")
   if r["ci"]:
     icon, n, colour = groups(s, r["ci"])[0]
     full = icon + str(n)
-    beside = w - 6 - len(key) - cells(full)  # the longest name that leaves the count whole
-    if mark and cells(cut(r["name"], room)) <= beside:
-      room = min(room, beside)
-  at = c.put(y, x + 2, " %s%s" % (mark, cut(r["name"], room - cells(mark))), bold=True)
-  at = c.put(y, c.put(y, at, key, "fg_mute"), " ")
-  if r["ci"]:
     c.put(y, at, (full if at + cells(full) + 1 < x + w else icon) + " ", colour)
   if r["error"]:
     c.put(y + 1, x + 2, cut(r["error"], w - 4), "red")
@@ -639,9 +698,7 @@ def tile(s, c, r, y, x, h, w):
   bricks = [ident(b) + (b,) for b in r["bricks"]]
   if r["stashes"]:  # after the bricks that hold work
     bricks.insert(sum(working(r, b) for b in r["bricks"]), ("stash", "", None))
-  per = max(1, (w - 3) // 6)
-  tall = 2 if -(-len(bricks) // per) * 2 <= h - 1 else 1
-  room = per * ((h - 2 + (tall == 2)) // tall)
+  per, tall, room = grid(len(bricks), h, w)
   bricks = order(r, bricks, room)
   for n, (kind, name, b) in enumerate(bricks[:room]):
     by, bx, act = y + 1 + n // per * tall, x + 2 + n % per * 6, ("brick", r["path"], kind, name)
@@ -664,7 +721,9 @@ def ledger(s, c, y, h, risky):
       c.fill(y + i, 0, c.w, "surface_2")
     c.area(y + i, 0, 1, c.w, ("repo", r["path"]))
     key = shortcut(r)
-    e = c.put(y + i, 1, cut(r["name"], c.w - 22 - len(key) - 2 * bool(unfinished(r))), "red" if r["error"] else "fg", bold=True)
+    if s.seat:
+      c.put(y + i, 1, agent_face(s, r), "red" if r["error"] else "fg", bold=True)
+    e = c.put(y + i, 1 + s.seat, cut(r["name"], c.w - 22 - s.seat - len(key) - 2 * bool(unfinished(r))), "red" if r["error"] else "fg", bold=True)
     e = c.put(y + i, e, key, "fg_mute")
     if unfinished(r):
       c.put(y + i, e + 1, s.g["half"], "orange", bold=True)
@@ -683,44 +742,51 @@ def ledger(s, c, y, h, risky):
         c.right(y + i, x, "%s%d" % (s.g[icon] + (" " if s.g.tier == "nerd" else ""), n), fg=colour, bold=True)
 
 
+def heights(h):
+  """(first row of the tiles, rows of the footer). They go by the screen alone: with what is selected, a click
+  would move the tiles. A low screen has no blank row above the tiles."""
+  return (4, 8) if h >= 32 else (3, 7) if h >= 28 else (3, 5)
+
+
 def wall(s, w, h):
   c = Canvas(w, h)
   headline(s, c)
   totals(s, c, 2)
   risky, clean = [r for r in s.repos if on_wall(r)], [r for r in s.repos if not on_wall(r)]
   s.shown = [r["path"] for r in risky + clean]
-  fh = 6 if h >= 28 else 4
+  top, fh = heights(h)
+  gap = 2 if s.seat else 3  # a seat is most of a gap
   lines = []
   for r in clean:
-    size = (2 if r["key"] else 0) + cells(cut(r["name"], w - 12)) + (len(str(r["behind"])) + 2 if r["behind"] else 0) + 3
-    if not lines or lines[-1][0] + size > w - 1:
+    size = s.seat + len(shortcut(r)) + cells(cut(r["name"], w - 12 - s.seat)) + (len(str(r["behind"])) + 2 if r["behind"] else 0) + gap
+    if not lines or lines[-1][0] + size > w - 4 + gap:
       lines.append([0, []])
     lines[-1][0] += size
     lines[-1][1].append(r)
-  space = h - 4 - fh  # between the totals and the footer
+  space = h - top - fh  # between the totals and the footer
   panel = len(lines) + 2 if clean else 0
   if clean and space - panel < (10 if risky else 0):
     panel = 1
   used = 0
   if risky:
     for ch in sorted({panel, min(panel, 1)}, reverse=True):
-      tiles, used = fit(risky, space - ch, max(12, h // 2), w)
+      tiles = fit(s, risky, space - ch, w)
       if tiles:
-        panel = ch
+        panel, used = ch, space - ch
         break
     if tiles:
       for r, y, x, th, tw in tiles:
-        tile(s, c, r, y + 4, x, th, tw)
+        tile(s, c, r, y + top, x, th, tw)
     else:
       panel = min(panel, 1)
       used = min(len(risky), space - panel)
-      ledger(s, c, 4, used, risky)
+      ledger(s, c, top, used, risky)
       used += used < space - panel
   elif space - panel >= 5:
     eh = min(9, space - panel - 1)
     eye(c, 3, (w - min(w - 4, eh * 5)) // 2, eh, min(w - 4, eh * 5), 0, ("yellow", "green", "teal"))
     used = eh + 1
-  y = 4 + used
+  y = top + used
   if panel > 1:
     c.box(y, 0, panel, w)
     c.put(y, 2, " %s " % s.g("ok", "%d CLEAN" % len(clean)), "green", bold=True)
@@ -729,11 +795,13 @@ def wall(s, w, h):
       for r in line:
         act = ("repo", r["path"])
         on = s.hot == act
-        x = c.put(y + i, x, cut(r["name"], w - 12), "fg" if on else "fg_mute", act=act)
+        if s.seat:
+          c.put(y + i, x, agent_face(s, r) or "  ", "fg" if on else "fg_mute", act=act)
+        x = c.put(y + i, x + s.seat, cut(r["name"], w - 12 - s.seat), "fg" if on else "fg_mute", act=act)
         x = c.put(y + i, x, shortcut(r), "surface_3", act=act)
         if r["behind"]:
           x = c.put(y + i, x, " \u2193%d" % r["behind"], "teal")
-        x += 3
+        x += gap
   elif panel:
     c.put(y, 1, s.g("ok", "%d clean" % len(clean)), "green")
   r = s.repo_at(s.hot[1]) if s.hot else None
@@ -822,7 +890,7 @@ def tree(s, w, h):
   exit_button(s, c)
   if r["error"]:
     c.put(1, 1, cut(g("bad", r["error"]), w - 2), "red", bold=True)
-  fh = 8 if h >= 24 else 5
+  fh = 9 if h >= 24 else 6  # a row more than the wall's, for the links
   s.height = vh = h - 2 - fh
   s.keep_in_view()
   # as much of a pull request as leaves the names room; the columns before it move over

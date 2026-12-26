@@ -72,6 +72,7 @@ class State:
     self.repos, self.view, self.under = [], "scan", "wall"
     self.hot, self.open, self.shown = None, "", []
     self.pointed = None  # what lies under the pointer
+    self.seat = 0  # the columns kept before every name of the wall for the face of an agent
     self.lazygit = None  # the command, where there is one
     self.rows, self.row, self.top, self.height = [], 0, 0, 10
     self.help_top, self.help_max, self.help_page = 0, 0, 1  # the last two are of the frame drawn
@@ -290,6 +291,7 @@ class App:
       if not r["key"] and free:
         r["key"] = free.pop(0)
     s.busy, s.seen, s.partial = False, s.now, {}
+    s.seat = 2 if shutil.which(deck.command() or "") else 0  # only here, or names would move as agents come and go
     deck.assign(s.repos, self.agents)
     s.bases, self.looks = {}, self.looks + 1
     if s.view == "scan":
