@@ -21,7 +21,7 @@ _ALL = {
   # branch kinds: the plain one is the letter
   "feature": ("\U000F0674", "F"), "hotfix": ("\U000F0238", "H"), "bugfix": ("\U000F00E4", "B"), "review": ("\U000F0420", "R"),
   "release": ("\U000F14DE", "L"), "chore": ("\U000F05B7", "C"), "worktree": ("\U000F14CB", "W"), "main": ("\U000F02DC", "M"),
-  "develop": ("\U000F0169", "D"), "other": ("\U000F09DF", "\u2022"),
+  "develop": ("\U000F0169", "D"), "tag": ("\U000F04F9", "T"), "other": ("\U000F09DF", "\u2022"),
 }
 
 

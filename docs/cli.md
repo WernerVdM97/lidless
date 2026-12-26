@@ -51,7 +51,7 @@ One line per repo that needs attention; `--all` adds the clean ones. After the n
 }
 ```
 
-`commit` counts your commits on no remote, `other` those that are not yours, `edit` changed files, `new` untracked ones, `merge` checkouts with a merge that is not committed. `doing` is `""`, `merge`, `rebase`, `am`, `cherry-pick`, `revert` or `bisect`. `fetched` is a Unix time, or `null` for never. `items` lists the branches and detached worktrees that hold commits or files, or have something unfinished.
+`commit` counts your commits on no remote, `other` those that are not yours, `edit` changed files, `new` untracked ones, `merge` checkouts with a merge that is not committed. `doing` is `""`, `merge`, `rebase`, `am`, `cherry-pick`, `revert` or `bisect`. `fetched` is a Unix time, or `null` for never. `items` lists the branches, detached worktrees, tags and other refs that hold commits or files, or have something unfinished; `kind` is `branch`, `tree`, `tag` or `ref`. A tag or ref is only there for commits of yours that no remote, branch or worktree holds, each counted on one of them, the newest.
 
 ## Keys
 
@@ -80,20 +80,21 @@ With [lazygit](https://github.com/jesseduffield/lazygit) installed, <kbd>Ctrl</k
 
 ## Bricks
 
-A brick is a branch, or a worktree without one. Its first mark is the kind, taken from the start of the name: an icon with a Nerd Font, else a letter. The help screen shows the one in use.
+A brick is a branch, a worktree without one, or a tag or other ref that alone holds commits of yours. Its first mark is the kind, taken from the start of the name: an icon with a Nerd Font, else a letter. The help screen shows the one in use.
 
 | Letter | Kind |
 | --- | --- |
 | `F` `H` `B` `R` `L` `C` | feature, hotfix, bugfix, review, release, chore |
 | `M` `D` | main, master or trunk; develop or dev |
 | `W` | a worktree; on the wall one without a branch, or one whose detached rebase or bisect left commits behind |
+| `T` | a tag, or another ref such as `refs/keep/x` or a worktree's own `refs/worktree/x`, with commits that no remote, branch or worktree holds |
 | `•` | any other name |
 
 Its second mark is the number of commits or files that are only here. Without any it is about the pull request: the checks of an open one, as the worst group and its count (`+` from ten on), else the state.
 
 | Colour | Means |
 | --- | --- |
-| red | commits on no remote; the number counts them |
+| red | commits on no remote; the number counts them. For a tag or ref, and for a worktree that is gone, the footer has the command that puts them on a branch, to be pushed as any other. Pushing the tag alone saves them too, but git does not record which tags a remote has, so the brick stays |
 | yellow | files or a merge that are not committed |
 | purple | stashes |
 | green | merged into a trunk with nothing left to lose: can be deleted. Its worktree, if it has one, goes first and takes the ignored files in it along, so look at those |
@@ -126,10 +127,12 @@ The footer of a worktree without a branch says where its commit stands. The firs
 | Line | Means | Colour |
 | --- | --- | --- |
 | `on origin/<branch>` | a remote branch holds the commit | grey, yellow with files |
-| `from <branch>, merged in #12, nothing of yours here` | GitHub merged it into a trunk; the last part is left out for your own commits and when there are files | green, yellow with files; grey in the main checkout or when locked |
+| `from <branch>, merged in #12, nothing of yours here` | GitHub merged it into a trunk; the last part is left out for your own commits, when there are files and when its own refs hold commits | green, yellow with files; grey in the main checkout, when locked or when its own refs hold commits |
 | `also on the branch <name>` | a local branch holds it | as its counts say |
-| `yours, on no branch: git switch -c <name> keeps them` | nothing else holds your commits | red |
-| `16 commits only in this folder, by <author>, in no merged pull request` | others' commits that nothing else holds; the brick has their number in italics, and the last part waits for GitHub's answer | grey, yellow with files |
+| `yours, on no branch: git switch -c <name> keeps them` | no branch holds your commits; where there is room it also names the tag or second worktree that does | red |
+| `also in the tag <name>` | a tag holds others' commits | grey, yellow with files |
+| `also in the worktree <name>` | a second detached worktree stands on the commit or above it, with nothing unfinished in it | grey, yellow with files |
+| `16 commits only in this folder, by <author>, in no merged pull request` | others' commits that no branch, tag or other worktree holds; the brick has their number in italics, and the last part waits for GitHub's answer | grey, yellow with files |
 
 When the commit belongs to a pull request that is open, closed, or merged into a branch that is no trunk, the footer and the row on the repo's page show that one.
 

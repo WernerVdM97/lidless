@@ -212,6 +212,47 @@ class Rows(Case):
     self.git("app", "branch", "keep", oid)
     self.shows("also on the branch keep", "red", code=1)
 
+  def test_a_tag_holds_it(self):
+    old, tip = self.made(2, SAM)
+    blob = self.git("app", "rev-parse", "main:a")
+    self.git("app", "tag", "file", blob)
+    self.git("app", "tag", "-a", "v2", "-m", "x", tip)
+    r, foot = self.shows("also in the tag v2", None)
+    self.assertNotIn("only in this folder", foot)
+    self.assertFalse(views.alone(self.item(r)))
+    self.git("wt", "checkout", "-q", "--detach", old)
+    self.shows("also in the tag v2", None)
+    self.git("app", "tag", "v1", old)
+    self.shows("also in the tag v1", None)  # its tip is the commit
+    self.git("app", "branch", "keep", tip)
+    self.shows("also on the branch keep", None)
+
+  def test_yours_in_a_tag_too(self):
+    self.made()
+    self.git("app", "tag", "v1", self.git("wt", "rev-parse", "HEAD"))
+    r, foot = self.shows("yours, on no branch: git switch -c <name> keeps them", "red", code=1)
+    self.assertIn("also in the tag v1", foot)
+    self.assertEqual((r["commit"], r["tags"]), (1, []))
+    foot, _, _ = self.seen(r, w=50, h=40)
+    self.assertIn("git switch -c <name> keeps them", foot)
+
+  def test_a_second_worktree_holds_it(self):
+    old, tip = self.made(2, SAM)
+    self.detach("up", tip)
+    self.shows("also in the worktree up", None)
+    self.git("wt", "checkout", "-q", "--detach", old)
+    r, _ = self.shows("also in the worktree up", None)
+    self.assertFalse(views.alone(self.item(r)))
+    self.shows("2 commits only in this folder, by Sam", None, name="up", r=r)  # the one below does not have it all
+    self.detach("same", old)
+    self.shows("also in the worktree same", None)
+
+  def test_a_worktree_half_way_through_holds_nothing_for_long(self):
+    oid, = self.made(1, SAM)
+    self.detach("up", oid)
+    self.git("up", "bisect", "start")
+    self.shows("1 commit only in this folder, by Sam", None)
+
   def test_yours_on_no_branch(self):
     self.made()
     r, _ = self.shows("yours, on no branch: git switch -c <name> keeps them", "red", code=1)

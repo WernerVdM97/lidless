@@ -6,13 +6,14 @@ say that something was started and not finished.
 """
 import math
 import os
+import shlex
 import textwrap
 import time
 from urllib.parse import quote
 
 from . import config, repos
 from .canvas import Canvas
-from .glyphs import cells, cut
+from .glyphs import cells, clean, cut
 
 DAY = 86400
 HEAVY = 500 << 20
@@ -23,7 +24,7 @@ PULL = {"open": ("open", "open", "blue"), "draft": ("draft", "draft", "fg_mute")
         "merged": ("merged", "merged", "purple")}
 # letter of a branch kind: its word, which names its glyph
 KINDS = {"F": "feature", "H": "hotfix", "B": "bugfix", "R": "review", "L": "release", "C": "chore", "M": "main", "D": "develop",
-         "W": "worktree", "\u2022": "other"}
+         "W": "worktree", "T": "tag", "\u2022": "other"}
 MIN_W, MIN_H = 40, 14
 # what was started and not finished: (in few words, what ends it)
 HALF = {"merge": ("merge not committed", "git merge --continue or --abort"),
@@ -80,8 +81,10 @@ def unfinished(r):
 
 
 def ident(b):
-  """What tells an item from the others of its repo. Two worktrees may well have the same name."""
-  return b["kind"], b.get("path") or b["name"]
+  """What tells an item from the others of its repo. Two worktrees may well have the same name, or a ref of the same name."""
+  if b["kind"] == "ref":
+    return "ref", b["name"] + ("\0" + b["folder"] if b["folder"] else "")
+  return b["kind"], b.get("path") or b.get("folder") or b["name"]
 
 
 def tone(b):
@@ -200,8 +203,8 @@ def stopped(g, b, w):
 
 
 def alone(b):
-  """A detached worktree whose others' commits are on no remote and no branch."""
-  return repos.detached(b) and not (b["doing"] or b["upon"] or b["local"] or b["commit"]) and bool(b["other"])
+  """A detached worktree whose others' commits nothing else holds."""
+  return repos.detached(b) and not (b["doing"] or b["upon"] or b["local"] or b["tag"] or b["twin"] or b["commit"]) and bool(b["other"])
 
 
 def standing(b, w):
@@ -215,16 +218,18 @@ def standing(b, w):
   if b["merged"]:
     p = b["merged"]
     head, end = "from " + p["branch"], ", merged in #%d" % p["number"]
-    tail = "" if b["scanned"][0] or b["files"] else ", nothing of yours here"
+    tail = "" if b["scanned"][0] or b["files"] or b["keeps"] else ", nothing of yours here"
     if cells(head + end + tail) > room:
       head, tail = "from " + cut(p["branch"], room - 5 - cells(end)), ""
     return [[(head + end + tail, {"fg": "green" if b["clear"] else "fg_mute", "link": p["url"]})]]
-  if b["local"]:
-    return [[("also on the branch " + cut(b["local"], room - 19), dim)]]
-  if b["commit"]:
+  also = next((words + cut(b[k], room - cells(words)) for k, words in (
+    ("local", "also on the branch "), ("tag", "also in the tag "), ("twin", "also in the worktree ")) if b[k]), "")
+  if b["commit"] and not b["local"]:  # a tag is no remote, and is not where work goes on
     end = "git switch -c <name> keeps them"
     said = next((x for x in ("yours, on no branch: " + end, "on no branch: " + end) if cells(x) <= room), end)
-    return [[(said, {"fg": "red", "bold": True})]]
+    return [[(said, {"fg": "red", "bold": True}), (also if cells(said) + 2 + cells(also) <= room else "", dim)]]
+  if also:
+    return [[(also, dim)]]
   if not b["other"]:
     return []
   head = "%s only in this folder, by " % many(b["other"], "commit")
@@ -232,6 +237,32 @@ def standing(b, w):
   if not b["unproven"]:
     return [[(head, {})]]
   return [[(head + ", " + more, {})]] if cells(head) + 2 + cells(more) <= room else [[(head, {})], [(more, {})]]
+
+
+def keeping(r, b, w):
+  """The footer line of a tag or another ref: that only it holds the commits, and what puts them on a branch, to
+  be pushed as any other. A pushed tag would not do: git keeps no note of the tags a remote has."""
+  it = "it" if b["commit"] == 1 else "them"
+  what = "only %s holds %s" % (("the tag " if b["kind"] == "tag" else "refs/") + b["name"], it)
+  if not r["remotes"]:
+    said = [what + ", and there is no remote to push to", "no remote to push %s to" % it]
+  else:
+    # the id where the name is too long, is not shown as it is, or means something only in its own worktree
+    exact = ("tags/" if b["kind"] == "tag" else "refs/") + b["name"]  # a branch or ORIG_HEAD may have the bare name
+    names = ([shlex.quote(exact)] if clean(b["name"]) == b["name"] and not b["name"].startswith("worktree/") else []) + [b["oid"][:10]]
+    commands = ["git branch <name> " + name for name in names]
+    said = [before + command + after for before, after in ((what + ": ", ", then push it"), ("", ", then push it"), ("", "")) for command in commands]
+  return [[(next((x for x in said if cells(x) <= w - 4), said[-1]), {"fg": "red", "bold": True})]]
+
+
+def saving(r, b, w):
+  """The footer line of a worktree whose files are out of sight: what puts its commits on a branch, one id at a time."""
+  if not b["keep"]:
+    return []
+  command = "git branch <name> " + b["keep"][:10]
+  push = ", then push it" if r["remotes"] else ""
+  said = "only what git keeps about it holds %s: " % ("it" if b["commit"] == 1 else "them") + command + push
+  return [[(next((x for x in (said, command + push) if cells(x) <= w - 4), command), {"fg": "red", "bold": True})]]
 
 
 def about(s, r, b, w):
@@ -250,19 +281,21 @@ def about(s, r, b, w):
                                (b["behind"], "down", "%d behind", {"fg": "teal"})):
     if n:
       state.append((g(icon, text % n), style))
+  if b["keeps"]:
+    state.append((g("commit", "%s own refs hold %s" % ("its" if b["kind"] == "tree" else "its worktree's", many(b["keeps"], "commit"))), {"fg": "red", "bold": True}))
   if b["merged"] and repos.detached(b):  # its own line says from where
     if b["clear"]:
       state.append((g("broom", "nothing on it that is not merged"), {"fg": "green", "bold": True}))
     elif not state:
       state.append((g("broom", "merged"), {"fg": "fg_mute"}))
   elif b["merged"]:
-    state.append((g("broom", "merged in #%d" % b["merged"]["number"]), {"fg": "fg_mute" if b["held"] else "green", "bold": True, "link": b["merged"]["url"]}))
+    state.append((g("broom", "merged in #%d" % b["merged"]["number"]), {"fg": "fg_mute" if b["held"] or b["keeps"] else "green", "bold": True, "link": b["merged"]["url"]}))
   elif b["clear"]:
     state.append((g("broom", "nothing on it that is not merged"), {"fg": "green", "bold": True}))
   p = b["pr"]
   if p and p["state"] == "merged" and not b["merged"]:  # not into a trunk, so its commits still count
     state.append((g("merged", "merged into %s in #%d" % (p["base"], p["number"])), {"fg": "purple", "bold": True, "link": p["url"]}))
-  lines = [state or (None if b["held"] else [(g("ok", "in sync"), {"fg": "green"})])] + standing(b, w)
+  lines = [state or (None if b["held"] else [(g("ok", "in sync"), {"fg": "green"})])] + (keeping(r, b, w) if b["letter"] == "T" else saving(r, b, w) or standing(b, w))
   if b["doing"]:
     lines += stopped(g, b, w)
   if b["subject"]:
@@ -593,6 +626,7 @@ def rows(r):
   out = []
   heavy = [{"kind": "ignored", "name": p, "size": n} for n, p in r["ignored"] or () if n > 1 << 20][:12]
   for icon, name, items in (("branch", "BRANCHES", r["branches"]), ("tree", "WORKTREES", r["trees"]),
+                            ("tag", "TAGS AND REFS" if any(t["kind"] == "ref" for t in r["tags"]) else "TAGS", r["tags"]),
                             ("stash", "STASHES", r["stashes"]), ("disk", "IGNORED", heavy)):
     if items:
       out += ([()] if out else []) + [(icon, name, len(items))] + items
@@ -647,7 +681,8 @@ def tree(s, w, h):
     if not b:
       continue
     if isinstance(b, tuple):
-      e = c.put(y, 1, g(b[0], b[1]), "fg_mute", bold=True)
+      # the plain glyph of a tag is a letter, which would read as a word
+      e = c.put(y, 1, b[1] if g[b[0]].isalpha() else g(b[0], b[1]), "fg_mute", bold=True)
       c.put(y, e + 2, b[2], "surface_3", bold=True)
       if b[1] in ("BRANCHES", "WORKTREES"):
         for k in ("commit", "edit", "new") + (("pr",) if b[1] == "BRANCHES" else ()):
@@ -670,7 +705,7 @@ def tree(s, w, h):
       continue
     colour = tone(b)
     c.put(y, 3, "%s%s " % (half_mark(s, b), s.g[KINDS[b["letter"]]]), "on_accent" if colour else "fg", colour or "surface_1", bold=True)
-    name = b["name"].split("/", 1)[-1] if b["letter"] != "\u2022" else b["name"]
+    name = b["name"].split("/", 1)[-1] if b["letter"] not in ("T", "\u2022") else b["name"]
     e = c.put(y, 7, cut(name, cols["commit"] - 11), bold=on or bool(colour))
     room = cols["commit"] - 5 - e
     if b["kind"] == "tree" and room > 6:

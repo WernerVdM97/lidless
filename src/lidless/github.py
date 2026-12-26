@@ -284,6 +284,11 @@ def merged_oids(r, data):
   return set(_proofs(r, data))
 
 
+def _key(t):
+  """What tells a worktree from the others: two that are gone may have one name."""
+  return t["path"] or t["folder"] or t["name"]
+
+
 def recount(r, data):
   """(yours, other, {worktree: (yours, other)}) without the merged commits. Runs git, so not on the thread that draws."""
   safe = merged_oids(r, data)
@@ -293,8 +298,7 @@ def recount(r, data):
   for t in r["trees"]:
     if safe.intersection(t["tips"]):
       left = set(t["tips"]) - safe
-      has = ["^" + t["oid"]] if t["branch"] and t["oid"] else []  # what the branch holds is on its own brick
-      trees[t["path"] or t["name"]] = repos.unpushed(r, *repos._revs(left) + has) if left else (0, 0)
+      trees[_key(t)] = repos.unpushed(r, *repos._revs(left) + repos._beside(r, t)) if left else (0, 0)
   return repos.count(r, safe) + (trees,)
 
 
@@ -316,16 +320,16 @@ def apply(r, data, counts):
     if b["oid"] in safe:
       b["merged"] = next((p for p in at if _proof(r, data, p)), safe[b["oid"]])
       b["commit"] = b["other"] = 0
-      b["clear"] = not b["files"] and not b["held"] and name not in repos.TRUNK
+      b["clear"] = not b["files"] and not b["held"] and not b["keeps"] and name not in repos.TRUNK
   for t in r["trees"]:
-    t["commit"], t["other"] = trees.get(t["path"] or t["name"], t["scanned"])
+    t["commit"], t["other"] = trees.get(_key(t), t["scanned"])
     t["pr"] = t["merged"] = None
     t["clear"] = t["unproven"] = False
     if repos.detached(t) and not t["upon"] and not t["doing"]:
       p = safe.get(t["oid"])
       if p:
         t["pr"] = t["merged"] = p
-        t["clear"] = not (t["files"] or t["main"] or t["locked"])
+        t["clear"] = not (t["files"] or t["main"] or t["locked"] or t["keeps"])
       else:
         # one into a trunk is left out: with more on it than this commit it would read as if yours were safe
         found = [p for p in data["commits"].get(t["oid"], []) if not _proof(r, data, p)]
