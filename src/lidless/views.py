@@ -110,6 +110,12 @@ def stashes_landed(r):
   return bool(r["stashes"]) and not repos.stashes(r)
 
 
+def agent_face(s, r):
+  """What stands before a repo's name while an agent works in it: its face and a space, else ""."""
+  face = (r["face"] or {}).get(s.g.tier)
+  return face + " " if face else ""
+
+
 def ident(b):
   """What tells an item from the others of its repo. Two worktrees may well have the same name, or a ref of the same name."""
   if b["kind"] == "ref":
@@ -574,11 +580,16 @@ def tile(s, c, r, y, x, h, w):
   c.box(y, x, h, w, "fg" if hot else "red" if r["error"] else "surface_3")
   c.area(y, x, h, w, ("repo", r["path"]))
   key = shortcut(r)
-  at = c.put(y, x + 2, " %s" % cut(r["name"], w - 6 - len(key) - 2 * bool(r["ci"])), bold=True)
-  at = c.put(y, c.put(y, at, key, "fg_mute"), " ")
+  mark, room = agent_face(s, r), w - 6 - len(key) - 2 * bool(r["ci"])
   if r["ci"]:
     icon, n, colour = groups(s, r["ci"])[0]
     full = icon + str(n)
+    beside = w - 6 - len(key) - cells(full)  # the longest name that leaves the count whole
+    if mark and cells(cut(r["name"], room)) <= beside:
+      room = min(room, beside)
+  at = c.put(y, x + 2, " %s%s" % (mark, cut(r["name"], room - cells(mark))), bold=True)
+  at = c.put(y, c.put(y, at, key, "fg_mute"), " ")
+  if r["ci"]:
     c.put(y, at, (full if at + cells(full) + 1 < x + w else icon) + " ", colour)
   if r["error"]:
     c.put(y + 1, x + 2, cut(r["error"], w - 4), "red")
@@ -743,11 +754,18 @@ def tree(s, w, h):
   c, r, g = Canvas(w, h), s.repo_at(s.open), s.g
   c.fill(0, 0, w, "surface_1")
   x = c.put(0, 1, g["back"] + " ", "fg_mute", act=("back",))
-  x = c.put(0, x, cut(r["name"], w - 24), bold=True, act=("back",)) + 2
+  mark = agent_face(s, r)
+  x = c.put(0, x, mark + cut(r["name"], w - 24 - cells(mark)), bold=True, act=("back",)) + 2
   prs = ("%d PRs" if g.tier == "plain" else g("pr", "%d")) % r["prs"] if r["prs"] else ""
   button = " %s " % g("git", "lazygit") if s.lazygit else ""
-  if button and x + 2 * bool(r["ci"]) + cells(prs) + 1 + cells(button) > w - 3:
-    button = " %s " % (g["git"] or "lg")
+  if r["ci"]:
+    icon, n, colour = groups(s, r["ci"])[0]
+    full = icon + str(n)
+  if button:
+    fits = lambda x, checks: x + checks + cells(prs) + 1 + cells(button) <= w - 3
+    # the word goes where the icon of the checks has no room, or where a face would cost them their count
+    if not fits(x, 2 * bool(r["ci"])) or mark and r["ci"] and not fits(x, cells(full) + 1) and fits(3 + cells(cut(r["name"], w - 24)) + 2, cells(full) + 1):
+      button = " %s " % (g["git"] or "lg")
   end = w - 3
   if button:
     on = s.pointed == ("lazygit",)
@@ -757,8 +775,6 @@ def tree(s, w, h):
   if r["owner"] and room > 6:
     x = c.put(0, x, cut(r["owner"], room), "fg_mute", italic=True, link=r["web"]) + 2
   if r["ci"]:
-    icon, n, colour = groups(s, r["ci"])[0]
-    full = icon + str(n)
     c.put(0, x, full if x + cells(full) <= end - cells(prs) - 1 else icon, colour, link=r["web"] + "/actions")
   c.right(0, end, prs, fg="blue", link=r["web"] + "/pulls" if prs else "")
   exit_button(s, c)
@@ -952,7 +968,7 @@ def help_marks(s, c, y, x, w):
   y = flow(c, y, x, w, [(s.g[glyph], word, colour) for glyph, word, colour in (
     ("commit", "commits", "red"), ("edit", "edited", "yellow"), ("new", "new", "sky"), ("down", "behind", "teal"), ("broom", "merged", "green"),
     ("tree", "checked out", "fg_mute")) if s.g[glyph]])
-  return prose(c, y, x, w, "After a repo's name: its letter, then the checks of its default branch.")
+  return prose(c, y, x, w, "A swarmdeck face, the name, its letter, its default branch's checks.")
 
 
 def help_pulls(s, c, y, x, w):

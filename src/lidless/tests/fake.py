@@ -58,6 +58,26 @@ def gh(folder, answers, code=0):
   return path, log
 
 
+def swd(folder, said, code=0, then=""):
+  """A swd that logs each call and prints `said`, then runs the shell line `then`. Gives (command, log file)."""
+  path, log, out = (os.path.join(folder, n) for n in ("swd", "swd.log", "swd.json"))
+  with open(out, "w") as f:
+    f.write(said if isinstance(said, str) else json.dumps(said))
+  with open(path, "w") as f:
+    f.write("#!/bin/sh\necho \"$*\" >>'%s'\ncat '%s'\n%s\nexit %d\n" % (log, out, then, code))
+  os.chmod(path, os.stat(path).st_mode | stat.S_IXUSR)
+  return path, log
+
+
+def agent(cwd, nerd="X", plain="\u03b1", pid=None):
+  return {"id": "a", "cwd": cwd, "pid": os.getpid() if pid is None else pid, "state": "running",
+          "glyph": {"nerd": nerd, "plain": plain}, "subagents": []}
+
+
+def agents(*each, **k):
+  return dict({"version": 1, "agents": list(each), "headless": [], "rollup": {}}, **k)
+
+
 def url(number):
   return "https://github.com/acme/app/pull/%d" % number
 

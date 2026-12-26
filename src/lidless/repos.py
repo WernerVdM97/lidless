@@ -384,7 +384,7 @@ def new_repo(path, error="", name="", nested=False):
   return {"path": path, "name": name or os.path.basename(path), "nested": nested, "key": "", "owner": "", "repo": "", "host": "", "web": "",
           "branches": [], "trees": [], "tags": [], "stashes": [], "bricks": [], "commit": 0, "edit": 0, "new": 0, "merge": 0, "n": 0, "other": 0,
           "behind": 0, "fetched": None, "remotes": 0, "remote": False, "me": [], "ignored": None, "origin": {}, "ci": {}, "prs": 0, "mine": [],
-          "home": "", "default": "", "keepers": [], "fail": 0, "wall": None, "error": error}
+          "home": "", "default": "", "keepers": [], "fail": 0, "wall": None, "face": None, "error": error}
 
 
 def _item(kind, name, **k):

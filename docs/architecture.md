@@ -34,15 +34,17 @@ What cannot be read is an error, and an error is never "safe". So are a worktree
 repos.py   git, read only      -> one dict per clone
 github.py  gh api graphql      -> pull requests, checks, merged commits; cached 10 minutes, shown for a week
 landed.py  git, read only      -> what has reached a trunk in another form; kept in a cache, checked after every scan
+deck.py    swd ls --json       -> the agents swarmdeck watches and their faces; asked again every 30 seconds
 views.py   dicts               -> a grid of cells, with what each cell does when clicked
 app.py     threads and keys    -> cli.py runs it, or prints the same as text
 tabname.py the tmux tab name   -> reads `lidless`, not `python`, while the dashboard runs
 ```
 
 - Only `github.py` knows GitHub's names. Its answer is in lidless's own words (`open`, `draft`, `closed`, `merged` and six groups of checks), so that another git host can fill the same dict.
-- Threads read git and GitHub and post messages. One thread applies them and draws, so no frame shows a half-read repo.
+- Threads read git, GitHub and swarmdeck and post messages. One thread applies them and draws, so no frame shows a half-read repo.
 - The proofs run after the first frame, repos side by side, on copies of the dicts. They and GitHub come in any order: `Answers` in `app.py` keeps both and counts under a lock per repo, so the last message about a repo holds both. Every repo asked about gets an answer, also after an error, so no brick is shown as being checked for good. When the answers come the tiles stay where they are and keep their size; the next scan lays the wall out again. `check` and `ls` take the proofs first and ask GitHub only about repos that still hold commits.
 - The first frame after a scan already holds what GitHub said last time, up to a week old, so a slow or missing `gh` does not repaint the wall or grey it out. A branch that has moved since GitHub was asked keeps its open pull request but shows no checks, `main` and `dev` like any other, and the default branch shows none once its tip on origin has moved. A merged or closed pull request holds only while the branch's tip is its head. `check` and `ls` start from the same answers, so that they and the wall agree on what is safe when `gh` cannot be asked. Every answer starts again from what the scan found, so a later one can take a green back.
+- With `swd` installed, the face of an agent stands before the name of the repo it works in, on its tile and its page. The agent's folder decides which, never a name: the deepest checkout it lies in, links resolved; of several agents the first in the list that has a face. `swd` is run off the drawing thread, on start, on `ctrl-r` and every 30 seconds while the dashboard is open, with 2 seconds to answer and one call at a time. Its answer is not trusted: a face is one printable character of one cell, and anything else wrong means no face and no message. `check` and `ls` do not ask.
 - lazygit is the one program that gets the terminal: lidless leaves it, waits, and looks at the repos again. What lazygit does to a repo is its own doing.
 - git runs with `GIT_OPTIONAL_LOCKS=0`, so not even the index is refreshed, with no prompt and no network protocol allowed. `core.fsmonitor` is off. git still runs the clean filters a repo is configured with, as in any `git status`; a marked file whose size or times in the index already tell is not read.
 - Names, subjects and paths are other people's text: control characters, bidi marks and odd links are removed before they reach the terminal.
@@ -76,4 +78,4 @@ The first is what CI runs. The second runs the same tests in a fraction of the t
 
 `TEST_SLOTS` helps when several test runs go on at once, in this project or in others: together they never run more test files than there are slots, and they take turns. Use the same number everywhere, as `auto` does: a run with fewer slots can hold up one with more. Any tool can join, the rules are at the top of `run.py`. That file is shared with other projects as it is, so do not change it here.
 
-The tests make real repos in a temporary home, stub `gh`, and run the dashboard on a pseudo terminal. Nothing touches your own repos, settings or the network.
+The tests make real repos in a temporary home, stub `gh` and `swd`, and run the dashboard on a pseudo terminal. Nothing touches your own repos, settings or the network.

@@ -1,6 +1,6 @@
 """The dashboard: what is open and selected (State), the threads that fill it (App), and the loop.
 
-Threads only read git and GitHub and post messages. `pump` applies them on the thread that
+Threads only read git, GitHub and swarmdeck and post messages. `pump` applies them on the thread that
 draws, so the dicts of repos.py are never changed under a frame. The threads that ask after the
 first frame have copies of their own, see `Answers`.
 """
@@ -15,7 +15,7 @@ import sys
 import threading
 import time
 
-from . import github, glyphs, landed, palette, repos, term, views
+from . import deck, github, glyphs, landed, palette, repos, term, views
 
 KEYS = "ABCDEFGHIJKLMNOPRSTUVWXYZ"  # without Q, which quits
 
@@ -153,6 +153,8 @@ class App:
     self.wake = lambda: None
     self.aside = lambda run: run()  # the loop gives up the terminal around it
     self.s.lazygit = lazygit_command()
+    self.agents = []  # as swarmdeck last told
+    self.deck = deck.Deck(lambda got: self._post(None, "agents", got))  # of no run: a rescan keeps it
 
   # threads
   def start(self, fresh=False):
@@ -229,7 +231,7 @@ class App:
         run_id, kind, *rest = self.inbox.get_nowait()
       except queue.Empty:
         return
-      if run_id == self.run_id:
+      if run_id in (None, self.run_id):
         getattr(self, "_" + kind)(*rest)
 
   # messages
@@ -266,6 +268,7 @@ class App:
       if not r["key"] and free:
         r["key"] = free.pop(0)
     s.busy, s.seen, s.partial = False, s.now, {}
+    deck.assign(s.repos, self.agents)
     if s.view == "scan":
       s.view = "wall"
     if s.hot and not s.repo_at(s.hot[1]):
@@ -294,6 +297,10 @@ class App:
     if r:
       github.apply(r, data, counts, proofs)
       self._relist()
+
+  def _agents(self, agents):
+    self.agents = agents
+    deck.assign(self.s.repos, agents)
 
   def _note(self, text):
     self.s.message = text
@@ -359,6 +366,7 @@ class App:
     elif k == "?" or s.view == "help":
       self._click(("back",) if s.view == "help" else ("help",))
     elif k == "ctrl-r":
+      self.deck.ask()
       if not s.busy:
         self.start(fresh=True)
     elif k == "ctrl-g":
@@ -452,17 +460,17 @@ class App:
     return self.frame
 
   def patience(self):
-    """Seconds until the screen has to change by itself."""
-    s = self.s
+    """Seconds until the screen has to change by itself, or swarmdeck is to be asked again."""
+    s, again = self.s, self.deck.poll()
     if s.view == "scan":
       return .1 if s.g.tier == "nerd" else 1
-    every, wait = self.conf.number("refresh"), 30
+    every = self.conf.number("refresh")
     if every and not s.busy:
       if time.time() - s.seen >= every:
         self.start()
-      wait = min(30, every)
+      again = min(again, every)
     # the loading sign turns on the wall as often as the scan view's eye, and only while it has something to say
-    return .1 if s.view == "wall" and s.g.tier == "nerd" and views.proving(s.repos) else wait
+    return .1 if s.view == "wall" and s.g.tier == "nerd" and views.proving(s.repos) else again
 
 
 
@@ -474,6 +482,8 @@ def run(app):
     if e.errno in (errno.EIO, errno.EPIPE, errno.ENXIO, errno.EBADF):
       return 129  # the terminal is gone
     raise
+  finally:
+    app.deck.stop()
 
 
 def _loop(app):

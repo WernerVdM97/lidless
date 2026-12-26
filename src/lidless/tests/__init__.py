@@ -15,4 +15,5 @@ for _k, _d in (("XDG_CONFIG_HOME", ".config"), ("XDG_STATE_HOME", ".local/state"
 GITCONFIG = os.path.join(ROOT, "gitconfig")
 with open(GITCONFIG, "w") as _f:
   _f.write("[user]\n  name = Me\n  email = me@example.invalid\n[init]\n  defaultBranch = main\n[protocol \"file\"]\n  allow = always\n")
-os.environ.update(GIT_CONFIG_GLOBAL=GITCONFIG, GIT_CONFIG_NOSYSTEM="1", LIDLESS_GH=os.path.join(ROOT, "no-gh"))
+os.environ.update(GIT_CONFIG_GLOBAL=GITCONFIG, GIT_CONFIG_NOSYSTEM="1", LIDLESS_GH=os.path.join(ROOT, "no-gh"),
+                  LIDLESS_SWD=os.path.join(ROOT, "no-swd"))
