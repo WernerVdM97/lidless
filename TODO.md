@@ -1,10 +1,11 @@
 # Ideas
 
+- [ ] add button and key to open lazygit for selected repo
 - [ ] add exit button
 - [ ] Say when a rebase, merge or bisect (what is bisect?) is half done.
 - [ ] Tags that no remote has.
 - [ ] Files marked `assume-unchanged` or `skip-worktree` that differ.
-- [ ] GitLab and Forgejo, through their own command line tools.
+- [ ] GitLab and Forgejo, through their own command line tools. rewrite git host interface generically
 - [ ] branches and worktrees with their work on the base branch should be marked merged. but challenge is often that repos use squash and merge.
   - different scenarios, one could be that the worktree or branch was never pushed to remote, which would be flageed red but it could be that it was also locally already merged and therefore isnt actually red but due for cleaning. two is that the the branch was pushed to remote and mergeds successfully, then is also ready for cleaning.
 - [ ] integrate with swarmdeck, if also installed, copy the agent glyphs per repo in the title
