@@ -57,6 +57,17 @@ tabname.py the tmux tab name   -> reads `lidless`, not `python`, while the dashb
 
 ```sh
 python3 -m unittest discover -s src/lidless/tests -t src
+python3 src/lidless/tests/run.py
 ```
 
-They make real repos in a temporary home, stub `gh`, and run the dashboard on a pseudo terminal. Nothing touches your own repos, settings or the network.
+The first is what CI runs. The second runs the same tests in a fraction of the time: one process per test file, several at once. Add names to run only the files, classes or tests that contain them. A check that compares the end of the suite with its start sees only its own file there; `discover` covers the whole run.
+
+| Setting | Meaning | Default |
+| --- | --- | --- |
+| `-j N` or `TEST_JOBS` | test files at once, never more than there are slots | one per core, at most 6 |
+| `TEST_SLOTS=N` or `auto` | share N slots with every other run of yours on the machine; `auto` is one per core, at most 6 | off |
+| `TEST_SLOTS_DIR` | the folder with the slots | `/tmp/test-slots-<uid>` |
+
+`TEST_SLOTS` helps when several test runs go on at once, in this project or in others: together they never run more test files than there are slots, and they take turns. Use the same number everywhere, as `auto` does: a run with fewer slots can hold up one with more. Any tool can join, the rules are at the top of `run.py`. That file is shared with other projects as it is, so do not change it here.
+
+The tests make real repos in a temporary home, stub `gh`, and run the dashboard on a pseudo terminal. Nothing touches your own repos, settings or the network.
