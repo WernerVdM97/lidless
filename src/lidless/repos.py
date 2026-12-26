@@ -18,7 +18,7 @@ worktrees lie about. The dict `scan` fills:
   behind fetched                      as of the last fetch, which lidless never does itself
   ignored                             [(bytes, path)], None until `sizes` has run
   ci prs mine fail                    from github.py
-  scanned                             what `keep` saved, of the repo and of each branch
+  scanned                             what `keep` saved, of the repo, each branch and each worktree
   error                               why it could not be read, or ""
 """
 import glob
@@ -27,7 +27,9 @@ import queue
 import re
 import subprocess
 import threading
-from collections import namedtuple
+from collections import Counter, namedtuple
+
+from . import glyphs
 
 TIMEOUT = 60
 # git shrugs these off with exit status 0, but they mean that something was not read
@@ -259,7 +261,10 @@ def _item(kind, name, **k):
          "files": [], "behind": 0, "up": False, "tree": "", "path": "", "branch": "", "clear": False, "pr": None, "merged": None,
          # not finished: the word, a merge to commit, what a rebase is about, and whether that bars it from going
          # came: the ids a rebase or bisect started from
-         "doing": "", "merge": 0, "rebasing": "", "step": "", "held": False, "came": []}
+         "doing": "", "merge": 0, "rebasing": "", "step": "", "held": False, "came": [],
+         # a worktree: the ids its commits are counted from, the main checkout, `worktree lock`, and without a branch
+         # the remote or local branch that holds its commit, who wrote what nothing holds, and that GitHub had no proof
+         "tips": [], "main": False, "locked": False, "upon": "", "local": "", "by": "", "unproven": False}
   out.update(k)
   return out
 
@@ -355,6 +360,38 @@ def _join(b, t, state):
   b["clear"] = b["clear"] and not t["files"]
 
 
+def detached(t):
+  """A worktree without a branch."""
+  return t["kind"] == "tree" and bool(t["path"] and t["oid"]) and not t["branch"]
+
+
+def holders(p, oid, remotes, default):
+  """(remote branch, local branch) that hold a commit, "" for none; of several the most telling one."""
+  best = {}
+  fmt = "%(objectname)%00%(refname)%00%(symref)"
+  for line in git(p, "for-each-ref", "--contains", oid, "--format=" + fmt, "refs/heads", "refs/remotes").split("\n"):
+    if not line:
+      continue
+    tip, ref, symref = line.split("\0")
+    kind, name = ref.split("/", 2)[1:]
+    branch = name
+    if kind == "remotes":
+      remote = max((x for x in remotes if name.startswith(x + "/")), key=len, default=name.partition("/")[0])
+      branch = name[len(remote) + 1:]
+    if symref or kind == "remotes" and branch == "HEAD":
+      continue
+    rank = tip != oid, branch != default and branch not in TRUNK, branch != default, name
+    best[kind] = min(rank, best.get(kind, rank))
+  return tuple(best[kind][-1] if kind in best else "" for kind in ("remotes", "heads"))
+
+
+def author(p, oid):
+  """Who wrote most of the commits on no remote."""
+  names = Counter(git(p, "log", "--format=%an", oid, "--not", "--remotes", "--").rstrip("\n").split("\n")).most_common()
+  more = len(names) - 1
+  return glyphs.clean(names[0][0]) + (" and %s" % ("1 other" if more == 1 else "%d others" % more) if more else "")
+
+
 def scan(found, emails=()):
   """Everything git knows about one clone. An error ends up in the dict, with what was read so far."""
   r = new_repo(*found)
@@ -382,6 +419,7 @@ def _scan(r, emails):
   r["remote"] = bool(refs[0])
   prefix = "refs/remotes/%s/" % origin
   r["origin"] = {ref[len(prefix):]: oid for oid, _, ref in (line.partition(" ") for line in refs) if ref.startswith(prefix)}
+  default = maybe(p, "symbolic-ref", "--quiet", prefix + "HEAD")[len(prefix):]
   where = [p]
   if maybe(p, "config", "--type=bool", "extensions.worktreeConfig") == "true":  # each may have its own
     where += [w for w in re.findall(r"^worktree (.+)$", maybe(p, "worktree", "list", "--porcelain"), re.M)[1:] if os.path.isdir(w)]
@@ -422,7 +460,8 @@ def _scan(r, emails):
       if oid or state.get("doing"):
         own, other = unpushed(r, *_revs(loose + ([oid] if oid else [])))
         branch = ref[len("refs/heads/"):]
-        r["trees"].append(_item("tree", "HEAD", letter="W", oid=oid, branch=branch, commit=own, other=other, **state))
+        r["trees"].append(_item("tree", "HEAD", letter="W", oid=oid, branch=branch, commit=own, other=other,
+                                tips=loose + ([oid] if oid else []), **state))
         for b in r["branches"]:
           if b["name"] == branch:
             b.update(state)
@@ -442,7 +481,13 @@ def _scan(r, emails):
       revs.append("^" + oid)
     own, other = unpushed(r, *revs)
     t = _item("tree", os.path.basename(d), letter="W", path=d, branch=branch, oid=oid, ts=int(ts or 0), subject=subject, files=files,
-              edit=sum(k == "edit" for k, _ in files), new=sum(k == "new" for k, _ in files), commit=own, other=other, **state)
+              edit=sum(k == "edit" for k, _ in files), new=sum(k == "new" for k, _ in files), commit=own, other=other,
+              tips=loose + ([oid] if oid and not branch else []), locked="locked" in kv,
+              main=os.path.basename(d) == "base" if bare else i == 0, **state)
+    if detached(t) and not t["doing"]:
+      t["upon"], t["local"] = holders(p, oid, remotes, default)
+      if other and not t["upon"] and not t["local"]:
+        t["by"] = author(p, oid)
     r["trees"].append(t)
     for b in r["branches"]:
       if b["name"] == branch:
@@ -499,9 +544,11 @@ def count(r, safe=()):
 
 def keep(r):
   """Save what the scan found: every answer from GitHub starts from it, so a later one can take it back."""
-  r["scanned"] = r["commit"], r["other"]
+  r["scanned"] = r["commit"], r["other"], {}  # the last: worktrees that count differently, see github.recount
   for b in r["branches"]:
     b["scanned"] = b["commit"], b["other"], b["clear"]
+  for t in r["trees"]:
+    t["scanned"] = t["commit"], t["other"]
 
 
 def tally(r):
@@ -515,7 +562,7 @@ def tally(r):
 
 
 def urgency(b):
-  return -bool(b["commit"]), -bool(b["edit"] + b["new"] + b["merge"]), -b["clear"], -b["ts"]
+  return -bool(b["commit"]), -bool(b["edit"] + b["new"] + b["merge"] or b["doing"]), -b["clear"], -b["ts"]
 
 
 # ignored files ---------------------------------------------------------

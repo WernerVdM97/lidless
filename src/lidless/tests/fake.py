@@ -82,13 +82,20 @@ def node(number, oid, state="MERGED", base="main", draft=False, fork=False, titl
           "baseRefName": base, "isCrossRepository": fork}
 
 
-def answer(prs=(), merged=None, ci="SUCCESS", branches=None, default="main"):
+def held(number, tip, oids=(), head="feature/x", **k):
+  """A pull request as asked per commit; oids: its commits."""
+  return dict(node(number, tip, **k), headRefName=head, commits={"nodes": [{"commit": {"oid": o}} for o in oids or [tip]]})
+
+
+def answer(prs=(), merged=None, ci="SUCCESS", branches=None, default="main", commits=None):
   """One repository in GitHub's shape. merged: {index of the branch in name order: (number, oid)},
-  branches: {index: [node, ...]}, newest first."""
+  branches: {index: [node, ...]}, newest first, commits: {index of the detached commit in id order: [held, ...] or None}."""
   out = {"defaultBranchRef": {"name": default, "target": {"statusCheckRollup": rollup(ci)}},
          "open": {"totalCount": len(prs), "nodes": list(prs)}}
   for i, (number, oid) in (merged or {}).items():
     out["b%d" % i] = {"nodes": [node(number, oid)]}
   for i, nodes in (branches or {}).items():
     out["b%d" % i] = {"nodes": list(nodes)}
+  for i, nodes in (commits or {}).items():
+    out["c%d" % i] = None if nodes is None else {"associatedPullRequests": {"nodes": list(nodes)}}
   return out

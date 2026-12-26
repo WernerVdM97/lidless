@@ -11,6 +11,8 @@ No name of GitHub's leaves this file. The answer for one repo is a dict in our o
   default checks prs        the default branch's name and checks, the number of open pull requests
   open                      the newest 50 of those: number title url branch mine fork state checks
   branches                  {name: [number title url state oid base fork checks]}, the newest 5 in any state
+  commits                   {id: [the same and branch]} of the commits detached worktrees stand on: the pull requests
+                            that have it as tip (oid is it) or among their commits. [] is none, no key is not asked
 
 state is open, draft, closed or merged. checks is {group: count} of the groups in GROUPS that have any.
 """
@@ -70,6 +72,7 @@ def _sound(c):
     return (has(c, at=(int, float), head=str) and has(d, prs=int, default=str, checks=dict, open=list, branches=dict) and checks(d["checks"])
             and all(pull(p, STATES[:2]) and has(p, branch=str, mine=bool) for p in d["open"])
             and all(isinstance(ps, list) and all(pull(p) and has(p, oid=str, base=str) for p in ps) for ps in d["branches"].values())
+            and all(isinstance(ps, list) and all(pull(p) and has(p, oid=str, base=str, branch=str) for p in ps) for ps in d["commits"].values())
             and all(isinstance(x, str) for x in c["for"][:2] + sum(c["for"][2:] + c.get("tips", []), [])))
   except (KeyError, TypeError, AttributeError):
     return False
@@ -86,17 +89,25 @@ def _save(data):
     pass
 
 
+def asked(r):
+  """The commits of detached worktrees that no remote has, each once."""
+  return sorted({t["oid"] for t in r["trees"] if repos.detached(t) and sum(t["scanned"])})
+
+
 def _query(batch):
   parts = []
   for i, r in enumerate(batch):
     per_branch = " ".join("b%d: pullRequests(headRefName: %s, first: %d, orderBy: {field: CREATED_AT, direction: DESC}) "
                           "{ nodes { number url title state isDraft headRefOid baseRefName isCrossRepository } }"
                           % (j, json.dumps(name), NEWEST) for j, (name, _) in enumerate(_branches(r)))
+    per_commit = " ".join("c%d: object(oid: %s) { ... on Commit { associatedPullRequests(first: %d) { nodes { number url title state isDraft "
+                          "baseRefName headRefName headRefOid isCrossRepository commits(last: 100) { nodes { commit { oid } } } } } } }"
+                          % (j, json.dumps(oid), NEWEST) for j, oid in enumerate(asked(r)))
     parts.append("""r%d: repository(owner: %s, name: %s) {
       defaultBranchRef { name target { ... on Commit { %s } } }
       open: pullRequests(states: OPEN, first: 50, orderBy: {field: UPDATED_AT, direction: DESC}) { totalCount nodes {
         number title url headRefName isCrossRepository isDraft viewerDidAuthor commits(last: 1) { nodes { commit { %s } } } } }
-      %s }""" % (i, json.dumps(r["owner"]), json.dumps(r["repo"]), ROLLUP, ROLLUP, per_branch))
+      %s %s }""" % (i, json.dumps(r["owner"]), json.dumps(r["repo"]), ROLLUP, ROLLUP, per_branch, per_commit))
   return "query { %s }" % "\n".join(parts)
 
 
@@ -107,7 +118,7 @@ def _branches(r):
 
 def _signature(r):
   """What an answer belongs to: another remote or a moved branch makes it worthless."""
-  return [r["owner"], r["repo"]] + [list(b) for b in _branches(r)]
+  return [r["owner"], r["repo"]] + [list(b) for b in _branches(r)] + [["", oid] for oid in asked(r)]  # no branch is ""
 
 
 def _tips(r):
@@ -119,7 +130,7 @@ def _batches(rs):
   """Groups of repos that ask for at most BATCH things each, or one repo that asks for more."""
   out, size = [], BATCH
   for r in rs:
-    n = len(_branches(r)) + 5
+    n = len(_branches(r)) + len(asked(r)) + 5
     if size + n > BATCH:
       out.append([])
       size = 0
@@ -150,7 +161,8 @@ def _pull(p, **more):
 def _digest(r, raw):
   """The answer for one repo, down to what lidless shows."""
   prs, default = raw.get("open") or {}, raw.get("defaultBranchRef") or {}
-  out = {"default": default.get("name") or "", "checks": _checks(default.get("target")), "prs": prs.get("totalCount", 0), "open": [], "branches": {}}
+  out = {"default": default.get("name") or "", "checks": _checks(default.get("target")), "prs": prs.get("totalCount", 0), "open": [],
+         "branches": {}, "commits": {}}
   for p in _nodes(prs.get("nodes")):
     last = (_nodes(p["commits"]["nodes"]) or [{}])[0].get("commit")
     out["open"].append(_pull(dict(p, state="OPEN"), branch=p["headRefName"], mine=bool(p["viewerDidAuthor"]), checks=_checks(last)))
@@ -158,6 +170,18 @@ def _digest(r, raw):
     nodes = [_pull(p, oid=p["headRefOid"], base=p["baseRefName"] or "") for p in _nodes((raw.get("b%d" % j) or {}).get("nodes"))]
     if nodes:
       out["branches"][name] = [p for p in nodes if p["state"] in STATES]
+  for j, oid in enumerate(asked(r)):
+    if "c%d" % j not in raw:
+      continue
+    got = raw["c%d" % j]  # None: GitHub does not know the commit
+    found = [] if got is None else (got.get("associatedPullRequests") or {}).get("nodes")
+    if found is None:
+      continue
+    # GitHub's association alone proves nothing: the commit has to be the tip or one of the commits
+    mine = [p for p in _nodes(found) if oid == p["headRefOid"]
+            or oid in [n["commit"]["oid"] for n in _nodes((p.get("commits") or {}).get("nodes"))]]
+    pulls = [_pull(p, oid=p["headRefOid"], base=p["baseRefName"] or "", branch=p["headRefName"] or "") for p in mine]
+    out["commits"][oid] = [p for p in pulls if p["state"] in STATES]
   return out
 
 
@@ -170,6 +194,10 @@ def _ask(batch):
                        input=json.dumps({"query": _query(batch)}).encode(), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     got = json.loads(p.stdout.decode("utf-8", "replace"))
     data = got.get("data") or {}
+    for e in got.get("errors") or []:  # a commit that failed was not answered, which is not the same as unknown
+      at = e.get("path") or []
+      if len(at) > 1 and str(at[1]).startswith("c"):
+        (data.get(at[0]) or {}).pop(at[1], None)
     gone = {e["path"][0] for e in got.get("errors") or [] if e.get("type") == "NOT_FOUND" and e.get("path")}
     return {r["path"]: _digest(r, data.get("r%d" % i) or {}) for i, r in enumerate(batch) if data.get("r%d" % i) or "r%d" % i in gone}
   except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError):
@@ -235,19 +263,39 @@ def _at_tip(b, data):
   return [p for p in data["branches"].get(b["name"], []) if p["oid"] == b["oid"]]
 
 
+def _landed(r, data, t):
+  """The proof for a detached worktree. Commits that are all others' need only be in the pull request."""
+  own, other = t["scanned"]
+  return next((p for p in data["commits"].get(t["oid"], []) if _proof(r, data, p) and (p["oid"] == t["oid"] or not own and other)), None)
+
+
 def _proofs(r, data):
-  return {b["oid"]: p for b in r["branches"] for p in _at_tip(b, data) if _proof(r, data, p)}
+  """{id: pull request} of what is safe, whether a branch or a detached worktree stands on it."""
+  out = {b["oid"]: dict(p, branch=b["name"]) for b in r["branches"] for p in _at_tip(b, data) if _proof(r, data, p)}
+  for t in filter(repos.detached, r["trees"]):
+    p = _landed(r, data, t)
+    if p:
+      out.setdefault(t["oid"], p)
+  return out
 
 
 def merged_oids(r, data):
-  """Tips GitHub holds as the head of a pull request merged into a trunk: safe, though no remote branch has them."""
+  """Commits a pull request merged into a trunk holds: safe, though no remote branch has them."""
   return set(_proofs(r, data))
 
 
 def recount(r, data):
-  """(yours, other) without the merged tips. Runs git, so not on the thread that draws."""
+  """(yours, other, {worktree: (yours, other)}) without the merged commits. Runs git, so not on the thread that draws."""
   safe = merged_oids(r, data)
-  return repos.count(r, safe) if safe else r["scanned"]
+  if not safe:
+    return r["scanned"]
+  trees = {}
+  for t in r["trees"]:
+    if safe.intersection(t["tips"]):
+      left = set(t["tips"]) - safe
+      has = ["^" + t["oid"]] if t["branch"] and t["oid"] else []  # what the branch holds is on its own brick
+      trees[t["path"] or t["name"]] = repos.unpushed(r, *repos._revs(left) + has) if left else (0, 0)
+  return repos.count(r, safe) + (trees,)
 
 
 def apply(r, data, counts):
@@ -255,7 +303,7 @@ def apply(r, data, counts):
   r["ci"], r["prs"] = data["checks"], data["prs"]
   r["mine"] = [p for p in data["open"] if p["mine"]]
   r["fail"] = sum("failed" in p["checks"] for p in r["mine"])
-  r["commit"], r["other"] = counts
+  r["commit"], r["other"], trees = counts
   # newest first, so the newest wins; somebody's fork may well have a branch of the same name
   heads, safe = {p["branch"]: p for p in reversed(data["open"]) if not p["fork"]}, _proofs(r, data)
   for b in r["branches"]:
@@ -269,4 +317,18 @@ def apply(r, data, counts):
       b["merged"] = next((p for p in at if _proof(r, data, p)), safe[b["oid"]])
       b["commit"] = b["other"] = 0
       b["clear"] = not b["files"] and not b["held"] and name not in repos.TRUNK
+  for t in r["trees"]:
+    t["commit"], t["other"] = trees.get(t["path"] or t["name"], t["scanned"])
+    t["pr"] = t["merged"] = None
+    t["clear"] = t["unproven"] = False
+    if repos.detached(t) and not t["upon"] and not t["doing"]:
+      p = safe.get(t["oid"])
+      if p:
+        t["pr"] = t["merged"] = p
+        t["clear"] = not (t["files"] or t["main"] or t["locked"])
+      else:
+        # one into a trunk is left out: with more on it than this commit it would read as if yours were safe
+        found = [p for p in data["commits"].get(t["oid"], []) if not _proof(r, data, p)]
+        t["pr"] = min(found, key=lambda p: ("open", "draft", "merged", "closed").index(p["state"]), default=None)
+        t["unproven"] = t["oid"] in data["commits"] and not (t["pr"] and t["pr"]["state"] == "merged")
   repos.tally(r)

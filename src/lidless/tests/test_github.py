@@ -92,14 +92,14 @@ class Answers(Case):
     r = fake.repo("app", [fake.branch("main"), fake.branch("feature/x")])
     self.answers({"data": {"r0": fake.answer([fake.pr(1, "feature/x", state="FAILURE"), fake.pr(2, "else", mine=False, state="FAILURE")], ci="PENDING")}})
     data = github.fetch([r])[r["path"]]
-    github.apply(r, data, (0, 0))
+    github.apply(r, data, (0, 0, {}))
     self.assertEqual((r["ci"], r["prs"], len(r["mine"]), r["fail"]), ({"waiting": 1}, 2, 1, 1))
     self.assertEqual([(b["pr"] or {}).get("number") for b in sorted(r["branches"], key=lambda b: b["name"])], [1, None])
 
   def test_a_fork_or_an_older_pull_request_does_not_take_the_branch(self):
     r = fake.repo("app", [fake.branch("patch")])
     self.answers({"data": {"r0": fake.answer([fake.pr(9, "patch", mine=False, fork=True), fake.pr(8, "patch"), fake.pr(3, "patch")])}})
-    github.apply(r, github.fetch([r])[r["path"]], (0, 0))
+    github.apply(r, github.fetch([r])[r["path"]], (0, 0, {}))
     self.assertEqual(r["branches"][0]["pr"]["number"], 8)
 
   def test_many_branches_and_odd_names(self):
@@ -126,6 +126,10 @@ class Answers(Case):
     self.assertIsNotNone(data)
     self.assertEqual([(p["number"], p["checks"]) for p in data["open"]], [(1, {"passed": 1}), (2, {})])
     self.assertEqual(github.merged_oids(r, data), {"1"})
+
+  def test_the_commits_asked_about_count_for_a_batch(self):
+    rs = [fake.repo(n, trees=[fake.tree("%s%d" % (n, i), oid="%s%d" % (n, i), other=1) for i in range(github.BATCH // 2)]) for n in "ab"]
+    self.assertEqual(github._batches(rs), [[rs[0]], [rs[1]]])
 
   def test_nothing_useful_means_no_answer(self):
     r = fake.repo("app")
@@ -233,7 +237,7 @@ class Checks(Case):
     self.answers({"data": {"r0": raw}})
     data = github.fetch([r])[r["path"]]
     self.assertEqual(list(data["open"][0]["checks"].items()), [("failed", 1), ("passed", 5), ("skipped", 1)])
-    github.apply(r, data, (0, 0))
+    github.apply(r, data, (0, 0, {}))
     self.assertEqual(r["fail"], 1)
 
   def test_what_is_asked(self):

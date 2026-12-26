@@ -19,13 +19,15 @@ Not seen, so mind these: tags that were never pushed, a committed merge whose co
 
 A branch whose tip is the head of a pull request that GitHub merged into a trunk (the default branch, or `main`, `master`, `develop`, `dev` or `trunk` while origin has that branch) is safe, whatever git thinks: after a squash merge the commits themselves are nowhere on the remote. The tip must match exactly. A merge into any other branch is shown and proves nothing, since that branch may be thrown away with them.
 
+A detached worktree whose commit no remote branch holds is asked about by that commit. It is safe when such a pull request has it as its tip. When the commits are all other people's, being one of its commits (GitHub lists the last 100) is enough. GitHub's association of a commit with a pull request proves nothing by itself. A proof for a branch counts for a detached worktree on the same commit and the other way round.
+
 What cannot be read is an error, and an error is never "safe".
 
 ## How it fits
 
 ```
 repos.py   git, read only      -> one dict per clone
-github.py  gh api graphql      -> pull requests, checks, merged tips; cached 10 minutes, shown for a week
+github.py  gh api graphql      -> pull requests, checks, merged commits; cached 10 minutes, shown for a week
 views.py   dicts               -> a grid of cells, with what each cell does when clicked
 app.py     threads and keys    -> cli.py runs it, or prints the same as text
 tabname.py the tmux tab name   -> reads `lidless`, not `python`, while the dashboard runs

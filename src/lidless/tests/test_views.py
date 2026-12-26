@@ -4,6 +4,7 @@ import unittest
 from unittest import mock
 
 from lidless import repos, views
+from lidless.canvas import Canvas
 from lidless.glyphs import TIERS
 
 from .fake import NOW, branch, repo, state, tree
@@ -358,6 +359,14 @@ class PullRequests(unittest.TestCase):
     s.zoom("/code/a")
     self.assertIn("\u27171 42", views.draw(s, 40, 40).text()[3])
 
+  def test_a_line_keeps_the_worst_checks_though_another_has_no_room_for_them(self):
+    s = state([repo("a", [branch("feature/x", pr=opened(number=12, checks={"failed": 1})),
+                          branch("feature/y", pr=opened(number=13, state="draft", checks={"running": 3}))])], "plain")
+    s.zoom("/code/a")
+    page = views.draw(s, 40, 40).text()
+    self.assertIn("\u27171 12", next(line for line in page if "x" in line[6:12]))
+    self.assertIn("\u25e6 13", next(line for line in page if "y" in line[6:12]))
+
   def test_the_page_of_a_repo(self):
     for name, plain, _, _ in self.STATES[1:]:
       s = self.work(opened(state=name))
@@ -375,10 +384,70 @@ class Bricks(unittest.TestCase):
     self.assertEqual([h[-1][3] for h in sorted(c.hits) if h[-1][0] == "brick" and h[0] == min(x[0] for x in c.hits if x[-1][0] == "brick")],
                      ["solved", "", "idle"])
 
+  def test_the_number_of_others_commits_is_whole_beside_a_pull_request(self):
+    for tier in TIERS:
+      for w in (50, 148):
+        for n, state_ in ((16, "open"), (3, "merged")):
+          s = state([repo("a", [branch("x", commit=1)], [tree("t", other=n, pr=opened(state=state_))])], tier)
+          self.assertEqual(brick(s, "/code/x/t", w)[0][2:], "%2d " % n, (tier, w, state_))
+
   def test_a_submodule_with_only_something_unfinished_stays(self):
     r = repo("app/sub", [], [tree("t", doing="bisect")], nested=True)
     self.assertEqual(views.unfinished(r), ["bisect running"])
     self.assertEqual(repos.order([r, repo("app/idle", [], nested=True)]), [r])
+
+
+class BrickOrder(unittest.TestCase):
+  """The tile: checked out, main, develop, then urgency."""
+
+  def drawn(self, r, per, h=3):
+    """The names on a tile with `per` bricks to a row."""
+    s, c = state([r]), Canvas(3 + 6 * per, h)
+    views.tile(s, c, r, 0, 0, h, c.w)
+    at = {}
+    for y, x, *_, act in c.hits:
+      if act[0] == "brick":
+        at.setdefault(act, (y, x))
+    return [os.path.basename(a[3]) if a[2] == "tree" else a[3] or a[2] for a in sorted(at, key=at.get)]
+
+  def demo(self, **k):
+    return repo("a", [branch("feature/work", commit=1), branch("main"), branch("develop"), branch("feature/here"), branch("feature/old", ts=1)],
+                [tree("base", branch="feature/here", main=True)], **k)
+
+  def test_pinned_where_there_is_room(self):
+    self.assertEqual(self.drawn(self.demo(), 6), ["feature/here", "main", "develop", "feature/work", "feature/old"])
+
+  def test_not_when_work_would_be_hidden(self):
+    self.assertEqual(self.drawn(self.demo(), 3)[0], "feature/work")
+    self.assertEqual(self.drawn(self.demo(), 4), ["feature/here", "main", "develop", "feature/work"])
+
+  def test_exactly_full(self):
+    self.assertEqual(self.drawn(self.demo(), 5), ["feature/here", "main", "develop", "feature/work", "feature/old"])
+
+  def test_the_stash_keeps_its_place_and_counts_as_work(self):
+    self.assertEqual(self.drawn(self.demo(stashes=1), 6), ["feature/here", "main", "develop", "feature/work", "stash", "feature/old"])
+    self.assertEqual(self.drawn(self.demo(stashes=1), 4)[:2], ["feature/work", "stash"])
+
+  def test_something_unfinished_is_work(self):
+    r = repo("a", [branch("main", ts=2), branch("x", doing="merge", ts=NOW), branch("y", ts=1)])
+    self.assertEqual(self.drawn(r, 1), ["x"])
+    self.assertEqual(self.drawn(r, 2), ["main", "x"])
+
+  def test_urgency_alone_does_not_hide_it_either(self):
+    r = repo("a", [branch("main"), branch("develop"), branch("x", doing="bisect", ts=1)], stashes=1)
+    self.assertEqual(self.drawn(r, 2), ["x", "stash"])
+
+  def test_a_detached_main_checkout_is_the_pinned_one(self):
+    r = repo("a", [branch("main"), branch("x", commit=1)], [tree("base", main=True)])
+    self.assertEqual(self.drawn(r, 4), ["base", "main", "x"])
+
+  def test_one_brick_only(self):
+    self.assertEqual(self.drawn(repo("a"), 1), ["main"])
+
+  def test_the_page_keeps_urgency(self):
+    s = state([self.demo()])
+    s.zoom("/code/a")
+    self.assertEqual(next(b for b in s.rows if isinstance(b, dict))["name"], "feature/work")
 
 
 class Words(unittest.TestCase):

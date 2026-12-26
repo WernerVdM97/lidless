@@ -9,7 +9,7 @@ import os
 import time
 from urllib.parse import quote
 
-from . import config
+from . import config, repos
 from .canvas import Canvas
 from .glyphs import cells, cut
 
@@ -153,7 +153,7 @@ def headline(s, c):
 
 def totals(s, c, y):
   t = lambda k: sum(r[k] for r in s.repos)
-  clear = sum(b["clear"] for r in s.repos for b in r["branches"])
+  clear = sum(b["clear"] for r in s.repos for b in r["branches"] + r["trees"])
   parts = [("commit", t("commit"), "commit", "red"), ("edit", t("edit") + t("new"), "file", "yellow"),
            ("half", t("merge"), "merge", "yellow"),
            ("stash", sum(len(r["stashes"]) for r in s.repos), "stash", "purple"), ("broom", clear, "to clear", "green"),
@@ -198,6 +198,41 @@ def stopped(g, b, w):
   return [[what, how]] if cells(what[0]) + 2 + cells(end) <= w - 4 else [[what], [how]]
 
 
+def alone(b):
+  """A detached worktree whose others' commits are on no remote and no branch."""
+  return repos.detached(b) and not (b["doing"] or b["upon"] or b["local"] or b["commit"]) and bool(b["other"])
+
+
+def standing(b, w):
+  """The footer lines that say where a detached worktree stands and what to do. Words give way before
+  a branch name is cut, and a command never is."""
+  if not repos.detached(b) or b["doing"]:
+    return []
+  room, dim = w - 4, {"fg": "fg_mute"}
+  if b["upon"]:
+    return [[("on " + cut(b["upon"], room - 3), dim)]]
+  if b["merged"]:
+    p = b["merged"]
+    head, end = "from " + p["branch"], ", merged in #%d" % p["number"]
+    tail = "" if b["scanned"][0] or b["files"] else ", nothing of yours here"
+    if cells(head + end + tail) > room:
+      head, tail = "from " + cut(p["branch"], room - 5 - cells(end)), ""
+    return [[(head + end + tail, {"fg": "green" if b["clear"] else "fg_mute", "link": p["url"]})]]
+  if b["local"]:
+    return [[("also on the branch " + cut(b["local"], room - 19), dim)]]
+  if b["commit"]:
+    end = "git switch -c <name> keeps them"
+    said = next((x for x in ("yours, on no branch: " + end, "on no branch: " + end) if cells(x) <= room), end)
+    return [[(said, {"fg": "red", "bold": True})]]
+  if not b["other"]:
+    return []
+  head = "%s only in this folder, by " % many(b["other"], "commit")
+  head, more = head + cut(b["by"], max(8, room - cells(head))), "in no merged pull request"
+  if not b["unproven"]:
+    return [[(head, {})]]
+  return [[(head + ", " + more, {})]] if cells(head) + 2 + cells(more) <= room else [[(head, {})], [(more, {})]]
+
+
 def about(s, r, b, w):
   """Footer for one item: (title, colour, lines)."""
   g, dim = s.g, {"fg": "fg_mute"}
@@ -214,14 +249,19 @@ def about(s, r, b, w):
                                (b["behind"], "down", "%d behind", {"fg": "teal"})):
     if n:
       state.append((g(icon, text % n), style))
-  if b["merged"]:
+  if b["merged"] and repos.detached(b):  # its own line says from where
+    if b["clear"]:
+      state.append((g("broom", "nothing on it that is not merged"), {"fg": "green", "bold": True}))
+    elif not state:
+      state.append((g("broom", "merged"), {"fg": "fg_mute"}))
+  elif b["merged"]:
     state.append((g("broom", "merged in #%d" % b["merged"]["number"]), {"fg": "fg_mute" if b["held"] else "green", "bold": True, "link": b["merged"]["url"]}))
   elif b["clear"]:
     state.append((g("broom", "nothing on it that is not merged"), {"fg": "green", "bold": True}))
   p = b["pr"]
   if p and p["state"] == "merged" and not b["merged"]:  # not into a trunk, so its commits still count
     state.append((g("merged", "merged into %s in #%d" % (p["base"], p["number"])), {"fg": "purple", "bold": True, "link": p["url"]}))
-  lines = [state or (None if b["held"] else [(g("ok", "in sync"), {"fg": "green"})])]
+  lines = [state or (None if b["held"] else [(g("ok", "in sync"), {"fg": "green"})])] + standing(b, w)
   if b["doing"]:
     lines += stopped(g, b, w)
   if b["subject"]:
@@ -318,7 +358,7 @@ def shortcut(r):
 
 
 def on_wall(r):
-  return bool(r["n"] or r["error"] or r["mine"] or unfinished(r) or any(b["clear"] for b in r["branches"]))
+  return bool(r["n"] or r["error"] or r["mine"] or unfinished(r) or any(b["clear"] for b in r["branches"] + r["trees"]))
 
 
 def split(items, y, x, h, w):
@@ -349,7 +389,7 @@ def fit(risky, room, want, w):
 
 
 def detail(s, b):
-  n = b["commit"] or b["edit"] + b["new"]
+  n = b["commit"] or b["edit"] + b["new"] or alone(b) and b["other"]
   if n:
     return "%2s" % (n if n < 100 else "++")
   p = b["pr"]
@@ -362,6 +402,26 @@ def detail(s, b):
 def half_mark(s, b):
   """The first cell of a brick and of a row's letter."""
   return s.g["half"] if b["doing"] else " "
+
+
+def working(b):
+  """Would hiding this brick hide work? b is None for the stashes."""
+  return b is None or bool(b["commit"] or b["edit"] + b["new"] + b["merge"] or b["doing"])
+
+
+def order(r, bricks, room):
+  """A tile's bricks: the checked-out branch, main, develop, then as they come, by urgency. Urgency alone
+  when that would push a brick with work out of sight."""
+  main = next((t for t in r["trees"] if t["main"]), None)
+
+  def rank(brick):
+    kind, _, b = brick
+    if main and b and (b is main if not main["branch"] else kind == "branch" and b["name"] == main["branch"]):
+      return 0
+    return {"M": 1, "D": 2}.get(b["letter"], 3) if b and kind == "branch" else 3
+
+  pinned = sorted(bricks, key=rank)
+  return bricks if any(working(b) for _, _, b in pinned[room:]) else pinned
 
 
 def tile(s, c, r, y, x, h, w):
@@ -380,10 +440,11 @@ def tile(s, c, r, y, x, h, w):
     return
   bricks = [ident(b) + (b,) for b in r["bricks"]]
   if r["stashes"]:  # after the bricks that hold work
-    bricks.insert(sum(1 for b in r["bricks"] if b["commit"] or b["edit"] + b["new"] + b["merge"]), ("stash", "", None))
+    bricks.insert(sum(map(working, r["bricks"])), ("stash", "", None))
   per = max(1, (w - 3) // 6)
   tall = 2 if -(-len(bricks) // per) * 2 <= h - 1 else 1
   room = per * ((h - 2 + (tall == 2)) // tall)
+  bricks = order(r, bricks, room)
   for n, (kind, name, b) in enumerate(bricks[:room]):
     by, bx, act = y + 1 + n // per * tall, x + 2 + n % per * 6, ("brick", r["path"], kind, name)
     colour = "purple" if kind == "stash" else tone(b)
@@ -391,8 +452,10 @@ def tile(s, c, r, y, x, h, w):
     k = len(r["stashes"])
     text = " %s%2s " % (s.g["stash"], k if k < 100 else "++") if kind == "stash" else "%s%s%s " % (half_mark(s, b), s.g[KINDS[b["letter"]]], detail(s, b))
     c.put(by, bx, text, fg, bg, bold=True, act=act)
+    if b and alone(b) and not b["edit"] + b["new"]:  # the number of others' commits, leaning
+      c.put(by, bx + 2, detail(s, b), fg, bg, bold=True, italic=True, act=act)
     p = b and b["pr"]
-    if p and not colour and s.hot != act and not (b["commit"] or b["edit"] + b["new"] or p["checks"]):
+    if p and not colour and s.hot != act and not (b["commit"] or b["edit"] + b["new"] or alone(b) or p["checks"]):
       c.put(by, bx + 3, s.g[PULL[p["state"]][1]], PULL[p["state"]][2], bg, bold=True, act=act)  # a plain brick has room for its colour
     if tall == 2 and by + 1 < y + h - 1:
       c.put(by + 1, bx, "\u2580" * 5, bg, act=act)
@@ -600,7 +663,9 @@ def tree(s, w, h):
       if b[k]:
         c.right(y, cols[k], b[k], fg=col, bold=True)
     if b["pr"]:
-      marks = pr_marks(s, b["pr"], level)
+      # where the page has no room for all checks, a line still has its worst when that fits
+      each = [pr_marks(s, b["pr"], i) for i in range(min(level, 1), 3)]
+      marks = next(m for m in each if marks_width(m) - 5 <= shift)
       x = cols["pr"] - marks_width(marks)
       for n, (text, hue) in enumerate(marks):
         x = c.put(y, x, text + " " * (n < len(marks) - 1), hue, link=b["pr"]["url"])

@@ -252,7 +252,7 @@ class Order(Case):
       self.send("scanned", r)
     merged = {"number": 7, "url": "https://example.com/7", "title": "A change", "state": "merged", "oid": "x", "base": "main", "fork": False, "checks": {}}
     data = {"checks": {"passed": 1}, "default": "main", "prs": 0, "open": [], "branches": {"x": [merged]}}
-    self.send("done", {"/code/a": (data, (0, 0))})
+    self.send("done", {"/code/a": (data, (0, 0, {}))})
     self.assertEqual([(r["name"], r["commit"], r["ci"], r["fail"]) for r in self.s.repos], [("b", 1, {}, 0), ("a", 0, {"passed": 1}, 0)])
 
 

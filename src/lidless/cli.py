@@ -70,10 +70,11 @@ def roots(dirs, conf):
   return out
 
 
-def look(where, conf, use_github):
+def look(where, conf, use_github, others=False):
   """Every repo, once. GitHub is asked only when it could change the answer."""
   rs = repos.load(where, conf.number("depth"), conf.items("emails"), conf.items("skip"))
-  doubt = [r for r in rs if r["commit"]]
+  # others' commits on a detached worktree never change the verdict, only the count of them
+  doubt = [r for r in rs if r["commit"] or others and github.asked(r)]
   if use_github and conf.flag("github") and doubt:
     said = github.known(doubt)  # as on the wall: an old answer proves a merge as well as a new one
     said.update(github.fetch(doubt))
@@ -212,7 +213,7 @@ def main(args=None):
         return got
       rs = []
     else:
-      rs = look(where, conf, o["github"])
+      rs = look(where, conf, o["github"], others=o["json"])
     if not rs:
       raise Usage("no git repos in %s" % ", ".join(where))
     if command == "check":

@@ -26,7 +26,7 @@ Prints one line, or nothing with `--quiet` (`-q`).
 | 1 | work exists only on this machine, a merge that is not committed included |
 | 2 | it could not tell: a repo that cannot be read, no repos at all, or a wrong option |
 
-`check` and `ls` agree with the dashboard: a branch GitHub said was merged into a trunk (the default branch, or a trunk name that origin has), at any time in the last week, stays safe while its tip is the one that was merged, also without `gh`. Once GitHub says the repo is gone, that proof goes too.
+`check` and `ls` agree with the dashboard: a branch or detached worktree GitHub said was merged into a trunk (the default branch, or a trunk name that origin has), at any time in the last week, stays safe while it stands on the commit that was asked about, also without `gh`. Once GitHub says the repo is gone, that proof goes too.
 
 ```sh
 lidless check -q ~/code || echo "not yet"
@@ -96,6 +96,8 @@ Its second mark is the number of commits or files that are only here. Without an
 | green | merged into a trunk with nothing left to lose: can be deleted |
 | grey | nothing to do |
 
+On the wall a repo's bricks come in this order: the checked-out branch (in a bare repo that of the worktree `base`; a detached checkout's own brick), `main`, `develop`, then by urgency: commits, files, merged and ready to go, newest. The stashes come after the bricks with commits or files. When that order would push a brick with work (commits, files, a merge, stashes, anything unfinished) into `+N`, urgency alone decides. A repo's page always goes by urgency.
+
 | Pull request | Plain | Means |
 | --- | --- | --- |
 | open | `#` | |
@@ -113,5 +115,21 @@ Its second mark is the number of commits or files that are only here. Without an
 | skipped | `-` | grey |
 
 An item's footer and its line on a repo's page show every group, such as `✗1 ✓4`; where there is no room, and beside a repo's name, only the worst. On a very narrow page a line drops that too when it would push out the branch names; the footer still has it.
+
+## Detached worktrees
+
+The footer of a worktree without a branch says where its commit stands. The first line that fits wins; with something unfinished in it there is none, only what ends that.
+
+| Line | Means | Colour |
+| --- | --- | --- |
+| `on origin/<branch>` | a remote branch holds the commit | grey, yellow with files |
+| `from <branch>, merged in #12, nothing of yours here` | GitHub merged it into a trunk; the last part is left out for your own commits and when there are files | green, yellow with files; grey in the main checkout or when locked |
+| `also on the branch <name>` | a local branch holds it | as its counts say |
+| `yours, on no branch: git switch -c <name> keeps them` | nothing else holds your commits | red |
+| `16 commits only in this folder, by <author>, in no merged pull request` | others' commits that nothing else holds; the brick has their number in italics, and the last part waits for GitHub's answer | grey, yellow with files |
+
+When the commit belongs to a pull request that is open, closed, or merged into a branch that is no trunk, the footer and the row on the repo's page show that one.
+
+A green one counts as "to clear". `git worktree remove` takes its ignored files with it, so look at those first. On a narrow screen words are left out and branch names cut, never the command.
 
 A `!` before the letter says that a merge, rebase, cherry-pick, revert or bisect is not finished in its checkout. The footer names it and what ends it.
