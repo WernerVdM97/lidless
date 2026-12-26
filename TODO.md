@@ -1,22 +1,22 @@
 # Ideas
 
-- [ ] add button and key to open lazygit for selected repo
-- [ ] add exit button
-- [ ] Say when a rebase, merge or bisect (what is bisect?) is half done.
+- [x] add button and key to open lazygit for selected repo
+- [x] add exit button
+- [x] Say when a rebase, merge or bisect (what is bisect?) is half done.
 - [ ] Tags that no remote has.
 - [ ] Files marked `assume-unchanged` or `skip-worktree` that differ.
 - [ ] GitLab and Forgejo, through their own command line tools. rewrite git host interface generically
 - [ ] branches and worktrees with their work on the base branch should be marked merged. but challenge is often that repos use squash and merge.
   - different scenarios, one could be that the worktree or branch was never pushed to remote, which would be flageed red but it could be that it was also locally already merged and therefore isnt actually red but due for cleaning. two is that the the branch was pushed to remote and mergeds successfully, then is also ready for cleaning.
 - [ ] integrate with swarmdeck, if also installed, copy the agent glyphs per repo in the title
-- [ ] add closed pull request icon to bricks
-- [ ] always put main/master and dev/develop in the first two slots
-- [ ] show the number of actions, not just a pass/fail
-- [ ] show the shortcut letter next to the repo name in lowercase
-- [ ] when running in tmux, tabname shows python. rename
-- [ ] create glyph icon mappign for the feature, hotfix review, etc labels instad of caps letters. caps letters can be used in fallback on moblie
+- [x] add closed pull request icon to bricks
+- [x] always put main/master and dev/develop in the first two slots
+- [x] show the number of actions, not just a pass/fail
+- [x] show the shortcut letter next to the repo name in lowercase
+- [x] when running in tmux, tabname shows python. rename
+- [x] create glyph icon mappign for the feature, hotfix review, etc labels instad of caps letters. caps letters can be used in fallback on moblie
 - [ ] fetch all button? any down sides to fetching? autofetch toggle button?
-- [ ] there is a weird thing were after the app is loaded, a few seconds later the grid is rerendered with more repos, as if they werent loaded successfully the first time
+- [x] there is a weird thing were after the app is loaded, a few seconds later the grid is rerendered with more repos, as if they werent loaded successfully the first time
 - [ ] there is a lot of unused real estate at the bottom that the footer could fill into on desktop layout to look less cramped?
   - but at the same time the footer is a bit useless, cause it cannot be clicked, one the mouse hovers away from the repo, then the focus shifts and the footer rerenders. same with the detailed list view after zooming in on a repo. maybe the first click should focus on the selected repo and only clicking again loads that repo's detailed page. for detailed pages, clicking can focus a line item
 - [ ] could stashes also be evaluated somehow like merges? i.e. if they are stale and the work already in? or 

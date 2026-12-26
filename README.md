@@ -102,7 +102,7 @@ In the dashboard: <kbd>A</kbd> to <kbd>Z</kbd> open a repo, <kbd>↑</kbd> <kbd>
 
 <table>
 <tr>
-<td width="50%"><img src="docs/assets/tree.png" alt="One repo opened: nine branches with commits, edits and pull requests, a worktree, two stashes, and the selected branch in the footer"></td>
+<td width="50%"><img src="docs/assets/tree.png" alt="One repo opened: nine branches with commits, edits, pull requests and their checks, two worktrees, one of them detached and merged, two stashes, and the selected branch in the footer"></td>
 <td width="50%"><img src="docs/assets/safe.png" alt="A green bar says it is safe to sign off, above a green eye and nine clean repos"></td>
 </tr>
 <tr>
