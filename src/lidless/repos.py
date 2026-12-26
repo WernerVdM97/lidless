@@ -673,7 +673,7 @@ def _reflog(common, name, oid):
   if not said.startswith(_MADE):
     return False
   start = said[len(_MADE):]
-  return None if start == "FETCH_HEAD" or re.fullmatch("[0-9a-f]{7,64}", start) else start
+  return None if start == "FETCH_HEAD" or re.fullmatch(r"[0-9a-f]{4,64}([~^@].*)?", start, re.I) else start
 
 
 def _fresh(r, common, remotes, had):

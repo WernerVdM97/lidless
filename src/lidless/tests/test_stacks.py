@@ -125,6 +125,15 @@ class Green(Case):
     self.put("feature/other", merge)
     self.is_("red")
 
+  def test_a_branch_that_looks_new(self):
+    """Without a reflog, and fast-forwarded into the local main."""
+    self.squash(2, "feature/b", "feature/a")
+    self.squash(1, "feature/a", "main")
+    self.git("app", "merge", "-q", "--ff-only", "feature/b")
+    os.unlink(os.path.join(self.at, "app", ".git", "logs", "refs", "heads", "feature", "b"))
+    r = self.is_("green")
+    self.assertTrue(self.item(r, "feature/b")["fresh"])
+
   def test_the_upper_one_took_it_back(self):
     """Decided: its commit is in what was merged."""
     self.squash(2, "feature/b", "feature/a")

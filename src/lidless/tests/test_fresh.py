@@ -170,10 +170,11 @@ class Fresh(Case):
     self.git("app", "switch", "-q", "main")
     self.git("app", "merge", "-q", "--no-ff", "-m", "merge", "x")
     self.publish("app", "main")
-    for start in (tip, tip[:9]):
+    self.git("app", "fetch", "-q", ".", "x")
+    for start in (tip, tip[:9], tip[:5], tip.upper(), tip + "^0", "FETCH_HEAD"):
       self.git("app", "branch", "-D", "x")
       self.git("app", "branch", "x", start)
-      self.assertFalse(self.fresh())
+      self.assertFalse(self.fresh(), start)
     self.git("app", "branch", "y", self.git("app", "rev-parse", "main"))  # as a script does
     self.assertTrue(self.fresh("y"))
 

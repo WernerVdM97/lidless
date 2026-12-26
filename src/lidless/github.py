@@ -494,8 +494,8 @@ def apply(r, data, counts, proofs=None):
     b["landed"] = proofs.get(b["oid"])
     if b["landed"] and b["landed"]["local"] and repos.trunk(r, name):  # it is that base, or the proof of another branch
       b["landed"] = None
-    # just made on something that was merged is not merged
-    new = b["fresh"] and not any(_proof(r, data, p) for p in at)
+    # just made on something that was merged is not merged, but one with a pull request of its own that got in is
+    new = b["fresh"] and not any(_proof(r, data, p) for p in at) and not (b["oid"] in safe and _in_stack(r, data, b))
     if b["oid"] in safe and not new:
       b["merged"] = next((p for p in at if _proof(r, data, p)), safe[b["oid"]])
     if b["oid"] in safe or repos.on_remote(b["landed"]):
