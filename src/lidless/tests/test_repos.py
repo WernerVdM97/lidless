@@ -28,6 +28,10 @@ class NothingHereOnly(Case):
   def test_reading_changes_nothing(self):
     self.clone()
     self.write("app", "a", "changed")
+    self.commit_marked("app")
+    ran = os.path.join(self.top, "ran")
+    hook = self.write("app/.git/hooks", "post-index-change", '#!/bin/sh\ntouch "%s"\n' % ran)
+    os.chmod(hook, 0o755)
 
     def snap():
       out = {}
@@ -37,8 +41,19 @@ class NothingHereOnly(Case):
           out[os.path.join(d, f)] = (st.st_mtime_ns, st.st_ino, st.st_size)
       return out
     before = snap()
-    repos.sizes(self.scan())
+    r = self.scan()
+    repos.sizes(r)
     self.assertEqual(snap(), before)
+    self.assertEqual(self.counts(r)[1], 2)
+    self.assertFalse(os.path.exists(ran))
+
+  def commit_marked(self, d):
+    """A second edited file, marked so that `status` says nothing about it."""
+    self.write(d, "m", "one\n")
+    self.git(d, "add", "m")
+    self.git(d, "commit", "-q", "-m", "m", "--", "m")
+    self.git(d, "update-index", "--assume-unchanged", "m")
+    self.write(d, "m", "two\n")
 
 
 class WorkHereOnly(Case):

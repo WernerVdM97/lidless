@@ -22,9 +22,11 @@ worktrees lie about. The dict `scan` fills:
   error                               why it could not be read, or ""
 """
 import glob
+import hashlib
 import os
 import queue
 import re
+import stat
 import subprocess
 import threading
 from collections import Counter, namedtuple
@@ -54,13 +56,13 @@ class GitError(Exception):
 Found = namedtuple("Found", "path error name nested", defaults=("", "", False))
 
 
-def git(d, *args, lax=False):
+def git(d, *args, lax=False, input=None):
   env = {k: v for k, v in os.environ.items() if k not in _LOCAL}
   env.update(GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0", GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="none", LC_ALL="C")
   if _module(d):
     env["GIT_WORK_TREE"] = d  # its own one is gone, and git would refuse to start
   try:
-    p = subprocess.run(("git", "-C", d) + _ALWAYS + args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+    p = subprocess.run(("git", "-C", d) + _ALWAYS + args, input=input or b"", stdout=subprocess.PIPE,
                        stderr=subprocess.PIPE, env=env, timeout=TIMEOUT)
   except subprocess.TimeoutExpired:
     raise GitError("git %s took longer than %d s" % (args[0], TIMEOUT))
@@ -228,7 +230,109 @@ def changes(d):
       out.append(("edit", f.split(" ", {"1": 8, "2": 9, "u": 10}[f[0]])[-1]))
       if f[0] == "2":
         next(fields, None)  # the name it had
+  seen = {path for _, path in out}
+  return out + [("edit", path) for path in _marked(d) if path not in seen]
+
+
+def _marked(d):
+  """The files `status` does not look at, assume-unchanged or skip-worktree, that differ from the index."""
+  # a lower case tag is assume-unchanged, S is skip-worktree, s is both
+  tags = {f[2:]: f[0] for f in git(d, "ls-files", "-v", "-z").split("\0") if f[:1].islower() or f[:1] == "S"}
+  if not tags:
+    return []
+  setting = lambda name: maybe(d, "config", "--type=bool", "core." + name)  # in d: a worktree may have its own
+  sparse, modes, links = setting("sparseCheckout") == "true", setting("fileMode") != "false", setting("symlinks") != "false"
+  known, out, unsure = _known(d), [], []
+  for entry in git(d, "ls-files", "-s", "-z").split("\0"):
+    info, _, path = entry.partition("\t")
+    if path not in tags:
+      continue
+    mode, oid, stage = info.split()
+    if mode == "160000" or stage != "0":  # a submodule is looked inside by itself, a conflict is in status
+      continue
+    try:
+      differs = _differs(os.path.join(d, path), mode, oid, modes, links, known.get(path))
+    except (FileNotFoundError, NotADirectoryError):
+      differs = not (sparse and tags[path] in "Ss")  # not being there is what sparse means
+    except OSError as e:
+      raise GitError("cannot read %s: %s" % (path, e.strerror))
+    if differs:
+      out.append(path)
+    elif differs is None:
+      unsure.append((path, oid))
+  if unsure:  # without -w it writes nothing; it applies line endings and filters by path
+    ids = git(d, "hash-object", "--stdin-paths", input=b"".join(_quoted(path) for path, _ in unsure)).split()
+    out += [path for (path, oid), now in zip(unsure, ids) if now != oid]
   return out
+
+
+_DEBUG = re.compile(r"  ctime: (\d+):(\d+)\n  mtime: (\d+):(\d+)\n  dev: \d+\tino: \d+\n  uid: \d+\tgid: \d+\n  size: (\d+)\tflags: [0-9a-f]+\n")
+
+
+def _known(d):
+  """{path: (size, times, when the index was written)} as the index has them. Empty when git's words cannot be
+  understood, and then every file is read."""
+  try:
+    written = os.stat(os.path.join(_gitdir(d), "index")).st_mtime_ns
+    path, *rest = git(d, "ls-files", "--debug", "-z").split("\0")
+  except (OSError, GitError):
+    return {}
+  out = {}
+  for f in rest:  # what is known of one file, then the name of the next
+    m = _DEBUG.match(f)
+    if not m:
+      return {}
+    *times, size = map(int, m.groups())
+    out[path], path = (size, times, written), f[m.end():]
+  return {} if path else out
+
+
+def _untouched(st, times, written):
+  """Has a file the times the index has. One as new as the index itself may have changed within that tick, so it
+  does not count as such, and neither do whole seconds, which some builds of git and some disks keep: too long a tick."""
+  known = [seconds * 10 ** 9 + part for seconds, part in zip(times[::2], times[1::2]) if part]
+  return known == [st.st_ctime_ns, st.st_mtime_ns] and known[1] < written
+
+
+def _differs(path, mode, oid, modes, links, known=None):
+  """Whether what is on disk is not what the index has. None: git has to say, its form of the file may match."""
+  st = os.lstat(path)
+  if stat.S_ISLNK(st.st_mode):
+    text = os.fsencode(os.readlink(path))
+    return mode != "120000" or _blob(oid, len(text), [text]) != oid
+  # a folder or a pipe is never opened; with core.symlinks off a link is checked out as a file
+  if not stat.S_ISREG(st.st_mode) or mode == "120000" and links:
+    return True
+  if modes and mode != "120000" and bool(st.st_mode & stat.S_IXUSR) != (mode == "100755"):
+    return True
+  if known and mode != "120000":  # as git does: most files need not be read, and no filter runs
+    size, times, written = known
+    # git keeps 32 bits, and never 0 for a file that is not empty; an older one does, and then 0 tells nothing
+    if size and size != (st.st_size & 0xffffffff or bool(st.st_size) << 31):
+      return True
+    if size and _untouched(st, times, written):
+      return False
+  with open(path, "rb") as f:
+    # the very bytes git stored are no edit, even where it would now convert them
+    if _blob(oid, st.st_size, iter(lambda: f.read(1 << 20), b"")) == oid:
+      return False
+  return True if mode == "120000" else None
+
+
+def _blob(like, size, chunks):
+  """The id git gives these bytes, of the same kind as `like`."""
+  h = hashlib.new("sha1" if len(like) == 40 else "sha256", b"blob %d\0" % size)
+  for chunk in chunks:
+    h.update(chunk)
+  return h.hexdigest()
+
+
+def _quoted(path):
+  """A line for --stdin-paths, which reads C quotes: a name may hold a newline."""
+  raw = os.fsencode(path)
+  for byte, escape in ((b"\\", b"\\\\"), (b'"', b'\\"'), (b"\n", b"\\n"), (b"\r", b"\\r")):
+    raw = raw.replace(byte, escape)
+  return b'"' + raw + b'"\n'
 
 
 def unpushed(r, *revs):
