@@ -5,21 +5,35 @@ Asked through the `gh` command, so lidless holds no token. Everything here is op
 ~/.cache/lidless/github.json (600: it holds titles of private pull requests). Until a new answer
 is in, the last one is shown, for up to a week and with no checks on a branch that has moved since
 GitHub was asked.
+
+No name of GitHub's leaves this file. The answer for one repo is a dict in our own words:
+
+  default checks prs        the default branch's name and checks, the number of open pull requests
+  open                      the newest 50 of those: number title url branch mine fork state checks
+  branches                  {name: [number title url state oid base fork checks]}, the newest 5 in any state
+
+state is open, draft, closed or merged. checks is {group: count} of the groups in GROUPS that have any.
 """
 import json
 import os
 import shutil
 import subprocess
 import time
+from collections import Counter
 
 from . import repos
 
 KEEP_S = 600
 SHOW_S = 7 * 86400
 BATCH = 60
-SHAPE = 1  # of a cached answer; a new number drops the old ones
-BAD = ("FAILURE", "ERROR")
-STATES = ("SUCCESS", "PENDING", "EXPECTED") + BAD
+SHAPE = 2  # of a cached answer; a new number drops the old ones
+NEWEST = 5  # pull requests asked of one branch
+# checks by what they mean for you, worst first
+GROUPS = (("failed", "FAILURE ERROR TIMED_OUT STARTUP_FAILURE CANCELLED"), ("needs", "ACTION_REQUIRED"), ("running", "IN_PROGRESS"),
+          ("waiting", "QUEUED WAITING PENDING EXPECTED"), ("passed", "SUCCESS COMPLETED"), ("skipped", "SKIPPED NEUTRAL STALE"))
+GROUP = {state: group for group, states in GROUPS for state in states.split()}
+STATES = ("open", "draft", "closed", "merged")  # of a pull request
+ROLLUP = "statusCheckRollup { contexts { checkRunCountsByState { state count } statusContextCountsByState { state count } } }"
 
 
 def command():
@@ -45,11 +59,17 @@ def _sound(c):
   def has(d, **kinds):
     return all(isinstance(d[k], kind) for k, kind in kinds.items())
 
+  def checks(d):
+    return all(group in dict(GROUPS) and type(n) is int and n > 0 for group, n in d.items())
+
+  def pull(p, states=STATES):
+    return has(p, number=int, title=str, url=str, fork=bool, state=str, checks=dict) and p["state"] in states and checks(p["checks"])
+
   try:
     d = c["data"]
-    return (has(c, at=(int, float)) and has(d, prs=int, open=list, merged=dict) and d["ci"] in ("",) + STATES
-            and all(has(p, number=int, title=str, url=str, branch=str, mine=bool, fork=bool) and p["ci"] in ("",) + STATES for p in d["open"])
-            and all(has(m, number=int, url=str, oid=str) for m in d["merged"].values())
+    return (has(c, at=(int, float), head=str) and has(d, prs=int, default=str, checks=dict, open=list, branches=dict) and checks(d["checks"])
+            and all(pull(p, STATES[:2]) and has(p, branch=str, mine=bool) for p in d["open"])
+            and all(isinstance(ps, list) and all(pull(p) and has(p, oid=str, base=str) for p in ps) for ps in d["branches"].values())
             and all(isinstance(x, str) for x in c["for"][:2] + sum(c["for"][2:] + c.get("tips", []), [])))
   except (KeyError, TypeError, AttributeError):
     return False
@@ -69,13 +89,14 @@ def _save(data):
 def _query(batch):
   parts = []
   for i, r in enumerate(batch):
-    merged = " ".join("b%d: pullRequests(headRefName: %s, states: MERGED, last: 1) { nodes { number url headRefOid } }"
-                      % (j, json.dumps(name)) for j, (name, _) in enumerate(_branches(r)))
+    per_branch = " ".join("b%d: pullRequests(headRefName: %s, first: %d, orderBy: {field: CREATED_AT, direction: DESC}) "
+                          "{ nodes { number url title state isDraft headRefOid baseRefName isCrossRepository } }"
+                          % (j, json.dumps(name), NEWEST) for j, (name, _) in enumerate(_branches(r)))
     parts.append("""r%d: repository(owner: %s, name: %s) {
-      defaultBranchRef { target { ... on Commit { statusCheckRollup { state } } } }
+      defaultBranchRef { name target { ... on Commit { %s } } }
       open: pullRequests(states: OPEN, first: 50, orderBy: {field: UPDATED_AT, direction: DESC}) { totalCount nodes {
-        number title url headRefName isCrossRepository viewerDidAuthor commits(last: 1) { nodes { commit { statusCheckRollup { state } } } } } }
-      %s }""" % (i, json.dumps(r["owner"]), json.dumps(r["repo"]), merged))
+        number title url headRefName isCrossRepository isDraft viewerDidAuthor commits(last: 1) { nodes { commit { %s } } } } }
+      %s }""" % (i, json.dumps(r["owner"]), json.dumps(r["repo"]), ROLLUP, ROLLUP, per_branch))
   return "query { %s }" % "\n".join(parts)
 
 
@@ -107,23 +128,36 @@ def _batches(rs):
   return out
 
 
-def _rollup(commit):
-  state = ((commit or {}).get("statusCheckRollup") or {}).get("state", "")
-  return state if state in STATES else ""
+def _nodes(got):
+  """A list of GitHub's without its nulls, so that one of them does not cost the whole answer."""
+  return [x for x in got or [] if x]
+
+
+def _checks(commit):
+  """{group: count} of a commit, worst first. A state that is new to us waits: it has not passed."""
+  contexts = ((commit or {}).get("statusCheckRollup") or {}).get("contexts") or {}
+  n = Counter()
+  for c in _nodes(contexts.get("checkRunCountsByState")) + _nodes(contexts.get("statusContextCountsByState")):
+    n[GROUP.get(c["state"], "waiting")] += c["count"]
+  return {group: n[group] for group, _ in GROUPS if n[group] > 0}
+
+
+def _pull(p, **more):
+  state = "draft" if p["state"] == "OPEN" and p["isDraft"] else p["state"].lower()
+  return dict({"number": p["number"], "title": p["title"], "url": p["url"], "fork": bool(p["isCrossRepository"]), "state": state, "checks": {}}, **more)
 
 
 def _digest(r, raw):
   """The answer for one repo, down to what lidless shows."""
-  prs = raw.get("open") or {}
-  out = {"ci": _rollup((raw.get("defaultBranchRef") or {}).get("target")), "prs": prs.get("totalCount", 0), "open": [], "merged": {}}
-  for p in prs.get("nodes") or []:
-    last = (p["commits"]["nodes"] or [{}])[0].get("commit")
-    out["open"].append({"number": p["number"], "title": p["title"], "url": p["url"], "branch": p["headRefName"],
-                        "mine": bool(p["viewerDidAuthor"]), "fork": bool(p["isCrossRepository"]), "ci": _rollup(last)})
+  prs, default = raw.get("open") or {}, raw.get("defaultBranchRef") or {}
+  out = {"default": default.get("name") or "", "checks": _checks(default.get("target")), "prs": prs.get("totalCount", 0), "open": [], "branches": {}}
+  for p in _nodes(prs.get("nodes")):
+    last = (_nodes(p["commits"]["nodes"]) or [{}])[0].get("commit")
+    out["open"].append(_pull(dict(p, state="OPEN"), branch=p["headRefName"], mine=bool(p["viewerDidAuthor"]), checks=_checks(last)))
   for j, (name, _) in enumerate(_branches(r)):
-    nodes = (raw.get("b%d" % j) or {}).get("nodes")
+    nodes = [_pull(p, oid=p["headRefOid"], base=p["baseRefName"] or "") for p in _nodes((raw.get("b%d" % j) or {}).get("nodes"))]
     if nodes:
-      out["merged"][name] = {"number": nodes[0]["number"], "url": nodes[0]["url"], "oid": nodes[0]["headRefOid"]}
+      out["branches"][name] = [p for p in nodes if p["state"] in STATES]
   return out
 
 
@@ -155,13 +189,20 @@ def _cached(rs, max_age):
       yield r, c
 
 
+def _head(r, default):
+  """Where origin's default branch stands here: once that has moved, its old checks say nothing."""
+  return r["origin"].get(default, "")
+
+
 def known(rs, max_age=SHOW_S):
   """{path: digest} to show: the branches may have moved, and then their checks are blank."""
   out = {}
   for r, c in _cached(rs, max_age):
     asked = c.get("tips", c["for"][2:])  # an older entry has no trunk names, which then count as moved
     moved = {name for name, oid in _tips(r) if [name, oid] not in asked}
-    out[r["path"]] = dict(c["data"], open=[dict(p, ci="") if p["branch"] in moved else p for p in c["data"]["open"]])
+    data = c["data"]
+    out[r["path"]] = dict(data, open=[dict(p, checks={}) if p["branch"] in moved else p for p in data["open"]],
+                          checks=data["checks"] if c["head"] == _head(r, data["default"]) else {})
   return out
 
 
@@ -176,14 +217,31 @@ def fetch(rs, fresh=False):
     for _, got in repos.each(_ask, _batches(ask), 4):
       out.update(got)
     cache = {p: c for p, c in _load().items() if now - c["at"] < SHOW_S}
-    cache.update({r["path"]: {"at": now, "for": _signature(r), "tips": _tips(r), "data": out[r["path"]]} for r in ask if r["path"] in out})
+    cache.update({r["path"]: {"at": now, "for": _signature(r), "tips": _tips(r), "head": _head(r, out[r["path"]]["default"]),
+                              "data": out[r["path"]]} for r in ask if r["path"] in out})
     _save(cache)
   return out
 
 
+def _proof(r, data, p):
+  """Only a merge into a trunk puts the commits where they are safe. A trunk's name alone will do only
+  while origin has that branch: somebody's throwaway `dev` may be gone."""
+  base = p["base"]
+  return p["state"] == "merged" and base != "" and (base == data["default"] or base in repos.TRUNK and base in r["origin"])
+
+
+def _at_tip(b, data):
+  """The pull requests of a branch whose head is exactly its tip."""
+  return [p for p in data["branches"].get(b["name"], []) if p["oid"] == b["oid"]]
+
+
+def _proofs(r, data):
+  return {b["oid"]: p for b in r["branches"] for p in _at_tip(b, data) if _proof(r, data, p)}
+
+
 def merged_oids(r, data):
-  """Tips GitHub holds as the head of a merged pull request: safe, though no remote branch has them."""
-  return {b["oid"] for b in r["branches"] if data["merged"].get(b["name"], {}).get("oid") == b["oid"]}
+  """Tips GitHub holds as the head of a pull request merged into a trunk: safe, though no remote branch has them."""
+  return set(_proofs(r, data))
 
 
 def recount(r, data):
@@ -194,17 +252,21 @@ def recount(r, data):
 
 def apply(r, data, counts):
   """Put one answer on the repo, in place of any earlier one."""
-  r["ci"], r["prs"] = data["ci"], data["prs"]
+  r["ci"], r["prs"] = data["checks"], data["prs"]
   r["mine"] = [p for p in data["open"] if p["mine"]]
-  r["fail"] = sum(p["ci"] in BAD for p in r["mine"])
+  r["fail"] = sum("failed" in p["checks"] for p in r["mine"])
   r["commit"], r["other"] = counts
   # newest first, so the newest wins; somebody's fork may well have a branch of the same name
-  heads, safe = {p["branch"]: p for p in reversed(data["open"]) if not p["fork"]}, merged_oids(r, data)
+  heads, safe = {p["branch"]: p for p in reversed(data["open"]) if not p["fork"]}, _proofs(r, data)
   for b in r["branches"]:
-    b["pr"], b["merged"] = heads.get(b["name"]), None
+    name, at = b["name"], _at_tip(b, data)
+    opened = heads.get(name) or next((p for p in data["branches"].get(name, []) if p["state"] in STATES[:2] and not p["fork"]), None)
+    # a proof before any other merged one, a merged before a closed one, else the newest
+    done = sorted((p for p in at if p["state"] in STATES[2:]), key=lambda p: (not _proof(r, data, p), p["state"] != "merged"))
+    b["pr"], b["merged"] = opened or (done[0] if done else None), None
     b["commit"], b["other"], b["clear"] = b["scanned"]
     if b["oid"] in safe:
-      b["merged"] = data["merged"].get(b["name"])
+      b["merged"] = next((p for p in at if _proof(r, data, p)), safe[b["oid"]])
       b["commit"] = b["other"] = 0
-      b["clear"] = not b["files"] and b["name"] not in repos.TRUNK
+      b["clear"] = not b["files"] and name not in repos.TRUNK
   repos.tally(r)

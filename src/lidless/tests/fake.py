@@ -58,15 +58,37 @@ def gh(folder, answers, code=0):
   return path, log
 
 
-def pr(number, head, mine=True, state="SUCCESS", title="A change", fork=False):
-  return {"number": number, "title": title, "url": "https://github.com/acme/app/pull/%d" % number, "headRefName": head, "viewerDidAuthor": mine, "isCrossRepository": fork,
-          "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": state} if state else None}}]}}
+def url(number):
+  return "https://github.com/acme/app/pull/%d" % number
 
 
-def answer(prs=(), merged=None, ci="SUCCESS"):
-  """One repository in GitHub's shape. merged: {index of the branch in name order: (number, oid)}"""
-  out = {"defaultBranchRef": {"target": {"statusCheckRollup": {"state": ci} if ci else None}},
+def rollup(checks):
+  """checks: one state, or {state: count}; nothing is a commit without checks."""
+  if not checks:
+    return None
+  counts = {checks: 1} if isinstance(checks, str) else checks
+  return {"contexts": {"checkRunCountsByState": [{"state": s, "count": n} for s, n in counts.items()], "statusContextCountsByState": []}}
+
+
+def pr(number, head, mine=True, state="SUCCESS", title="A change", fork=False, draft=False):
+  """An open pull request of the list; state is that of its checks."""
+  return {"number": number, "title": title, "url": url(number), "headRefName": head, "viewerDidAuthor": mine, "isCrossRepository": fork,
+          "isDraft": draft, "commits": {"nodes": [{"commit": {"statusCheckRollup": rollup(state)}}]}}
+
+
+def node(number, oid, state="MERGED", base="main", draft=False, fork=False, title="A change"):
+  """A pull request as asked per branch."""
+  return {"number": number, "url": url(number), "title": title, "state": state, "isDraft": draft, "headRefOid": oid,
+          "baseRefName": base, "isCrossRepository": fork}
+
+
+def answer(prs=(), merged=None, ci="SUCCESS", branches=None, default="main"):
+  """One repository in GitHub's shape. merged: {index of the branch in name order: (number, oid)},
+  branches: {index: [node, ...]}, newest first."""
+  out = {"defaultBranchRef": {"name": default, "target": {"statusCheckRollup": rollup(ci)}},
          "open": {"totalCount": len(prs), "nodes": list(prs)}}
   for i, (number, oid) in (merged or {}).items():
-    out["b%d" % i] = {"nodes": [{"number": number, "url": "https://github.com/acme/app/pull/%d" % number, "headRefOid": oid}]}
+    out["b%d" % i] = {"nodes": [node(number, oid)]}
+  for i, nodes in (branches or {}).items():
+    out["b%d" % i] = {"nodes": list(nodes)}
   return out

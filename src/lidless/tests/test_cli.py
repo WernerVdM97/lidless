@@ -11,7 +11,7 @@ from unittest import mock
 import lidless
 from lidless import cli, github, repos
 
-from .fake import answer, gh
+from .fake import answer, gh, node
 from .world import World
 
 TOP = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
@@ -87,6 +87,16 @@ class Check(Case):
       self.assertEqual(self.run_cli("check", "--no-github", self.at)[0], 1)
       self.assertFalse(os.path.exists(log))
       self.assertEqual(self.run_cli("check", self.at)[0], 0)
+
+  def test_a_merge_into_another_branch_is_not_safe(self):
+    self.clone()
+    self.git("app", "checkout", "-q", "-b", "feature/x")
+    oid = self.commit("app")
+    self.git("app", "checkout", "-q", "main")
+    for base, code in (("feature/base", 1), ("develop", 0)):
+      command, _ = gh(self.top, {"data": {"r0": answer(branches={0: [node(7, oid, base=base)]})}})
+      with mock.patch.dict(os.environ, LIDLESS_GH=command, XDG_CACHE_HOME=os.path.join(self.top, base)):
+        self.assertEqual(self.run_cli("check", self.at)[0], code, base)
 
   def test_an_old_answer_proves_a_merge_without_gh(self):
     self.clone("app")

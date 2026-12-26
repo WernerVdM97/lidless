@@ -14,8 +14,14 @@ from .glyphs import cells, cut
 
 DAY = 86400
 HEAVY = 500 << 20
-CI = {"SUCCESS": ("ok", "green"), "FAILURE": ("bad", "red"), "ERROR": ("bad", "red"),
-      "PENDING": ("run", "yellow"), "EXPECTED": ("run", "yellow")}
+# the words of github.py's digest: (word, glyph, colour). Checks worst first
+CHECKS = {"failed": ("failed", "bad", "red"), "needs": ("needs you", "needs", "orange"), "running": ("running", "running", "yellow"),
+          "waiting": ("waiting", "waiting", "yellow"), "passed": ("passed", "ok", "green"), "skipped": ("skipped", "skipped", "fg_mute")}
+PULL = {"open": ("open", "open", "blue"), "draft": ("draft", "draft", "fg_mute"), "closed": ("closed", "closed", "red"),
+        "merged": ("merged", "merged", "purple")}
+# letter of a branch kind: its word, which names its glyph
+KINDS = {"F": "feature", "H": "hotfix", "B": "bugfix", "R": "review", "L": "release", "C": "chore", "M": "main", "D": "develop",
+         "W": "worktree", "\u2022": "other"}
 MIN_W, MIN_H = 40, 14
 
 
@@ -72,6 +78,11 @@ def tone(b):
   if b["edit"] + b["new"]:
     return "yellow"
   return "green" if b["clear"] else None
+
+
+def groups(s, checks):
+  """[(glyph, count, colour)] of a commit's checks, worst first."""
+  return [(s.g[glyph], checks[group], colour) for group, (_, glyph, colour) in CHECKS.items() if group in checks]
 
 
 # pieces ----------------------------------------------------------------
@@ -149,7 +160,8 @@ def footer(s, c, h, title, colour, lines):
     x = 2
     for text, style in parts:
       if x < c.w - 4 and text:
-        x = c.put(y + r, x, cut(text, c.w - 2 - x), **style) + 2
+        gap = style.pop("gap", 2)
+        x = c.put(y + r, x, cut(text, c.w - 2 - x), **style) + gap
   hint = s.message or "? help"
   c.right(c.h - 1, c.w - 2, " %s " % cut(hint, c.w - 6), fg="fg" if s.message else "fg_mute", act=None if s.message else ("help",))
 
@@ -174,15 +186,20 @@ def about(s, r, b):
     state.append((g("broom", "merged in #%d" % b["merged"]["number"]), {"fg": "green", "bold": True, "link": b["merged"]["url"]}))
   elif b["clear"]:
     state.append((g("broom", "nothing on it that is not merged"), {"fg": "green", "bold": True}))
+  p = b["pr"]
+  if p and p["state"] == "merged" and not b["merged"]:  # not into a trunk, so its commits still count
+    state.append((g("merged", "merged into %s in #%d" % (p["base"], p["number"])), {"fg": "purple", "bold": True, "link": p["url"]}))
   lines = [state or [(g("ok", "in sync"), {"fg": "green"})]]
   if b["subject"]:
     lines.append([(ago(b["ts"], s.now), dim), (b["subject"], {})])
-  if b["pr"]:
-    p = b["pr"]
-    mark = CI.get(p["ci"])
-    number = "PR #%d" % p["number"] if g.tier == "plain" else g("pr", "#%d" % p["number"])
-    lines.append([(number, {"fg": "blue", "bold": True, "link": p["url"]}), (g[mark[0]] if mark else "", {"fg": mark[1] if mark else "fg"}),
-                  (p["title"], {"link": p["url"]})])
+  if p:
+    word, glyph, colour = PULL[p["state"]]
+    number = "PR #%d" % p["number"] if g.tier == "plain" else g(glyph, "#%d" % p["number"])
+    marks = [(icon + str(n), {"fg": hue, "gap": 1}) for icon, n, hue in groups(s, p["checks"])]
+    if marks:
+      del marks[-1][1]["gap"]
+    lines.append([(number, {"fg": colour, "bold": True, "link": p["url"]}), (word if p["state"] != "open" else "", {"fg": colour})] + marks +
+                 [(p["title"], {"link": p["url"]})])
   if b["files"]:
     lines.append([(os.path.basename(n.rstrip("/")), {"fg": "sky" if k == "new" else "yellow"}) for k, n in b["files"][:8]])
   links = []
@@ -223,7 +240,8 @@ def about_repo(s, r):
     yours = ", %d yours" % len(r["mine"]) if r["mine"] else ""
     links.append((("%d PRs open%s" if g.tier == "plain" else g("pr", "%d open%s")) % (r["prs"], yours), {"fg": "blue", "link": r["web"] + "/pulls"}))
   if r["ci"]:
-    links.append((g(CI[r["ci"]][0], "checks"), {"fg": CI[r["ci"]][1], "link": r["web"] + "/actions"}))
+    icon, n, colour = groups(s, r["ci"])[0]
+    links.append(("%s%d checks" % (icon, n), {"fg": colour, "link": r["web"] + "/actions"}))
   disk = [(g("clock", "fetched %s" % ago(r["fetched"], s.now)) if r["remote"] else "never pushed or fetched" if r["remotes"] else "no remote", dim)]
   weight = sum(n for n, _ in r["ignored"] or ())
   if weight > 5 << 20:
@@ -298,9 +316,11 @@ def detail(s, b):
   n = b["commit"] or b["edit"] + b["new"]
   if n:
     return "%2s" % (n if n < 100 else "++")
-  if b["pr"]:
-    return " " + s.g[CI[b["pr"]["ci"]][0]] if b["pr"]["ci"] else " #" if s.g.tier == "plain" else " " + s.g["pr"]
-  return "  "
+  p = b["pr"]
+  if p and p["checks"]:  # only an open one has them
+    icon, n, _ = groups(s, p["checks"])[0]
+    return icon + (str(n) if n < 10 else "+")
+  return " " + s.g[PULL[p["state"]][1]] if p else "  "
 
 
 def tile(s, c, r, y, x, h, w):
@@ -311,7 +331,9 @@ def tile(s, c, r, y, x, h, w):
   at = c.put(y, x + 2, " %s" % cut(r["name"], w - 6 - len(key) - 2 * bool(r["ci"])), bold=True)
   at = c.put(y, c.put(y, at, key, "fg_mute"), " ")
   if r["ci"]:
-    c.put(y, at, s.g[CI[r["ci"]][0]] + " ", CI[r["ci"]][1])
+    icon, n, colour = groups(s, r["ci"])[0]
+    full = icon + str(n)
+    c.put(y, at, (full if at + cells(full) + 1 < x + w else icon) + " ", colour)
   if r["error"]:
     c.put(y + 1, x + 2, cut(r["error"], w - 4), "red")
     return
@@ -326,8 +348,11 @@ def tile(s, c, r, y, x, h, w):
     colour = "purple" if kind == "stash" else tone(b)
     bg, fg = ("fg", "on_accent") if s.hot == act else (colour or "surface_2", "on_accent" if colour else "fg")
     k = len(r["stashes"])
-    text = " %s%2s " % (s.g["stash"], k if k < 100 else "++") if kind == "stash" else " %s%s " % (b["letter"], detail(s, b))
+    text = " %s%2s " % (s.g["stash"], k if k < 100 else "++") if kind == "stash" else " %s%s " % (s.g[KINDS[b["letter"]]], detail(s, b))
     c.put(by, bx, text, fg, bg, bold=True, act=act)
+    p = b and b["pr"]
+    if p and not colour and s.hot != act and not (b["commit"] or b["edit"] + b["new"] or p["checks"]):
+      c.put(by, bx + 3, s.g[PULL[p["state"]][1]], PULL[p["state"]][2], bg, bold=True, act=act)  # a plain brick has room for its colour
     if tall == 2 and by + 1 < y + h - 1:
       c.put(by + 1, bx, "\u2580" * 5, bg, act=act)
   if len(bricks) > room:
@@ -346,7 +371,11 @@ def ledger(s, c, y, h, risky):
     c.area(y + i, 0, 1, c.w, ("repo", r["path"]))
     key = shortcut(r)
     e = c.put(y + i, 1, cut(r["name"], c.w - 22 - len(key)), "red" if r["error"] else "fg", bold=True)
-    c.put(y + i, e, key, "fg_mute")
+    e = c.put(y + i, e, key, "fg_mute")
+    if r["ci"] and not r["error"]:
+      icon, n, colour = groups(s, r["ci"])[0]
+      full = icon + str(n)
+      c.put(y + i, e + 1, full if e + 1 + cells(full) <= c.w - 20 else icon, colour)
     if r["error"]:
       c.right(y + i, c.w - 1, "unreadable", fg="red")
       continue
@@ -426,6 +455,21 @@ def wall(s, w, h):
 
 
 # tree ------------------------------------------------------------------
+def pr_marks(s, p, level):
+  """[(text, colour)] of a pull request on its line: state, checks, number. Level 0 has every group of
+  checks, 1 the worst one, 2 none."""
+  _, glyph, colour = PULL[p["state"]]
+  marks = [(icon + str(n), hue) for icon, n, hue in groups(s, p["checks"])[:(None, 1, 0)[level]]]
+  if p["state"] == "open" and not marks:
+    return [("#%d" % p["number"], colour)]
+  state = [] if p["state"] == "open" else [(s.g[glyph], colour)]
+  return state + marks + [(str(p["number"]), marks[0][1] if marks else colour)]
+
+
+def marks_width(marks):
+  return sum(cells(text) + 1 for text, _ in marks) - 1
+
+
 def rows(r):
   """What the tree lists: dicts are items, tuples the headings and gaps between them."""
   out = []
@@ -455,7 +499,9 @@ def tree(s, w, h):
   if r["owner"] and room > 6:
     x = c.put(0, x, cut(r["owner"], room), "fg_mute", italic=True, link=r["web"]) + 2
   if r["ci"]:
-    c.put(0, x, g[CI[r["ci"]][0]], CI[r["ci"]][1], link=r["web"] + "/actions")
+    icon, n, colour = groups(s, r["ci"])[0]
+    full = icon + str(n)
+    c.put(0, x, full if x + cells(full) <= end - cells(prs) - 1 else icon, colour, link=r["web"] + "/actions")
   c.right(0, end, prs, fg="blue", link=r["web"] + "/pulls" if prs else "")
   exit_button(s, c)
   if r["error"]:
@@ -463,7 +509,12 @@ def tree(s, w, h):
   fh = 7 if h >= 24 else 5
   s.height = vh = h - 2 - fh
   s.keep_in_view()
-  cols = {"commit": w - 24, "edit": w - 19, "new": w - 14, "pr": w - 7, "age": w - 2}
+  # as much of a pull request as leaves the names room; the columns before it move over
+  pulls = [b["pr"] for b in s.rows if isinstance(b, dict) and b.get("pr")]
+  shifts = [max([marks_width(pr_marks(s, p, level)) - 5 for p in pulls] + [0]) for level in range(3)]
+  level = next(i for i, names in enumerate((24, 8, 0)) if w - 35 - shifts[i] >= names or i and shifts[i] == shifts[2])
+  shift = shifts[level]
+  cols = {"commit": w - 24 - shift, "edit": w - 19 - shift, "new": w - 14 - shift, "pr": w - 7, "age": w - 2}
   for i in range(s.top, min(len(s.rows), s.top + vh)):
     y, b = i - s.top + 2, s.rows[i]
     if not b:
@@ -473,7 +524,8 @@ def tree(s, w, h):
       c.put(y, e + 2, b[2], "surface_3", bold=True)
       if b[1] in ("BRANCHES", "WORKTREES"):
         for k in ("commit", "edit", "new") + (("pr",) if b[1] == "BRANCHES" else ()):
-          c.right(y, cols[k], g[k], fg="surface_3")
+          if cols[k] - cells(g[k]) > e + 2 + len(str(b[2])):  # not over the heading
+            c.right(y, cols[k], g[k], fg="surface_3")
       continue
     on = i == s.row
     if on:
@@ -490,7 +542,7 @@ def tree(s, w, h):
       c.put(y, 3, cut(b["subject"], w - 11), "fg" if on else "fg_mute")
       continue
     colour = tone(b)
-    c.put(y, 3, " %s " % b["letter"], "on_accent" if colour else "fg", colour or "surface_1", bold=True)
+    c.put(y, 3, " %s " % s.g[KINDS[b["letter"]]], "on_accent" if colour else "fg", colour or "surface_1", bold=True)
     name = b["name"].split("/", 1)[-1] if b["letter"] != "\u2022" else b["name"]
     e = c.put(y, 7, cut(name, cols["commit"] - 11), bold=on or bool(colour))
     room = cols["commit"] - 5 - e
@@ -504,8 +556,10 @@ def tree(s, w, h):
       if b[k]:
         c.right(y, cols[k], b[k], fg=col, bold=True)
     if b["pr"]:
-      mark = CI.get(b["pr"]["ci"])
-      c.right(y, cols["pr"], "%s%d" % (g[mark[0]] + " " if mark else "#", b["pr"]["number"]), fg=mark[1] if mark else "blue", link=b["pr"]["url"])
+      marks = pr_marks(s, b["pr"], level)
+      x = cols["pr"] - marks_width(marks)
+      for n, (text, hue) in enumerate(marks):
+        x = c.put(y, x, text + " " * (n < len(marks) - 1), hue, link=b["pr"]["url"])
     elif b["clear"]:
       c.right(y, cols["pr"], g["broom"] if g.tier == "nerd" else "merged", fg="green")
   if len(s.rows) > vh:
@@ -532,11 +586,10 @@ def help(s, w, h):
     c.put(y, 8, text)
     y += 1
   y += 1
-  for i, (l, word) in enumerate((("F", "feature"), ("H", "hotfix"), ("B", "bugfix"), ("R", "review"), ("L", "release"), ("C", "chore"),
-                                 ("M", "main"), ("D", "develop"), ("W", "worktree"), ("\u2022", "other"))):
+  for i, word in enumerate(KINDS.values()):
     x = 1 + i % 4 * 14
     if x + 12 <= w:
-      c.put(y + i // 4, x, l, bold=True)
+      c.put(y + i // 4, x, g[word], bold=True)
       c.put(y + i // 4, x + 2, word, "fg_mute")
   y += 4
   for keys, text in (("A-Z", "open that repo"), ("arrows, wheel", "move"), ("Enter", "open the repo, or the web page of a line"),

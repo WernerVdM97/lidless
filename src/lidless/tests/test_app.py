@@ -152,11 +152,11 @@ class Cached(World):
   def test_checks_of_a_moved_branch_are_blank(self):
     self.remember(answer([pr(1, "feature/x"), pr(2, "gone", state="FAILURE")]))
     self.scan()
-    self.assertEqual(self.look()[1]["pr"]["ci"], "SUCCESS")
+    self.assertEqual(self.look()[1]["pr"]["checks"], {"passed": 1})
     self.move()
     self.scan()
     r = self.app.s.repos[0]
-    self.assertEqual((self.look()[1]["pr"]["number"], self.look()[1]["pr"]["ci"]), (1, ""))
+    self.assertEqual((self.look()[1]["pr"]["number"], self.look()[1]["pr"]["checks"]), (1, {}))
     self.assertEqual((len(r["mine"]), r["fail"]), (2, 1))
 
   def pr_from_dev(self, state):
@@ -168,7 +168,7 @@ class Cached(World):
     """(check of the pull request from dev, checks that failed)"""
     self.scan()
     r = self.app.s.repos[0]
-    return next(b for b in r["branches"] if b["name"] == "dev")["pr"]["ci"], r["fail"]
+    return next(b for b in r["branches"] if b["name"] == "dev")["pr"]["checks"], r["fail"]
 
   def move_dev(self):
     self.git("app", "checkout", "-q", "dev")
@@ -178,13 +178,13 @@ class Cached(World):
   def test_a_failing_check_from_a_trunk_name_stays(self):
     self.pr_from_dev("FAILURE")
     for _ in range(2):
-      self.assertEqual(self.dev(), ("FAILURE", 1))
+      self.assertEqual(self.dev(), ({"failed": 1}, 1))
 
   def test_a_passing_check_goes_once_the_trunk_name_has_moved(self):
     self.pr_from_dev("SUCCESS")
-    self.assertEqual(self.dev(), ("SUCCESS", 0))
+    self.assertEqual(self.dev(), ({"passed": 1}, 0))
     self.move_dev()
-    self.assertEqual(self.dev(), ("", 0))
+    self.assertEqual(self.dev(), ({}, 0))
 
   def test_an_entry_without_the_tips_counts_trunk_as_moved(self):
     self.pr_from_dev("SUCCESS")
@@ -194,7 +194,7 @@ class Cached(World):
       c.pop("tips", None)
     with open(github.cache_path(), "w") as f:
       json.dump(cache, f)
-    self.assertEqual(self.dev(), ("", 0))
+    self.assertEqual(self.dev(), ({}, 0))
     self.assertEqual(self.look()[0], 1)  # the rest of the entry is used
 
   def test_a_failure_on_a_moved_branch_is_not_counted(self):
@@ -209,7 +209,7 @@ class Cached(World):
     self.remember(*(answer(merged={0: (7, tips[n])}) for n in ("app", "bad", "odd")))
     with open(github.cache_path()) as f:
       cache = json.load(f)
-    next(c for p, c in cache["repos"].items() if p.endswith("odd"))["data"] = {"ci": "NEW", "merged": []}
+    next(c for p, c in cache["repos"].items() if p.endswith("odd"))["data"] = {"checks": "NEW", "branches": []}
     cache["repos"]["/code/junk"] = 5
     with open(github.cache_path(), "w") as f:
       json.dump(cache, f)
@@ -226,7 +226,7 @@ class Cached(World):
 
   def test_a_damaged_cache_file_shows_the_scan(self):
     self.remember(answer(merged={0: (7, self.tip)}))
-    for text in ("", "[]", "{" * 100000, '{"shape": 1, "repos": []}'):
+    for text in ("", "[]", "{" * 100000, '{"shape": %d, "repos": []}' % github.SHAPE):
       with open(github.cache_path(), "w") as f:
         f.write(text)
       self.scan()
@@ -246,13 +246,14 @@ class Order(Case):
       return repo("a", [branch("x", commit=3)]), repo("b", [branch("x", commit=1)])
 
     self.load(*scan())
-    self.s.repos[0].update(ci="FAILURE", fail=1)
+    self.s.repos[0].update(ci={"failed": 1}, fail=1)
     rs = scan()
     for r in rs:
       self.send("scanned", r)
-    data = {"ci": "SUCCESS", "prs": 0, "open": [], "merged": {"x": {"number": 7, "url": "https://example.com/7", "oid": "x"}}}
+    merged = {"number": 7, "url": "https://example.com/7", "title": "A change", "state": "merged", "oid": "x", "base": "main", "fork": False, "checks": {}}
+    data = {"checks": {"passed": 1}, "default": "main", "prs": 0, "open": [], "branches": {"x": [merged]}}
     self.send("done", {"/code/a": (data, (0, 0))})
-    self.assertEqual([(r["name"], r["commit"], r["ci"], r["fail"]) for r in self.s.repos], [("b", 1, "", 0), ("a", 0, "SUCCESS", 0)])
+    self.assertEqual([(r["name"], r["commit"], r["ci"], r["fail"]) for r in self.s.repos], [("b", 1, {}, 0), ("a", 0, {"passed": 1}, 0)])
 
 
 class Input(Case):

@@ -26,7 +26,7 @@ Prints one line, or nothing with `--quiet` (`-q`).
 | 1 | work exists only on this machine |
 | 2 | it could not tell: a repo that cannot be read, no repos at all, or a wrong option |
 
-`check` and `ls` agree with the dashboard: a branch GitHub said was merged, at any time in the last week, stays safe while its tip is the one that was merged, also without `gh`. Once GitHub says the repo is gone, that proof goes too.
+`check` and `ls` agree with the dashboard: a branch GitHub said was merged into a trunk (the default branch, or a trunk name that origin has), at any time in the last week, stays safe while its tip is the one that was merged, also without `gh`. Once GitHub says the repo is gone, that proof goes too.
 
 ```sh
 lidless check -q ~/code || echo "not yet"
@@ -77,19 +77,39 @@ With [lazygit](https://github.com/jesseduffield/lazygit) installed, <kbd>Ctrl</k
 
 ## Bricks
 
-A brick is a branch, or a worktree without one. The letter is the kind, taken from the start of the name.
+A brick is a branch, or a worktree without one. Its first mark is the kind, taken from the start of the name: an icon with a Nerd Font, else a letter. The help screen shows the one in use.
 
-| | |
+| Letter | Kind |
 | --- | --- |
 | `F` `H` `B` `R` `L` `C` | feature, hotfix, bugfix, review, release, chore |
-| `M` `D` | main or master, develop |
-| `W` | a worktree without a branch |
+| `M` `D` | main, master or trunk; develop or dev |
+| `W` | a worktree; on the wall one without a branch |
 | `•` | any other name |
+
+Its second mark is the number of commits or files that are only here. Without any it is about the pull request: the checks of an open one, as the worst group and its count (`+` from ten on), else the state.
 
 | Colour | Means |
 | --- | --- |
 | red | commits on no remote; the number counts them |
 | yellow | files that are not committed |
 | purple | stashes |
-| green | merged on GitHub with nothing left to lose: can be deleted |
-| grey | nothing to do; a mark shows the checks of its pull request |
+| green | merged into a trunk with nothing left to lose: can be deleted |
+| grey | nothing to do |
+
+| Pull request | Plain | Means |
+| --- | --- | --- |
+| open | `#` | |
+| draft | `◦` | open, not ready for review |
+| closed | `⊘` | closed without a merge, and the branch still stands where it was |
+| merged | `✓` | merged, and the branch still stands where it was. Into a branch that is no trunk, or a trunk name that is neither the default branch nor on origin, it proves nothing: the commits still count, and the footer says `merged into <branch>` |
+
+| Checks, worst first | Plain | Colour |
+| --- | --- | --- |
+| failed, or cancelled | `✗` | red |
+| needs you | `?` | orange |
+| running | `▸` | yellow |
+| waiting | `…` | yellow |
+| passed | `✓` | green |
+| skipped | `-` | grey |
+
+An item's footer and its line on a repo's page show every group, such as `✗1 ✓4`; where there is no room, and beside a repo's name, only the worst. On a very narrow page a line drops that too when it would push out the branch names; the footer still has it.

@@ -11,6 +11,7 @@ worktrees lie about. The dict `scan` fills:
   nested                              a submodule
   branches trees stashes              items, see `scan`
   remotes remote                      how many are set up, and whether one was ever heard from
+  origin                              {branch: tip} of origin (or the first remote), as of the last fetch
   commit edit new n                   what is only on this machine; n adds the stashes
   other                               commits on no remote by somebody else, or merges git made alone
   behind fetched                      as of the last fetch, which lidless never does itself
@@ -247,7 +248,7 @@ def unpushed(r, *revs):
 def new_repo(path, error="", name="", nested=False):
   return {"path": path, "name": name or os.path.basename(path), "nested": nested, "key": "", "owner": "", "repo": "", "host": "", "web": "",
           "branches": [], "trees": [], "stashes": [], "bricks": [], "commit": 0, "edit": 0, "new": 0, "n": 0, "other": 0,
-          "behind": 0, "fetched": None, "remotes": 0, "remote": False, "me": [], "ignored": None, "ci": "", "prs": 0, "mine": [],
+          "behind": 0, "fetched": None, "remotes": 0, "remote": False, "me": [], "ignored": None, "origin": {}, "ci": {}, "prs": 0, "mine": [],
           "fail": 0, "error": error}
 
 
@@ -277,10 +278,14 @@ def _scan(r, emails):
   bare = maybe(p, "config", "--type=bool", "core.bare") == "true"
   remotes = git(p, "remote").split()
   r["remotes"] = len(remotes)
+  origin = "origin" if "origin" in remotes or not remotes else remotes[0]
   if remotes:
-    r["host"], r["owner"], r["repo"] = web(maybe(p, "remote", "get-url", "origin" if "origin" in remotes else remotes[0]))
+    r["host"], r["owner"], r["repo"] = web(maybe(p, "remote", "get-url", origin))
     r["web"] = "https://%s/%s/%s" % (r["host"], r["owner"], r["repo"]) if r["host"] else ""
-  r["remote"] = bool(git(p, "for-each-ref", "--count=1", "refs/remotes"))
+  refs = git(p, "for-each-ref", "refs/remotes", "--format=%(objectname) %(refname)").split("\n")
+  r["remote"] = bool(refs[0])
+  prefix = "refs/remotes/%s/" % origin
+  r["origin"] = {ref[len(prefix):]: oid for oid, _, ref in (line.partition(" ") for line in refs) if ref.startswith(prefix)}
   where = [p]
   if maybe(p, "config", "--type=bool", "extensions.worktreeConfig") == "true":  # each may have its own
     where += [w for w in re.findall(r"^worktree (.+)$", maybe(p, "worktree", "list", "--porcelain"), re.M)[1:] if os.path.isdir(w)]

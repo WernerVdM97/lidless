@@ -16,7 +16,7 @@ Shown, never counted: commits by other people ("not yours"), and files that git 
 
 Not seen, so mind these: tags that were never pushed, a merge conflict solved by taking one side whole, clones in an ignored folder you may not read, files marked `assume-unchanged` or `skip-worktree`, and what somebody did to the remote since the last fetch. A remote is taken at its word, even when it is a folder on the same disk.
 
-A branch whose tip is the head of a pull request that GitHub merged is safe, whatever git thinks: after a squash merge the commits themselves are nowhere on the remote. The tip must match exactly.
+A branch whose tip is the head of a pull request that GitHub merged into a trunk (the default branch, or `main`, `master`, `develop`, `dev` or `trunk` while origin has that branch) is safe, whatever git thinks: after a squash merge the commits themselves are nowhere on the remote. The tip must match exactly. A merge into any other branch is shown and proves nothing, since that branch may be thrown away with them.
 
 What cannot be read is an error, and an error is never "safe".
 
@@ -30,8 +30,9 @@ app.py     threads and keys    -> cli.py runs it, or prints the same as text
 tabname.py the tmux tab name   -> reads `lidless`, not `python`, while the dashboard runs
 ```
 
+- Only `github.py` knows GitHub's names. Its answer is in lidless's own words (`open`, `draft`, `closed`, `merged` and six groups of checks), so that another git host can fill the same dict.
 - Threads read git and GitHub and post messages. One thread applies them and draws, so no frame shows a half-read repo.
-- The first frame after a scan already holds what GitHub said last time, up to a week old, so a slow or missing `gh` does not repaint the wall or grey it out. A branch that has moved since GitHub was asked keeps its pull request but shows no checks, `main` and `dev` like any other, and a merged one counts only while its tip is the one that was merged. `check` and `ls` start from the same answers, so that they and the wall agree on what is safe when `gh` cannot be asked. Every answer starts again from what the scan found, so a later one can take a green back.
+- The first frame after a scan already holds what GitHub said last time, up to a week old, so a slow or missing `gh` does not repaint the wall or grey it out. A branch that has moved since GitHub was asked keeps its open pull request but shows no checks, `main` and `dev` like any other, and the default branch shows none once its tip on origin has moved. A merged or closed pull request holds only while the branch's tip is its head. `check` and `ls` start from the same answers, so that they and the wall agree on what is safe when `gh` cannot be asked. Every answer starts again from what the scan found, so a later one can take a green back.
 - lazygit is the one program that gets the terminal: lidless leaves it, waits, and looks at the repos again. What lazygit does to a repo is its own doing.
 - git runs with `GIT_OPTIONAL_LOCKS=0`, so not even the index is refreshed, with no prompt and no network protocol allowed. `core.fsmonitor` is off. git still runs the clean filters a repo is configured with, as in any `git status`.
 - Names, subjects and paths are other people's text: control characters, bidi marks and odd links are removed before they reach the terminal.

@@ -142,8 +142,8 @@ class Exit(unittest.TestCase):
 
 
 class LazygitButton(unittest.TestCase):
-  def draw(self, w, tier, name="a", installed="/bin/lazygit", view="tree", ci=""):
-    s = state([repo(name, [branch("x", commit=1)], prs=12, ci=ci)], tier)
+  def draw(self, w, tier, name="a", installed="/bin/lazygit", view="tree", ci=None):
+    s = state([repo(name, [branch("x", commit=1)], prs=12, ci=ci or {})], tier)
     s.lazygit = installed
     if view == "tree":
       s.zoom(s.repos[0]["path"])
@@ -158,8 +158,8 @@ class LazygitButton(unittest.TestCase):
     self.assertEqual(self.draw(100, "nerd")[0], "\U000F02A2 lazygit")
     self.assertEqual(self.draw(100, "plain")[0], "lazygit")
     self.assertEqual(self.draw(50, "plain")[0], "lazygit")
-    self.assertEqual(self.draw(40, "plain", LONG, ci="SUCCESS")[0], "lg")
-    self.assertEqual(self.draw(40, "nerd", LONG, ci="SUCCESS")[0], "\U000F02A2")
+    self.assertEqual(self.draw(40, "plain", LONG, ci={"passed": 1})[0], "lg")
+    self.assertEqual(self.draw(40, "nerd", LONG, ci={"passed": 1})[0], "\U000F02A2")
 
   def test_nothing_runs_over_it(self):
     for tier in TIERS:
@@ -195,7 +195,7 @@ class Letter(unittest.TestCase):
   def test_a_cut_name_still_shows_it(self):
     for w, h in SIZES:
       for n in (1, 20):
-        c = views.draw(state([repo("long" * 60 + "%02d" % i, [branch("x", commit=1)], ci="SUCCESS") for i in range(n)]), w, h)
+        c = views.draw(state([repo("long" * 60 + "%02d" % i, [branch("x", commit=1)], ci={"passed": 1}) for i in range(n)]), w, h)
         self.assertIn("\u2026 a", "\n".join(c.text()), (w, h, n))
         self.assertEqual(c.over, [])
       c = views.draw(state([repo("long" * 60)]), w, h)
@@ -209,6 +209,156 @@ class Letter(unittest.TestCase):
       text = "\n".join(views.draw(s, 50, 20).text())
       self.assertIn("app", text)
       self.assertNotRegex(text, "app(\\d\\d)? [a-z]\\b")
+
+
+def opened(number=7, state="open", checks=None, **k):
+  return dict({"number": number, "url": "https://example.com/%d" % number, "title": "A change", "state": state, "checks": checks or {},
+               "oid": "x", "base": "main", "fork": False}, **k)
+
+
+def brick(s, name="feature/x", w=110):
+  """(text, colour of the last glyph) of a branch's brick on the wall."""
+  c = views.draw(s, w, 30)
+  y, x = min(h[:2] for h in c.hits if h[-1][0] == "brick" and h[-1][3] == name)
+  return c.text()[y][x:x + 5], c.rows[y][x + 3][1]
+
+
+class Kinds(unittest.TestCase):
+  NAMES = ("feature/x", "hotfix/x", "bugfix/x", "review/x", "release/x", "chore/x", "main", "develop", "spike")
+  WORDS = ("feature", "hotfix", "bugfix", "review", "release", "chore", "main", "develop", "other")
+  ICONS = "\U000F0674\U000F0238\U000F00E4\U000F0420\U000F14DE\U000F05B7\U000F02DC\U000F0169\U000F09DF"
+  LETTERS = "FHBRLCMD\u2022"
+
+  def work(self, tier):
+    return state([repo("a", [branch(n, commit=1) for n in self.NAMES], [tree("w", new=1)])], tier)
+
+  def test_an_icon_in_the_nerd_tier_and_the_letter_in_the_plain_one(self):
+    for tier, marks, worktree in (("nerd", self.ICONS, "\U000F14CB"), ("plain", self.LETTERS, "W")):
+      s = self.work(tier)
+      for name, mark in zip(self.NAMES, marks):
+        self.assertEqual(brick(s, name)[0][1], mark, (tier, name))
+      self.assertEqual(brick(s, "/code/x/w")[0][1], worktree)
+      s.zoom("/code/a")
+      rows = views.draw(s, 110, 40).text()
+      for name, mark in zip(("x", "develop", "w"), (marks[0], marks[-2], worktree)):
+        self.assertTrue(any(line[3:6] == " %s " % mark and line[7:].startswith(name) for line in rows), (tier, name))
+      s.view = "help"
+      for word, mark in zip(self.WORDS + ("worktree",), marks + worktree):
+        self.assertIn("%s %s" % (mark, word), text(s))
+
+
+class Checks(unittest.TestCase):
+  def work(self, checks, tier="nerd", state_="open", ci=None):
+    return state([repo("a", [branch("feature/x", pr=opened(state=state_, checks=checks))], ci=ci or {}, mine=[1])], tier)
+
+  def test_a_brick_has_the_worst_group_and_its_count(self):
+    for tier, failed, needs, running, waiting, passed, skipped in (
+        ("plain", "\u2717", "?", "\u25b8", "\u2026", "\u2713", "-"),
+        ("nerd", "\U000F0156", "\U000F0026", "\U000F040A", "\U000F0150", "\U000F012C", "\U000F0374")):
+      for checks, want in (({"passed": 4, "failed": 1}, failed + "1"), ({"needs": 2, "running": 1}, needs + "2"), ({"running": 3}, running + "3"),
+                           ({"waiting": 9, "passed": 1}, waiting + "9"), ({"passed": 10}, passed + "+"), ({"skipped": 1}, skipped + "1")):
+        self.assertEqual(brick(self.work(checks, tier))[0][2:4], want, (tier, checks))
+
+  def test_the_footer_shows_every_group(self):
+    s = self.work({"failed": 1, "passed": 4}, "plain")
+    s.hot = ("brick", "/code/a", "branch", "feature/x")
+    self.assertIn("PR #7  \u27171 \u27134  A change", text(s))
+
+  def test_the_page_of_a_repo_shows_every_group_where_there_is_room(self):
+    s = self.work({"failed": 1, "running": 2, "passed": 14}, "plain")
+    s.zoom("/code/a")
+    self.assertIn("\u27171 \u25b82 \u271314 7", text(s))
+    c = views.draw(s, 50, 30)
+    self.assertIn("\u27171 7", c.text()[3])
+    self.assertEqual(c.over, [])
+
+  def test_beside_a_name_the_count_where_there_is_room(self):
+    rs = lambda n, name: state([repo(name % i, [branch("x", commit=1)], ci={"failed": 12, "passed": 1}) for i in range(n)], "plain")
+    self.assertIn("app00 a \u271712 ", text(rs(1, "app%02d")))
+    tight = text(rs(1, "long" * 60 + "%02d"), 40, 30)
+    self.assertIn("\u2026 a \u2717 ", tight)
+    self.assertIn("app00 a \u271712", "\n".join(views.draw(rs(20, "app%02d"), 50, 20).text()))
+    s = rs(1, "app%02d")
+    self.assertIn("\u271712 checks", text(s))
+    s.zoom("/code/app00")
+    self.assertIn("\u271712", views.draw(s, 100, 30).text()[0])
+
+
+class PullRequests(unittest.TestCase):
+  STATES = (("open", "#", "\U000F04C2", "blue"), ("draft", "\u25e6", "\uf4dd", "fg_mute"), ("closed", "\u2298", "\uf4dc", "red"),
+            ("merged", "\u2713", "\U000F062D", "purple"))
+
+  def work(self, pr, tier="plain", **k):
+    s = state([repo("a", [branch("feature/x", pr=pr, **k)], mine=[1])], tier)
+    s.hot = ("brick", "/code/a", "branch", "feature/x")
+    return s
+
+  def test_the_icon_on_a_brick(self):
+    for name, plain, nerd, colour in self.STATES:
+      for tier, icon in (("plain", plain), ("nerd", nerd)):
+        s = self.work(opened(state=name), tier)
+        s.hot = None
+        self.assertEqual(brick(s), (" %s %s " % (s.g["feature"], icon), colour), (name, tier))
+
+  def test_on_a_green_brick_it_has_the_text_colour(self):
+    s = self.work(opened(state="merged"), merged=opened(state="merged"), clear=True)
+    s.hot = None
+    self.assertEqual(brick(s), (" F \u2713 ", "on_accent"))
+
+  def test_work_wins_over_the_icon(self):
+    self.assertEqual(brick(self.work(opened(state="closed"), commit=3))[0], " F 3 ")
+
+  def test_checks_of_an_open_one_win_over_its_icon(self):
+    self.assertEqual(brick(self.work(opened(state="draft", checks={"passed": 2})))[0], " F\u27132 ")
+
+  def test_the_footer_says_the_state_unless_it_is_open(self):
+    self.assertIn("PR #7  A change", text(self.work(opened())))
+    for name in ("draft", "closed", "merged"):
+      self.assertIn("PR #7  %s  A change" % name, text(self.work(opened(state=name))))
+
+  def test_merged_elsewhere_says_where(self):
+    s = self.work(opened(state="merged", base="feature/base"), commit=2)
+    self.assertIn("merged into feature/base in #7", text(s))
+    self.assertNotIn("merged in #7", text(s))
+
+  def test_the_page_of_a_narrow_screen_keeps_names_and_headings(self):
+    every = [opened(number=n, state=name, checks=checks) for n in (1234, 12345) for name, checks in
+             (("draft", {"passed": 12}), ("open", {"failed": 1, "passed": 12}), ("open", None), ("closed", None))]
+    for p in every:
+      for tier in TIERS:
+        for w in (40, 45, 50):
+          s = state([repo("a", [branch("feature/login%02d" % i, pr=p, commit=1) for i in range(12)], [tree("t%d" % i) for i in range(12)])], tier)
+          s.zoom("/code/a")
+          rows = views.draw(s, w, 40).text()
+          case = (p["number"], p["state"], tier, w)
+          self.assertEqual(sum("lo" in line[7:] for line in rows[2:16]), 12, case)
+          for word in ("BRANCHES", "WORKTREES"):
+            line = next(line for line in rows if word in line)
+            self.assertIn(word + "  12", line, case)
+            self.assertIn(line.split(word + "  12")[1][:1], ("", " "), case)
+
+  def test_the_page_keeps_of_a_pull_request_what_leaves_the_names_room(self):
+    s = self.work(opened(number=1234, state="draft", checks={"passed": 12}))
+    s.zoom("/code/a")
+    for w, want, gone in ((50, "\u25e6 \u271312 1234", None), (45, "\u25e6 1234", "\u271312")):
+      row = views.draw(s, w, 40).text()[3]
+      self.assertIn(want, row, w)
+      if gone:
+        self.assertNotIn(gone, row, w)
+
+  def test_the_page_keeps_the_worst_checks_where_they_cost_the_names_nothing(self):
+    s = self.work(opened(number=42, checks={"failed": 1, "passed": 4}))
+    s.zoom("/code/a")
+    self.assertIn("\u27171 42", views.draw(s, 40, 40).text()[3])
+
+  def test_the_page_of_a_repo(self):
+    for name, plain, _, _ in self.STATES[1:]:
+      s = self.work(opened(state=name))
+      s.zoom("/code/a")
+      self.assertIn("%s 7" % plain, text(s), name)
+    s = self.work(opened())
+    s.zoom("/code/a")
+    self.assertIn("#7", text(s))
 
 
 class Words(unittest.TestCase):

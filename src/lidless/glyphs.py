@@ -8,12 +8,20 @@ import unicodedata
 NARROW = 63
 TIERS = ("nerd", "plain")
 _ALL = {
-  "warn": ("\U000F0026", "!"), "ok": ("\U000F012C", "\u2713"), "bad": ("\U000F0156", "\u2717"), "run": ("\U000F0996", "*"),
+  "warn": ("\U000F0026", "!"), "ok": ("\U000F012C", "\u2713"), "bad": ("\U000F0156", "\u2717"),
   "commit": ("\U000F0167", "\u2191"), "edit": ("\U000F03EB", "\u00b1"), "new": ("\U000F0752", "+"), "stash": ("\U000F003C", "\u2261"),
   "down": ("\U000F0162", "\u2193"), "disk": ("\U000F02CA", ""), "clock": ("\U000F0150", ""), "broom": ("\U000F00E2", "\u2713"),
   "pr": ("\U000F04C2", "PR"), "branch": ("\U000F062C", ""), "tree": ("\U000F0645", ""), "back": ("\U000F0141", "<"),
   "link": ("\U000F03CC", ""), "ticket": ("\U000F0516", ""), "eye": ("\U000F0208", ""), "copy": ("\U000F018F", ""),
   "quit": ("\u00d7", "\u00d7"), "git": ("\U000F02A2", ""),
+  # checks; "ok" and "bad" above are passed and failed
+  "needs": ("\U000F0026", "?"), "running": ("\U000F040A", "\u25b8"), "waiting": ("\U000F0150", "\u2026"), "skipped": ("\U000F0374", "-"),
+  # pull request states
+  "open": ("\U000F04C2", "#"), "draft": ("\uf4dd", "\u25e6"), "closed": ("\uf4dc", "\u2298"), "merged": ("\U000F062D", "\u2713"),
+  # branch kinds: the plain one is the letter
+  "feature": ("\U000F0674", "F"), "hotfix": ("\U000F0238", "H"), "bugfix": ("\U000F00E4", "B"), "review": ("\U000F0420", "R"),
+  "release": ("\U000F14DE", "L"), "chore": ("\U000F05B7", "C"), "worktree": ("\U000F14CB", "W"), "main": ("\U000F02DC", "M"),
+  "develop": ("\U000F0169", "D"), "other": ("\U000F09DF", "\u2022"),
 }
 
 
