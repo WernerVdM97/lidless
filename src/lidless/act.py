@@ -187,7 +187,7 @@ def plan(r):
       why = "has only refspecs that write outside %s, such as %s" % (OURS, next(s for s in specs if s))
     else:
       url = _maybe(p, "remote", "get-url", "--", name).split("\n")[0]
-      if not _itself(p, common, url):
+      if not url or not _itself(p, common, url):  # without one git says what is wrong
         out["remotes"].append({"name": name, "url": glyphs.clean(_shown(url)), "host": _host(url), "refspecs": keep, "raw": url})
         continue
       why = "leads to this clone itself"
@@ -314,7 +314,7 @@ class _Job:
 
 
 def _run(d, args, env, until, job, url):
-  """(what git printed, what it said, what went wrong or ""). Into files: an ssh that stays behind to share its
+  """(what git printed, what it said, what went wrong or ""), only the last fit for the screen. Into files: an ssh that stays behind to share its
   connection would hold a pipe open. In a session of its own there is no terminal to ask on."""
   with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
     with _lock:
@@ -339,9 +339,9 @@ def _run(d, args, env, until, job, url):
         del _running[p]
     out.seek(0)
     err.seek(0)
-    said = _hidden(os.fsdecode(err.read()), url)
+    said = os.fsdecode(err.read())
     if p.returncode and not error:
-      error = STOPPED if _over.is_set() or job.ended else _why(said)
+      error = STOPPED if _over.is_set() or job.ended else _why(_hidden(said, url))
     return os.fsdecode(out.read()), said, error
 
 
@@ -410,7 +410,7 @@ def _remote(p, what, todo, job):
   # git says 0 all the same when it refuses a branch of a shallow remote
   refused = re.search(r"^warning: (rejected .*)", said, re.M)
   if refused and not out["error"]:
-    out["error"] = glyphs.cut(refused[1], 200)
+    out["error"] = glyphs.cut(_hidden(refused[1], todo["raw"]), 200)
   out["ok"] = not out["error"]
   after = _branches(p)
   out["gone"] = sorted((ref, oid) for ref, oid in before.items() if ref not in after)
@@ -459,7 +459,7 @@ def _fetch(r, what, job):
       try:
         got = _remote(r["path"], what, todo, job)
       except Exception as e:  # the other remotes have their own turn
-        got = _result(todo, _said(e))
+        got = _result(todo, STOPPED if _over.is_set() else _said(e))
       finally:
         job.done(todo["host"])
     out["remotes"].append(got)

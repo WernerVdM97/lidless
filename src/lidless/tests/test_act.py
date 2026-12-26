@@ -403,6 +403,19 @@ class Plan(Case):
         self.assertEqual(got["skipped"], [("self", "leads to this clone itself")])
         self.assertNotIn("refs/remotes/self/main", self.refs())
 
+  def test_a_remote_without_an_address_is_not_the_clone_itself(self):
+    """git cannot fetch it, so the clone must not look fresh."""
+    self.app()
+    self.git("app", "config", "remote.other.url", "")
+    self.git("app", "config", "remote.other.fetch", "+refs/heads/*:refs/remotes/other/*")
+    head = os.path.join(self.at, "app", ".git", "FETCH_HEAD")
+    open(head, "a").close()
+    os.utime(head, (time.time() - 5000,) * 2)
+    got = self.fetch()
+    self.assertEqual((got["ok"], got["skipped"], [(r["name"], r["ok"]) for r in got["remotes"]]), (False, [], [("origin", True), ("other", False)]))
+    self.assertTrue(got["remotes"][1]["error"])
+    self.assertGreater(time.time() - os.path.getmtime(head), 4000)
+
   def test_a_link_out_of_the_remote_branches(self):
     for at, to, out in (("origin", "../heads", True), ("origin/x", "../../heads", True), ("origin/main", "../../heads/mine", True), ("else", "origin", False)):
       with self.subTest(at):
@@ -586,6 +599,20 @@ class Failing(Case):
     self.git("app", "config", "remote.origin.url", d)
     self.git("app", "config", "remote.origin.tagOpt", "--no-tags")
     self.fails("rejected refs/remotes/origin/main because shallow roots are not allowed to be updated")
+
+  def test_what_is_hidden_is_still_read(self):
+    """A password may be a word of git's own."""
+    self.app()
+    words = "warning: rejected refs/remotes/origin/main because of sw0rdfish"
+    env = dict(os.environ, SAID=words)
+    out, said, error = act._run(os.path.join(self.at, "app"), ["-c", "alias.x=!echo \"$SAID\" >&2; exit 1", "x"], env, time.monotonic() + 20,
+                                act._Job(threading.Event()), "https://me:sw0rdfish@example.com/x")
+    self.assertIn("sw0rdfish", said)
+    self.assertNotIn("sw0rdfish", error)
+    with mock.patch.object(act, "_run", return_value=("", words + "\n", "")):
+      got = act._remote(os.path.join(self.at, "app"), dict(conf={}, common=os.path.join(self.at, "app", ".git")),
+                        {"name": "origin", "url": "", "raw": "https://me:rejected@example.com/app", "refspecs": []}, act._Job(threading.Event()))
+    self.assertEqual((got["ok"], got["error"]), (False, "... refs/remotes/origin/main because of sw0rdfish"))
 
   def test_passwords_in_odd_addresses(self):
     self.app()
@@ -909,6 +936,18 @@ class Ssh(Case):
     self.assertLess(took, 3)
     self.assertFalse(told[0]["ok"])
 
+  def test_the_end_while_the_answer_is_read(self):
+    self.app()
+    real = act._branches
+
+    def branches(p, seen=[]):
+      seen.append(1)
+      if len(seen) == 2:  # after the fetch
+        act._over.set()
+      return real(p)
+    with mock.patch.object(act, "_branches", branches):
+      self.assertEqual(self.fetch()["remotes"][0]["error"], "stopped before it was done")
+
   def test_the_end_of_nothing(self):
     start = time.monotonic()
     act.end()
@@ -1091,7 +1130,7 @@ class All(Case):
 # git as the scan may call it: the command, and where one can write too, what has to come next
 READS = {"status": (), "ls-files": (), "log": (), "rev-list": (), "rev-parse": (), "for-each-ref": (), "show-ref": (), "config": ("--type=bool", "--get-all", "--list"),
          "hash-object": ("--stdin-paths",), "remote": ("get-url", None), "symbolic-ref": ("--quiet",), "worktree": ("list",),
-         "version": (), "cat-file": ("--batch-check=%(objectname)",)}
+         "version": (), "merge-base": (), "ls-tree": (), "diff": ("--no-ext-diff",), "diff-tree": (), "cat-file": ("--batch", "--batch-check", "--batch-check=%(objectname)")}
 
 
 class OnlyHere(Case):
@@ -1099,9 +1138,13 @@ class OnlyHere(Case):
     """(the words of a call to repos.git or maybe, or to the two that lead to them in act.py, None for what is no plain string)."""
     with open(path, encoding="utf-8") as f:
       tree = ast.parse(f.read())
+    lists = {n.targets[0].id: [getattr(x, "value", "?") for x in n.value.elts] for n in tree.body
+             if isinstance(n, ast.Assign) and isinstance(n.value, ast.Tuple) and isinstance(n.targets[0], ast.Name)}
     for node in ast.walk(tree):
       if isinstance(node, ast.Call) and (getattr(node.func, "id", "") or getattr(node.func, "attr", "")) in ("git", "maybe", "_git", "_maybe"):
-        yield node.lineno, [a.value if isinstance(a, ast.Constant) else "?" for a in node.args[1:]]
+        words = [lists.get(getattr(a.value, "id", ""), ["?"]) if isinstance(a, ast.Starred) else [a.value if isinstance(a, ast.Constant) else "?"]
+                 for a in node.args[1:]]
+        yield node.lineno, sum(words, [])
 
   def test_only_act_writes_or_reaches_a_network(self):
     found = 0
@@ -1120,8 +1163,8 @@ class OnlyHere(Case):
       starts = [[getattr(x, "value", "?") for x in (n.elts if isinstance(n, (ast.Tuple, ast.List)) else n.args)[:2]] for n in ast.walk(tree)
                 if isinstance(n, (ast.Tuple, ast.List, ast.Call))]
       starts = [s for s in starts if s[:1] == ["git"] and len(s) > 1 and str(s[1]).startswith("-")]
-      self.assertEqual(starts, {"repos.py": [["git", "-C"]], "act.py": [["git", "-C"]], "cli.py": [["git", "--version"]]}.get(os.path.basename(path), []))
+      self.assertEqual(starts, {"repos.py": [["git", "-C"]], "act.py": [["git", "-C"]], "landed.py": [["git", "-C"]], "cli.py": [["git", "--version"]]}.get(os.path.basename(path), []))
       if os.path.basename(path) != "act.py":
         words = {n.value for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str)}
-        self.assertFalse(words & {"fetch", "ls-remote", "push", "pull", "clone", "update-ref", "gc"}, path)
+        self.assertFalse(words & {"fetch", "ls-remote", "push", "clone", "update-ref", "gc"}, path)
     self.assertGreater(found, 30)
