@@ -144,6 +144,17 @@ def groups(s, checks):
 
 
 # pieces ----------------------------------------------------------------
+def pixels(c, y, x, h, w, pixel):
+  """Draws in half blocks, two to a cell: pixel(column, row) gives a colour or None."""
+  for r in range(h):
+    for i in range(w):
+      top, low = pixel(i, 2 * r), pixel(i, 2 * r + 1)
+      if top and low:
+        c.put(y + r, x + i, "\u2580", top, low)
+      elif top or low:
+        c.put(y + r, x + i, "\u2580" if top else "\u2584", top or low)
+
+
 def eye(c, y, x, h, w, look=0.0, hues=("yellow", "orange", "red")):
   """Half-block pixels, two per cell. `look` turns the iris from -1 to 1."""
   def pixel(i, j):
@@ -155,13 +166,7 @@ def eye(c, y, x, h, w, look=0.0, hues=("yellow", "orange", "red")):
       return None
     d = math.hypot(dx * .85, dy) / h
     return hues[0] if d < .42 else hues[1] if d < .72 else hues[2] if d < 1.05 else "surface_2"
-  for r in range(h):
-    for i in range(w):
-      top, low = pixel(i, 2 * r), pixel(i, 2 * r + 1)
-      if top and low:
-        c.put(y + r, x + i, "\u2580", top, low)
-      elif top or low:
-        c.put(y + r, x + i, "\u2580" if top else "\u2584", top or low)
+  pixels(c, y, x, h, w, pixel)
 
 
 def exit_button(s, c, fg="fg_mute"):

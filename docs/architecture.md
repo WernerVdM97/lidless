@@ -36,6 +36,7 @@ github.py  gh api graphql      -> pull requests, checks, merged commits; cached 
 landed.py  git, read only      -> what has reached a trunk in another form; kept in a cache, checked after every scan
 deck.py    swd ls --json       -> the agents swarmdeck watches and their faces; asked again every 30 seconds
 views.py   dicts               -> a grid of cells, with what each cell does when clicked
+popup.py   a grid of cells     -> the same under a box: a question, work going on or what came of it
 app.py     threads and keys    -> cli.py runs it, or prints the same as text
 tabname.py the tmux tab name   -> reads `lidless`, not `python`, while the dashboard runs
 ```

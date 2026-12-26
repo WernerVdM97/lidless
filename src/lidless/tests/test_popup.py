@@ -1,0 +1,222 @@
+import unittest
+
+from lidless import popup
+from lidless.canvas import Canvas
+from lidless.glyphs import TIERS, cells
+
+SIZES = ((148, 39), (100, 30), (63, 20), (50, 39), (40, 12))
+NOW = 1_800_000_000
+LINK = "https://example.com/pull/1"
+LONG = "feature/" + "long-name-" * 12
+WIDE = "\u6f22\u5b57" * 40
+NOTES = ["app: 2 commits on no remote", LONG, WIDE, "web-shop: \033[31m\u202e" + "e\u0301" * 60]
+MANY = ["repo-%02d has work" % i for i in range(60)]
+
+
+def under(w, h, wide=False):
+  """A dashboard to draw over: links, places to click and, when asked, wide characters everywhere."""
+  c = Canvas(w, h)
+  for y in range(h):
+    c.put(y, 1 if wide and y % 2 else 0, ("\u6f22" if wide else "x") * ((w - 1) // (2 if wide else 1)), link=LINK, act=("repo", y))
+  return c
+
+
+def ask(notes=NOTES, question="Fetch all 24 repos?"):
+  return popup.Ask("fetch", question, notes, "go")
+
+
+def busy(done=12, **k):
+  return popup.Busy("fetching", 24, done, **dict({"running": ["app", "web-shop", LONG, "api"], "failed": 2}, **k))
+
+
+def text(c):
+  return "\n".join(c.text())
+
+
+def tile(a, name):
+  x0, y0, x1, y1 = a.tiles[name]
+  return [(x, y) for y in range(y0, y1) for x in range(x0, x1)]
+
+
+def draws(tier):
+  """Every state, as (name, function of a canvas)."""
+  yield "ask", lambda c: popup.draw_ask(c, ask(), ("yes",))
+  yield "short ask", lambda c: popup.draw_ask(c, ask([]), None)
+  yield "long ask", lambda c: popup.draw_ask(c, ask(MANY, "Delete " + LONG + " and " + WIDE + "?"), ("no",))
+  for done in (0, 12, 23, 24):
+    yield "busy %d" % done, lambda c, done=done: popup.draw_busy(c, busy(done), NOW, tier)
+  yield "stopping", lambda c: popup.draw_busy(c, busy(stopping=True), NOW, tier)
+  yield "nothing runs", lambda c: popup.draw_busy(c, popup.Busy("fetching", 0), NOW, tier)
+  yield "done", lambda c: popup.draw_done(c, "24 fetched", [], ("close",))
+  yield "failures", lambda c: popup.draw_done(c, "22 fetched, 2 not", [LONG, WIDE])
+  yield "many failures", lambda c: popup.draw_done(c, "0 fetched, 60 not", MANY)
+
+
+class Every(unittest.TestCase):
+  def test_nothing_runs_off_the_edge_or_splits_a_wide_character(self):
+    for w, h in SIZES + ((24, 8), (12, 4)):
+      for tier in TIERS:
+        for name, draw in draws(tier):
+          for wide in (False, True):
+            c = under(w, h, wide)
+            draw(c)
+            if (w, h) in SIZES:
+              self.assertEqual(c.over, [], (w, h, tier, name))
+            for y, row in enumerate(c.rows):
+              self.assertEqual(sum(cells(cell[0]) for cell in row), w, (w, h, tier, name, wide, y))
+
+  def test_nothing_under_a_box_can_be_clicked(self):
+    for w, h in SIZES:
+      for name, draw in draws("nerd"):
+        c = under(w, h)
+        draw(c)
+        self.assertEqual([cell for row in c.rows for cell in row if cell[5]], [], (w, h, name))
+        self.assertEqual({a[0] for *_, a in c.hits} - {"yes", "no", "close", "stop"}, set(), (w, h, name))
+
+  def test_the_same_moment_gives_the_same_picture(self):
+    for w, h in SIZES:
+      for tier in TIERS:
+        for name, draw in draws(tier):
+          a, b = under(w, h), under(w, h)
+          draw(a)
+          draw(b)
+          self.assertEqual(a.rows, b.rows, (w, h, tier, name))
+
+
+class Question(unittest.TestCase):
+  def drawn(self, w, h, a=None, pointed=None):
+    a, c = a or ask(), under(w, h)
+    popup.draw_ask(c, a, pointed)
+    return a, c
+
+  def test_the_tiles_are_where_answer_thinks_they_are(self):
+    for w, h in SIZES:
+      a, c = self.drawn(w, h)
+      self.assertEqual({y for _, y in tile(a, "yes")}.__len__(), 3 if h >= popup.TALL else 1, (w, h))
+      for y in range(h):
+        for x in range(w):
+          act = c.at(y, x)
+          x0, y0, x1, y1 = a.box
+          inside = x0 <= x < x1 and y0 <= y < y1
+          want = True if act == ("yes",) else False if act == ("no",) or not inside else None
+          self.assertIs(popup.answer(a, ("click", x, y)), want, (w, h, x, y))
+      for name, label in (("yes", "(y)es"), ("no", "(n)o")):
+        x0, y0, x1, y1 = a.tiles[name]
+        self.assertIn(label, c.text()[y0 + (y1 - y0) // 2][x0:x1], (w, h))
+
+  def test_only_y_is_yes(self):
+    a, _ = self.drawn(100, 30)
+    for key in ("y", "Y"):
+      self.assertIs(popup.answer(a, ("key", key)), True)
+    for key in ("n", "esc", "q", "enter"):
+      self.assertIs(popup.answer(a, ("key", key)), False, key)
+    for event in (("key", "space"), ("key", "ctrl-c"), ("key", "x"), ("key", "alt-y"), ("hover", 0, 0), ("wheel", 1), ("resize",)):
+      self.assertIsNone(popup.answer(a, event), event)
+
+  def test_no_yes_to_a_box_that_was_not_seen(self):
+    a = ask()
+    self.assertIsNone(popup.answer(a, ("key", "y")))
+    self.assertIsNone(popup.answer(a, ("click", 0, 0)))
+    for w, h, question in ((40, 4, "Fetch?"), (40, 12, "word " * 200), (8, 30, "Fetch?")):
+      a, c = self.drawn(w, h, ask(MANY, question))
+      self.assertNotIn("yes", a.tiles, (w, h))
+      self.assertIsNone(popup.answer(a, ("key", "y")))
+      self.assertNotIn(("yes",), [h[3] for h in c.hits])
+      self.assertIs(popup.answer(a, ("key", "n")), False)
+
+  def test_cut_notes_say_how_many_are_missing(self):
+    for w, h in SIZES + ((40, 7),):
+      a, c = self.drawn(w, h, ask(MANY))
+      lines = [line.strip("\u2503 x") for line in c.text()]
+      shown = sum(line.startswith("repo-") for line in lines)
+      last = max(i for i, line in enumerate(lines) if "more not shown" in line)
+      self.assertEqual(lines[last], "+%d more not shown" % (60 - shown), (w, h))
+      self.assertFalse(any(line.startswith("repo-") for line in lines[last:]))
+      self.assertIn("yes", a.tiles)
+
+  def test_notes_that_fit_are_all_there(self):
+    a, c = self.drawn(148, 39, ask(["one", "two"]))
+    self.assertNotIn("more", text(c))
+    for word in ("fetch", "Fetch all 24 repos?", "one", "two"):
+      self.assertIn(word, text(c))
+
+  def test_the_pointer_lights_a_tile(self):
+    for name in ("yes", "no"):
+      a, c = self.drawn(100, 30)
+      _, lit = self.drawn(100, 30, pointed=(name,))
+      x, y = tile(a, name)[0]
+      self.assertNotEqual(c.rows[y][x][2], lit.rows[y][x][2], name)
+
+
+class Working(unittest.TestCase):
+  def drawn(self, w, h, state=None, now=NOW, tier="nerd"):
+    c = under(w, h)
+    popup.draw_busy(c, state or busy(), now, tier)
+    return c
+
+  def test_it_says_how_far_and_how_to_stop(self):
+    for w, h in SIZES:
+      for tier in TIERS:
+        said = text(self.drawn(w, h, tier=tier))
+        for word in ("fetching", "12/24", "2 failed", "app", "+", "esc stops after the running ones"):
+          self.assertIn(word, said, (w, h, tier))
+        said = text(self.drawn(w, h, busy(stopping=True, failed=0), tier=tier))
+        self.assertIn("stopping after the running ones", said)
+        self.assertNotIn("esc", said)
+        self.assertNotIn("failed", said)
+
+  def test_a_tap_on_the_hint_stops(self):
+    for w, h in SIZES:
+      c = self.drawn(w, h)
+      y = next(i for i, line in enumerate(c.text()) if "esc stops" in line)
+      x = c.text()[y].index("esc stops")
+      self.assertEqual((c.at(y, x), c.at(y, x + 10)), (("stop",), ("stop",)), (w, h))
+      self.assertEqual(self.drawn(w, h, busy(stopping=True)).hits, [])  # once is enough
+
+  def test_a_narrow_or_low_screen_gets_a_bar_that_stands_still(self):
+    for w, h, tier in ((50, 39, None), (40, 12, None), (100, 14, None), (148, 39, "plain")):
+      a, b = (self.drawn(w, h, now=now, tier=tier) for now in (NOW, NOW + 7.3))
+      self.assertEqual(a.rows, b.rows, (w, h))
+      bar = next(line for line in a.text() if "\u2591" in line)
+      self.assertEqual(bar.count("\u2588"), bar.count("\u2591"), (w, h))
+
+  def test_the_ring_turns_at_most_ten_times_a_second(self):
+    for w, h in ((148, 39), (100, 30), (63, 20)):
+      first = self.drawn(w, h, now=NOW).rows
+      self.assertEqual(self.drawn(w, h, now=NOW + .09).rows, first, (w, h))
+      self.assertNotEqual(self.drawn(w, h, now=NOW + .15).rows, first, (w, h))
+
+  def test_the_ring_changes_little_from_one_frame_to_the_next(self):
+    for w, h in ((148, 39), (63, 20)):
+      frames = [self.drawn(w, h, now=NOW + i / 10 + .01).rows for i in range(30)]
+      lit = sum(cell[0] in "\u2580\u2584" for row in frames[0] for cell in row)
+      for a, b in zip(frames, frames[1:]):
+        changed = sum(x != y for p, q in zip(a, b) for x, y in zip(p, q))
+        self.assertLess(changed, lit / 3, (w, h))
+
+  def test_the_done_part_burns_brighter(self):
+    def bright(done):
+      c = self.drawn(100, 30, busy(done))
+      return sum(colour in ("yellow", "orange") for row in c.rows for cell in row if cell[0] in ("\u2580", "\u2584") for colour in cell[1:3])
+    self.assertLess(bright(0), bright(12))
+    self.assertLess(bright(12), bright(23))
+
+
+class Results(unittest.TestCase):
+  def test_cut_failures_are_counted(self):
+    for w, h in SIZES:
+      c = under(w, h)
+      popup.draw_done(c, "0 fetched, 60 not", MANY)
+      lines = [line.strip("\u2503 x") for line in c.text()]
+      shown = sum(line.startswith("repo-") for line in lines)
+      self.assertIn("+%d more not shown" % (60 - shown), lines, (w, h))
+      self.assertIn("0 fetched, 60 not", lines)
+      self.assertEqual({a[0] for *_, a in c.hits}, {"close"}, (w, h))
+
+  def test_any_key_or_click_closes(self):
+    for event, closes in ((("key", "x"), True), (("key", "esc"), True), (("click", 0, 0), True), (("hover", 0, 0), False), (("wheel", 1), False)):
+      self.assertIs(popup.closes(event), closes, event)
+
+
+if __name__ == "__main__":
+  unittest.main()
