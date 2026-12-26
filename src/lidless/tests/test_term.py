@@ -1,6 +1,7 @@
 import os
 import time
 import unittest
+from unittest import mock
 
 from lidless.term import Decoder, Terminal
 
@@ -14,6 +15,9 @@ class Input(unittest.TestCase):
     self.assertEqual(self.feed(b"a\r\t\x12\x1b[A\x1b[Z\x1b[6~\x1bOB"),
                      [("key", k) for k in ("a", "enter", "tab", "ctrl-r", "up", "btab", "pgdn", "down")])
     self.assertEqual(self.feed(b"\x1b"), [("key", "esc")])
+
+  def test_ctrl_g_is_decoded(self):
+    self.assertEqual(self.feed(b"\x07"), [("key", "ctrl-g")])
 
   def test_a_sequence_in_pieces(self):
     self.assertEqual(self.feed(b"\x1b", b"[", b"B"), [("key", "down")])
@@ -31,6 +35,22 @@ class Input(unittest.TestCase):
       got += t.wait(0)
       time.sleep(.1)
     self.assertEqual(got, [("hover", 9, 4), ("hover", 10, 4)])
+
+
+class Aside(unittest.TestCase):
+  def ends(self, group):
+    """What is done to the terminal when lidless is ended while another program has it."""
+    t, done = Terminal(), []
+    t.leave, t.write, t._saved = lambda: None, lambda *a: done.append("write"), None
+    with mock.patch("os.tcgetpgrp", **group), mock.patch("termios.tcsetattr", lambda *a: done.append("mode")):
+      with self.assertRaises(SystemExit):
+        t.aside(mock.Mock(side_effect=SystemExit(143)))
+    return done
+
+  def test_in_the_background_the_terminal_is_the_shells(self):  # touching it would stop lidless for good
+    self.assertEqual(self.ends({"return_value": os.getpgrp() + 1}), [])
+    self.assertEqual(self.ends({"return_value": os.getpgrp()}), ["mode", "write"])
+    self.assertEqual(self.ends({"side_effect": OSError}), ["mode", "write"])
 
 
 if __name__ == "__main__":

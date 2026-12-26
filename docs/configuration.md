@@ -29,6 +29,7 @@ jira_url=https://jira.example.com
 | --- | --- |
 | `LIDLESS_CONFIG` | settings file, replacing `~/.config/lidless/lidless.conf` |
 | `LIDLESS_GH` | the command to use for `gh` |
+| `LIDLESS_LAZYGIT` | the command to use for `lazygit` |
 | `LIDLESS_DEBUG` | `1` prints a traceback when something breaks |
 | `NO_COLOR` | `lidless ls` without colours |
 

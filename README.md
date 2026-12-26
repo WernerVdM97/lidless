@@ -98,7 +98,7 @@ Reading the script first, the dev channel, uninstalling: [docs/install.md](docs/
 | `lidless ls` | the same as a list, or `--json` |
 | `lidless check` | one line and an exit status, for scripts |
 
-In the dashboard: <kbd>A</kbd> to <kbd>Z</kbd> open a repo, <kbd>↑</kbd> <kbd>↓</kbd> move, <kbd>Enter</kbd> the web page, <kbd>y</kbd> copy the path, <kbd>Ctrl</kbd> <kbd>r</kbd> look again, <kbd>?</kbd> help, <kbd>q</kbd> quit. The mouse works everywhere.
+In the dashboard: <kbd>A</kbd> to <kbd>Z</kbd> open a repo, <kbd>↑</kbd> <kbd>↓</kbd> move, <kbd>Enter</kbd> the web page, <kbd>y</kbd> copy the path, <kbd>Ctrl</kbd> <kbd>r</kbd> look again, <kbd>Ctrl</kbd> <kbd>g</kbd> lazygit, <kbd>?</kbd> help, <kbd>q</kbd> quit. The mouse works everywhere.
 
 <table>
 <tr>
@@ -125,6 +125,7 @@ In the dashboard: <kbd>A</kbd> to <kbd>Z</kbd> open a repo, <kbd>↑</kbd> <kbd>
 | | |
 | --- | --- |
 | 🎨 [hue-maxxing](https://github.com/WernerVdM97/hue-maxxing) | one theme for all of it; `huemax set nord` and lidless follows on its next frame |
+| 🌿 [lazygit](https://github.com/jesseduffield/lazygit) | <kbd>Ctrl</kbd> <kbd>g</kbd> opens it on the selected repo |
 
 ## Docs
 

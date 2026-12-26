@@ -7,6 +7,8 @@ import base64
 import errno
 import os
 import queue
+import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -17,12 +19,58 @@ from . import glyphs, github, palette, repos, term, views
 KEYS = "ABCDEFGHIJKLMNOPRSTUVWXYZ"  # without Q, which quits
 
 
+def lazygit_command():
+  return os.environ.get("LIDLESS_LAZYGIT") or shutil.which("lazygit")
+
+
+def checkout(r, b):
+  """The folder lazygit opens in: the item's own checkout, else the main one, "" without any."""
+  trees = [t["path"] for t in r["trees"] if t["path"]]
+  own = b and (b.get("tree") or b.get("path"))
+  if own in trees:
+    return own
+  # a repo that could not be read may list none, and is the one most worth a look
+  if r["path"] in trees or not trees and r["error"] and os.path.exists(os.path.join(r["path"], ".git")):
+    return r["path"]
+  return next((p for p in trees if os.path.basename(p) == "base"), trees[0] if trees else "")
+
+
+def run_lazygit(command, folder):
+  """On this terminal, until it ends. Gives what went wrong, or ""."""
+  env = {k: v for k, v in os.environ.items() if k not in repos._LOCAL}
+  ended, child = [], None
+
+  def end(signum, frame):
+    ended.append(signum)
+    if child:
+      child.terminate()
+
+  # ctrl-c reaches both of us and is lazygit's to answer. A handler, unlike SIG_IGN, is not inherited.
+  old = {sig: signal.signal(sig, lambda *_: None) for sig in (signal.SIGINT, signal.SIGQUIT)}
+  old.update({sig: signal.signal(sig, end) for sig in (signal.SIGTERM, signal.SIGHUP)})
+  try:
+    child = subprocess.Popen([command], cwd=folder, env=env)
+    if ended:
+      child.terminate()
+    code = child.wait()
+  except OSError as e:
+    return "lazygit did not start: %s" % (e.strerror or e)
+  finally:
+    for sig, was in old.items():
+      signal.signal(sig, was)
+  if ended:
+    raise SystemExit(128 + ended[0])
+  return "lazygit exited with status %d" % code if code else ""
+
+
 class State:
   def __init__(self, conf, tier="auto"):
     self.conf, self.tier, self.g = conf, tier, glyphs.Glyphs("nerd")
     self.stale = conf.number("stale_days", 1)
     self.repos, self.view, self.under = [], "scan", "wall"
     self.hot, self.open, self.shown = None, "", []
+    self.pointed = None  # what lies under the pointer
+    self.lazygit = None  # the command, where there is one
     self.rows, self.row, self.top, self.height = [], 0, 0, 10
     self.busy, self.found, self.partial, self.total, self.scanned = False, [], {}, 0, 0
     self.now = self.seen = time.time()
@@ -72,6 +120,8 @@ class App:
     self.roots, self.conf, self.use_github = roots, conf, use_github and conf.flag("github")
     self.inbox, self.run_id, self.raw = queue.Queue(), 0, []
     self.wake = lambda: None
+    self.aside = lambda run: run()  # the loop gives up the terminal around it
+    self.s.lazygit = lazygit_command()
 
   # threads
   def start(self, fresh=False):
@@ -206,10 +256,13 @@ class App:
     if ev[0] in ("click", "hover"):
       act = self.frame.at(ev[2], ev[1])
       if ev[0] == "hover":
+        self.s.pointed = act
         if act and act[0] in ("repo", "brick") and s.view == "wall":
           s.hot = act
         elif act and act[0] == "row":
           s.row = act[1]
+      elif act == ("quit",):
+        return False
       elif act:
         s.message = ""
         self._click(act)
@@ -232,6 +285,8 @@ class App:
       s.zoom(act[1], act[2], act[3])
     elif act[0] == "row":
       s.row = act[1]
+    elif act[0] == "lazygit":
+      self.open_lazygit()
     elif act[0] == "help":
       s.view, s.under = "help", s.view
     elif act[0] == "back":
@@ -248,6 +303,8 @@ class App:
     elif k == "ctrl-r":
       if not s.busy:
         self.start(fresh=True)
+    elif k == "ctrl-g":
+      self.open_lazygit()
     elif s.view == "tree":
       self._tree_key(k)
     elif k == "esc":
@@ -289,6 +346,30 @@ class App:
       r, b = s.repo_at(s.open), s.current() or {}
       where = b.get("tree") or b.get("path") or (os.path.join(os.path.dirname(r["path"]), b["name"]) if b.get("kind") == "ignored" else r["path"])
       self.copy(where, "copied %s" % views.home(where))
+
+  def _selected(self):
+    """(repo, item or None) that a key acts on."""
+    s = self.s
+    if s.view == "tree":
+      return s.repo_at(s.open), s.current()
+    hot = s.hot or (s.shown and ("repo", s.shown[0]))
+    r = s.repo_at(hot[1]) if hot else None
+    b = next((b for b in r["bricks"] if views.ident(b) == hot[2:]), None) if r and hot[0] == "brick" else None
+    return r, b
+
+  def open_lazygit(self):
+    s = self.s
+    command = s.lazygit = lazygit_command()
+    r, b = self._selected()
+    folder = checkout(r, b) if r else ""
+    if not command:
+      s.message = "lazygit is not installed"
+    elif not folder:
+      s.message = "no checkout to open lazygit in"
+    else:
+      s.message = self.aside(lambda: run_lazygit(command, folder))
+      self.pump()  # what arrived meanwhile
+      self.start()  # it may have changed anything
 
   def browse(self, url):
     if not url.startswith("https://"):
@@ -341,6 +422,12 @@ def _loop(app):
     app.wake = t.wake
     app.start()
     size, last = None, []
+
+    def aside(run):
+      nonlocal size
+      size = None  # everything has to be drawn again
+      return t.aside(run)
+    app.aside = aside
     while True:
       app.pump()
       if not app.s.repos and app.s.view == "wall":
@@ -361,3 +448,5 @@ def _loop(app):
       for ev in t.wait(app.patience()):
         if not app.handle(ev):
           return 0
+        if size is None:
+          break  # the rest was meant for a screen that is gone

@@ -3,6 +3,7 @@
 `Terminal` puts the tty in raw mode and restores it on every way out: normal exit, an
 exception, SIGTERM, SIGHUP and SIGINT (turned into SystemExit so the `with` unwinds), a
 dead or stalled output (the final write is bounded) and a signal during the restore itself.
+The same holds while `aside` has lent the terminal to another program.
 SIGTSTP is ignored while active: a suspended dashboard would leave the tty raw. `Decoder` turns the bytes the terminal sends into events:
 
   ("key", name)      name: a character, or enter space tab btab backspace esc up down left
@@ -212,6 +213,41 @@ class Terminal:
         except OSError:
           pass
       self._pipe = None
+
+  def aside(self, run):
+    """Give the terminal back while `run` has another program on it."""
+    self.leave()
+    try:
+      out = run()
+    except BaseException:  # lidless is ending, and so did the program, perhaps halfway
+      if not self._in_front():
+        raise  # suspended together: the shell has the terminal, and touching it would stop us
+      held = {sig: signal.signal(sig, signal.SIG_IGN) for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)}
+      try:
+        self._cooked()
+        try:
+          self.write(LEAVE, LEAVE_S)
+        except (OSError, ValueError):
+          pass
+      finally:
+        for sig, was in held.items():
+          signal.signal(sig, was)
+      raise
+    self._cooked()
+    self.enter()
+    return out
+
+  def _in_front(self):
+    try:
+      return os.tcgetpgrp(self.fd_in) == os.getpgrp()
+    except OSError:  # not our controlling terminal, so nobody else's turn either
+      return True
+
+  def _cooked(self):
+    try:
+      termios.tcsetattr(self.fd_in, termios.TCSANOW, self._saved)  # it may have died in raw mode
+    except (termios.error, OSError):
+      pass
 
   @staticmethod
   def _die(signum, frame):

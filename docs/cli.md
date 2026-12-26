@@ -64,11 +64,16 @@ One line per repo that needs attention; `--all` adds the clean ones. `--json` pr
 | <kbd>Tab</kbd> | next repo | next repo with work |
 | <kbd>y</kbd> | | copy the path |
 | <kbd>Ctrl</kbd> <kbd>r</kbd> | look again | look again |
+| <kbd>Ctrl</kbd> <kbd>g</kbd> | open lazygit for the selected repo or brick | open lazygit for the selected line |
 | <kbd>Esc</kbd> | quit | back to the wall |
 | <kbd>?</kbd> | help | help |
 | <kbd>q</kbd> | quit | quit |
 
-<kbd>Q</kbd> quits, so no repo gets that letter; from the 26th repo on, use the arrows or the mouse. Hover selects and a click opens. Over SSH a web page is copied to your clipboard instead of opened.
+The letter that opens a repo follows its name, lowercase and dim. <kbd>Q</kbd> quits, so no repo gets that letter; from the 26th repo on, use the arrows or the mouse. Hover selects and a click opens. Over SSH a web page is copied to your clipboard instead of opened. The cross in the top right corner quits from every view.
+
+## lazygit
+
+With [lazygit](https://github.com/jesseduffield/lazygit) installed, <kbd>Ctrl</kbd> <kbd>g</kbd>, or the button at the top of a repo's page, opens it in the checkout of the selected item, else in the main checkout (in a bare repo the one named `base`, else the first). The dashboard looks again when it closes. lazygit is its own program: it can change the repo, and it fetches by itself unless its own setting `git.autoFetch` is off.
 
 ## Bricks
 

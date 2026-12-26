@@ -95,11 +95,17 @@ def eye(c, y, x, h, w, look=0.0, hues=("yellow", "orange", "red")):
         c.put(y + r, x + i, "\u2580" if top else "\u2584", top or low)
 
 
+def exit_button(s, c, fg="fg_mute"):
+  """Three cells in the top right corner, the last one included, so that a thumb hits it."""
+  on = s.pointed == ("quit",)
+  c.put(0, c.w - 3, " %s " % s.g["quit"], "fg" if on else fg, "surface_2" if on else None, bold=True, act=("quit",))
+
+
 def headline(s, c):
   text, safe = verdict(s.repos)
   colour = "green" if safe else "red"
   c.fill(0, 0, c.w, colour)
-  end = c.put(0, 1, cut(s.g("ok" if safe else "warn", text), c.w - 2), "on_accent", bold=True) + 2
+  end = c.put(0, 1, cut(s.g("ok" if safe else "warn", text), c.w - 4), "on_accent", bold=True) + 2
   notes = []
   if s.busy:
     notes.append("%d/%d" % (s.scanned, s.total))
@@ -111,9 +117,10 @@ def headline(s, c):
   old = sum(1 for r in s.repos if r["remote"] and (not r["fetched"] or s.now - r["fetched"] > s.stale * DAY))
   if old:
     notes.append(s.g("clock", "%d stale" % old))
-  while notes and end + cells("  ".join(notes)) > c.w - 1:
+  while notes and end + cells("  ".join(notes)) > c.w - 3:
     notes.pop()
-  c.right(0, c.w - 1, "  ".join(notes), fg="on_accent")
+  c.right(0, c.w - 3, "  ".join(notes), fg="on_accent")
+  exit_button(s, c, "on_accent")
 
 
 def totals(s, c, y):
@@ -230,7 +237,8 @@ def scan(s, w, h):
   c.fill(0, 0, w, "surface_1")
   c.put(0, 1, "looking at %s" % many(s.total, "repo") if s.total else "looking for repos", bold=True)
   if s.total:
-    c.right(0, w - 1, "%d/%d" % (s.scanned, s.total), fg="fg_mute")
+    c.right(0, w - 3, "%d/%d" % (s.scanned, s.total), fg="fg_mute")
+  exit_button(s, c)
   eh = max(3, min(9, h // 3))
   ew = min(w - 4, eh * 5)
   look = math.sin(s.now * 2.4) if s.g.tier == "nerd" else 0
@@ -250,6 +258,11 @@ def scan(s, w, h):
 
 
 # wall ------------------------------------------------------------------
+def shortcut(r):
+  """What follows a repo's name: the key that opens it."""
+  return " " + r["key"].lower() if r["key"] else ""
+
+
 def on_wall(r):
   return bool(r["n"] or r["error"] or r["mine"] or any(b["clear"] for b in r["branches"]))
 
@@ -294,10 +307,9 @@ def tile(s, c, r, y, x, h, w):
   hot = s.hot and s.hot[0] == "repo" and s.hot[1] == r["path"]
   c.box(y, x, h, w, "fg" if hot else "red" if r["error"] else "surface_3")
   c.area(y, x, h, w, ("repo", r["path"]))
-  at = x + 2
-  if r["key"]:
-    at = c.put(y, at, " %s " % r["key"], "on_accent", "fg_mute", bold=True)
-  at = c.put(y, at, " %s " % cut(r["name"], w - 9 - 2 * bool(r["ci"])), bold=True)
+  key = shortcut(r)
+  at = c.put(y, x + 2, " %s" % cut(r["name"], w - 6 - len(key) - 2 * bool(r["ci"])), bold=True)
+  at = c.put(y, c.put(y, at, key, "fg_mute"), " ")
   if r["ci"]:
     c.put(y, at, s.g[CI[r["ci"]][0]] + " ", CI[r["ci"]][1])
   if r["error"]:
@@ -332,8 +344,9 @@ def ledger(s, c, y, h, risky):
     if hot:
       c.fill(y + i, 0, c.w, "surface_2")
     c.area(y + i, 0, 1, c.w, ("repo", r["path"]))
-    c.put(y + i, 1, r["key"], "fg_mute", bold=True)
-    c.put(y + i, 3, cut(r["name"], c.w - 24), "red" if r["error"] else "fg", bold=True)
+    key = shortcut(r)
+    e = c.put(y + i, 1, cut(r["name"], c.w - 22 - len(key)), "red" if r["error"] else "fg", bold=True)
+    c.put(y + i, e, key, "fg_mute")
     if r["error"]:
       c.right(y + i, c.w - 1, "unreadable", fg="red")
       continue
@@ -389,9 +402,8 @@ def wall(s, w, h):
       for r in line:
         act = ("repo", r["path"])
         on = s.hot == act
-        if r["key"]:
-          x = c.put(y + i, x, r["key"] + " ", "fg" if on else "surface_3", bold=True, act=act)
         x = c.put(y + i, x, cut(r["name"], w - 12), "fg" if on else "fg_mute", act=act)
+        x = c.put(y + i, x, shortcut(r), "surface_3", act=act)
         if r["behind"]:
           x = c.put(y + i, x, " \u2193%d" % r["behind"], "teal")
         x += 3
@@ -431,12 +443,21 @@ def tree(s, w, h):
   x = c.put(0, 1, g["back"] + " ", "fg_mute", act=("back",))
   x = c.put(0, x, cut(r["name"], w - 24), bold=True, act=("back",)) + 2
   prs = ("%d PRs" if g.tier == "plain" else g("pr", "%d")) % r["prs"] if r["prs"] else ""
-  room = w - 2 - cells(prs) - x - 4
+  button = " %s " % g("git", "lazygit") if s.lazygit else ""
+  if button and x + 2 * bool(r["ci"]) + cells(prs) + 1 + cells(button) > w - 3:
+    button = " %s " % (g["git"] or "lg")
+  end = w - 3
+  if button:
+    on = s.pointed == ("lazygit",)
+    c.right(0, end, button, fg="fg", bg="surface_3" if on else "surface_2", act=("lazygit",))
+    end -= cells(button) + 1
+  room = end - 1 - cells(prs) - x - 4
   if r["owner"] and room > 6:
     x = c.put(0, x, cut(r["owner"], room), "fg_mute", italic=True, link=r["web"]) + 2
   if r["ci"]:
     c.put(0, x, g[CI[r["ci"]][0]], CI[r["ci"]][1], link=r["web"] + "/actions")
-  c.right(0, w - 1, prs, fg="blue", link=r["web"] + "/pulls" if prs else "")
+  c.right(0, end, prs, fg="blue", link=r["web"] + "/pulls" if prs else "")
+  exit_button(s, c)
   if r["error"]:
     c.put(1, 1, cut(g("bad", r["error"]), w - 2), "red", bold=True)
   fh = 7 if h >= 24 else 5
@@ -502,7 +523,8 @@ def help(s, w, h):
   c, g = Canvas(w, h), s.g
   c.fill(0, 0, w, "surface_1")
   c.put(0, 1, g["back"] + " ", "fg_mute", act=("back",))
-  c.put(0, 3, cut("a brick is a branch, or a worktree without one", w - 4), bold=True, act=("back",))
+  c.put(0, 3, cut("a brick is a branch, or a worktree without one", w - 6), bold=True, act=("back",))
+  exit_button(s, c)
   y = 2
   for colour, text in (("red", "commits on no remote"), ("yellow", "files not committed"), ("purple", "stashes"),
                        ("green", "merged, can be deleted"), ("surface_2", "nothing to do")):
@@ -518,7 +540,7 @@ def help(s, w, h):
       c.put(y + i // 4, x + 2, word, "fg_mute")
   y += 4
   for keys, text in (("A-Z", "open that repo"), ("arrows, wheel", "move"), ("Enter", "open the repo, or the web page of a line"),
-                     ("Tab", "next repo with work"), ("y", "copy the path"), ("ctrl-r", "look again"), ("Esc", "back"), ("q", "quit")):
+                     ("Tab", "next repo with work"), ("y", "copy the path"), ("ctrl-r", "look again"), ("ctrl-g", "open lazygit"), ("Esc", "back"), ("q", "quit")):
     if y < h:
       c.put(y, 1, keys, bold=True)
       c.put(y, 16, cut(text, w - 17), "fg_mute")

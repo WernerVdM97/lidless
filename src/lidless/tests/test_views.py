@@ -112,6 +112,105 @@ class Layout(unittest.TestCase):
       self.assertIsNotNone(s.current())
 
 
+class Exit(unittest.TestCase):
+  def views_of(self, tier, w, h):
+    for view in ("scan", "wall", "tree", "help"):
+      s = state([repo("a", [branch("x", commit=1)])], tier)
+      if view == "tree":
+        s.zoom("/code/a")
+      s.view = view
+      yield view, s, views.draw(s, w, h)
+
+  def test_every_view_has_a_cross_in_the_corner(self):
+    for tier, cross in (("nerd", "\u00d7"), ("plain", "\u00d7")):
+      for w, h in ((148, 39), (50, 30), (40, 14)):
+        for view, _, c in self.views_of(tier, w, h):
+          self.assertEqual([c.at(0, x) for x in (w - 3, w - 2, w - 1)], [("quit",)] * 3, (view, w))
+          self.assertNotEqual(c.at(0, w - 4), ("quit",))
+          self.assertEqual(c.text()[0][w - 3:], " " + cross, (view, w))
+
+  def test_the_verdict_stays_readable_beside_it(self):
+    s = state([repo("r%d" % i, [branch("x", commit=1)], fetched=None) for i in range(12)] + [repo("e", error="x")], "plain")
+    s.busy = True
+    for w in (50, 148):
+      self.assertIn("12 repos keep work only on this machine", views.draw(s, w, 30).text()[0])
+
+  def test_it_lights_up_under_the_pointer(self):
+    for view, s, c in self.views_of("nerd", 80, 24):
+      s.pointed = ("quit",)
+      self.assertNotEqual(views.draw(s, 80, 24).rows[0][78][1:3], c.rows[0][78][1:3], view)
+
+
+class LazygitButton(unittest.TestCase):
+  def draw(self, w, tier, name="a", installed="/bin/lazygit", view="tree", ci=""):
+    s = state([repo(name, [branch("x", commit=1)], prs=12, ci=ci)], tier)
+    s.lazygit = installed
+    if view == "tree":
+      s.zoom(s.repos[0]["path"])
+    c = views.draw(s, w, 30)
+    return "".join(ch for x, ch in enumerate(c.text()[0]) if c.at(0, x) == ("lazygit",)).strip(), c
+
+  def test_only_on_a_repos_page_and_only_when_installed(self):
+    self.assertEqual(self.draw(100, "nerd", view="wall")[0], "")
+    self.assertEqual(self.draw(100, "nerd", installed=None)[0], "")
+
+  def test_the_word_where_there_is_room(self):
+    self.assertEqual(self.draw(100, "nerd")[0], "\U000F02A2 lazygit")
+    self.assertEqual(self.draw(100, "plain")[0], "lazygit")
+    self.assertEqual(self.draw(50, "plain")[0], "lazygit")
+    self.assertEqual(self.draw(40, "plain", LONG, ci="SUCCESS")[0], "lg")
+    self.assertEqual(self.draw(40, "nerd", LONG, ci="SUCCESS")[0], "\U000F02A2")
+
+  def test_nothing_runs_over_it(self):
+    for tier in TIERS:
+      for w in (40, 50, 63, 148):
+        _, c = self.draw(w, tier, LONG)
+        self.assertEqual(c.over, [])
+        line = c.text()[0]
+        self.assertIn("12", line, (tier, w))
+        self.assertEqual([c.at(0, x) for x in (w - 3, w - 1)], [("quit",)] * 2)
+
+
+class Letter(unittest.TestCase):
+  def after(self, c, name):
+    """The letter behind a name on screen: (text, colour)."""
+    for y, line in enumerate(c.text()):
+      x = line.find(name)
+      if x >= 0 and y:
+        at = x + len(name)
+        return line[at:at + 2], c.rows[y][at + 1][1]
+
+  def work(self, *names):
+    return [repo(n, [branch("x", commit=1)]) for n in names]
+
+  def test_it_follows_the_name_dim_on_a_tile_a_clean_repo_and_a_line(self):
+    for tier in TIERS:
+      tiles = views.draw(state(self.work("app") + [repo("tidy")], tier), 80, 30)
+      self.assertEqual(self.after(tiles, "app"), (" a", "fg_mute"))
+      self.assertEqual(self.after(tiles, "tidy"), (" b", "surface_3"))  # the clean name is fg_mute itself
+      self.assertNotIn(" A ", "\n".join(tiles.text()))
+      lines = views.draw(state(self.work(*["app%02d" % i for i in range(20)]), tier), 50, 20)
+      self.assertEqual(self.after(lines, "app00"), (" a", "fg_mute"))
+
+  def test_a_cut_name_still_shows_it(self):
+    for w, h in SIZES:
+      for n in (1, 20):
+        c = views.draw(state([repo("long" * 60 + "%02d" % i, [branch("x", commit=1)], ci="SUCCESS") for i in range(n)]), w, h)
+        self.assertIn("\u2026 a", "\n".join(c.text()), (w, h, n))
+        self.assertEqual(c.over, [])
+      c = views.draw(state([repo("long" * 60)]), w, h)
+      self.assertIn("\u2026 a", "\n".join(c.text()), (w, h, "clean"))
+
+  def test_a_repo_without_one_shows_none(self):
+    for rs in (self.work("app"), [repo("app")], self.work(*["app%02d" % i for i in range(20)])):
+      s = state(rs)
+      for r in s.repos:
+        r["key"] = ""
+      text = "\n".join(views.draw(s, 50, 20).text())
+      self.assertIn("app", text)
+      self.assertNotRegex(text, "app(\\d\\d)? [a-z]\\b")
+
+
 class Words(unittest.TestCase):
   def test_numbers_and_ages(self):
     self.assertEqual([views.human(n) for n in (0, 999, 1500, 5 << 20, 3 << 30, 40 << 30)], ["0B", "999B", "1K", "5M", "3.0G", "40G"])

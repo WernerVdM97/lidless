@@ -272,7 +272,7 @@ class Input(Case):
     self.app.handle(("click", x, y))
     self.assertEqual((self.s.view, self.s.open, self.s.current()["name"]), ("tree", "/code/b", "x"))
     self.app.draw(100, 36)
-    self.app.handle(("click", 99, 0))  # nothing there
+    self.app.handle(("click", 99, 35))  # nothing there
 
   def test_a_letter_opens_and_escape_closes(self):
     self.key("b")
@@ -294,9 +294,124 @@ class Input(Case):
     self.assertEqual(self.opened, ["https://github.com/acme/a/tree/x", "https://github.com/acme/a"])
     self.assertEqual(self.copied, ["/code/a", "/code/x/w"])
 
+  def test_a_click_on_the_cross_quits_from_any_view(self):
+    for keys in ((), ("a",), ("?",)):
+      self.s.view = "wall"
+      self.key(*keys)
+      self.app.handle(("hover", 99, 0))
+      self.assertEqual(self.s.pointed, ("quit",))
+      self.assertFalse(self.app.handle(("click", 99, 0)), self.s.view)
+    self.s.view = "scan"
+    self.app.draw(100, 36)
+    self.assertFalse(self.app.handle(("click", 97, 0)))
+
   def test_quit(self):
     self.assertFalse(self.key("q"))
     self.assertFalse(self.app.handle(("eof",)))
+
+
+def checkout(path, **k):
+  return tree(os.path.basename(path), path=path, **k)
+
+
+class Lazygit(Case):
+  def setUp(self):
+    super().setUp()
+    self.s.lazygit = "/bin/lazygit"
+    self.ran = []
+    for p in (mock.patch.dict(os.environ, LIDLESS_LAZYGIT="/bin/lazygit"), mock.patch("subprocess.Popen", self.popen),
+              mock.patch.object(self.app, "start", lambda fresh=False: self.ran.append(("look", fresh)))):
+      p.start()
+      self.addCleanup(p.stop)
+    self.code = 0
+
+  def popen(self, argv, cwd, env):
+    self.ran.append((argv, cwd, env))
+    return mock.Mock(**{"wait.return_value": self.code})
+
+  def folders(self):
+    return [r[1] for r in self.ran if r[0] != "look"]
+
+  def one(self):
+    return repo("a", [branch("x", commit=3, tree="/code/x/w"), branch("y", commit=2), branch("main", tree="/code/a")],
+                [checkout("/code/a"), checkout("/code/x/w", new=1)], stashes=1)
+
+  def test_it_opens_in_the_selected_items_own_folder(self):
+    self.load(self.one())
+    self.key("a", "ctrl-g")  # x, checked out in a worktree
+    self.key("down", "ctrl-g")  # y, checked out nowhere
+    self.key("end", "ctrl-g")  # a stash
+    self.s.zoom("/code/a", "tree", "/code/x/w")
+    self.key("ctrl-g")
+    self.assertEqual(self.folders(), ["/code/x/w", "/code/a", "/code/a", "/code/x/w"])
+    self.assertEqual(self.ran[0][0], ["/bin/lazygit"])
+    self.assertEqual(self.ran[1], ("look", False))
+
+  def test_on_the_wall_it_takes_the_selected_brick(self):
+    self.load(self.one())
+    self.app.handle(("hover",) + self.where("brick", "/code/a", "branch", "x"))
+    self.key("ctrl-g")
+    self.s.hot = ("repo", "/code/a")
+    self.key("ctrl-g")
+    self.assertEqual((self.folders(), self.s.view), (["/code/x/w", "/code/a"], "wall"))
+
+  def test_a_bare_repo_opens_base_else_its_first_checkout(self):
+    self.load(repo("a", [branch("x", commit=1)], [checkout("/code/a/main"), checkout("/code/a/base")]),
+              repo("b", [branch("x", commit=1)], [checkout("/code/b/one"), checkout("/code/b/two")]))
+    self.key("a", "ctrl-g", "esc", "b", "ctrl-g")
+    self.assertEqual(self.folders(), ["/code/a/base", "/code/b/one"])
+
+  def test_without_a_checkout_nothing_opens(self):
+    self.load(repo("a", [branch("x", commit=1)]))
+    self.key("a", "ctrl-g")
+    self.assertEqual((self.ran, self.s.message), ([], "no checkout to open lazygit in"))
+
+  def test_the_view_and_the_line_stay(self):
+    self.load(self.one())
+    self.key("a", "down", "ctrl-g")
+    self.assertEqual((self.s.view, self.s.open, self.s.current()["name"]), ("tree", "/code/a", "y"))
+
+  def test_what_arrived_meanwhile_is_taken_in_before_the_next_look(self):
+    self.load(self.one())
+    self.key("a")
+
+    def aside(run):
+      self.app.inbox.put((1, "sized", "/code/a", [(5 << 20, "old")]))  # of the run that the next look ends
+      return run()
+
+    self.app.aside = aside
+    self.key("ctrl-g")
+    self.assertEqual(self.s.repos[0]["ignored"], [(5 << 20, "old")])
+
+  def test_git_variables_stay_behind(self):
+    self.load(self.one())
+    with mock.patch.dict(os.environ, GIT_DIR="/x", GIT_WORK_TREE="/x", GIT_PAGER="cat"):
+      self.key("a", "ctrl-g")
+    env = self.ran[0][2]
+    self.assertEqual((env.get("GIT_DIR"), env.get("GIT_WORK_TREE"), env.get("GIT_PAGER")), (None, None, "cat"))
+
+  def test_a_failure_is_told(self):
+    self.load(self.one())
+    self.code = 3
+    self.key("a")
+    self.app.handle(("key", "ctrl-g"))
+    self.assertEqual(self.s.message, "lazygit exited with status 3")
+    with mock.patch("subprocess.Popen", side_effect=OSError(2, "No such file or directory")):
+      self.assertTrue(self.app.handle(("key", "ctrl-g")))
+    self.assertEqual(self.s.message, "lazygit did not start: No such file or directory")
+
+  def test_not_installed(self):
+    self.load(self.one())
+    with mock.patch.dict(os.environ, LIDLESS_LAZYGIT=""), mock.patch("shutil.which", return_value=None):
+      self.key("a", "ctrl-g")
+      app = App(["/code"], config.Settings(), "nerd", False)
+    self.assertEqual((self.ran, self.s.message, app.s.lazygit), ([], "lazygit is not installed", None))
+
+  def test_the_button_opens_it(self):
+    self.load(self.one())
+    self.key("a")
+    self.app.handle(("click",) + self.where("lazygit"))
+    self.assertEqual(self.folders(), ["/code/x/w"])
 
 
 class Links(Case):
@@ -316,10 +431,10 @@ class Links(Case):
 class Live(World):
   """The real command on a real terminal."""
 
-  def spawn(self, *args, rows=30, cols=100, **env):
+  def spawn(self, *args, rows=30, cols=100, under=(), **env):
     pid, fd = pty.fork()
     if not pid:
-      os.execve(sys.executable, [sys.executable, BIN] + list(args), dict(os.environ, TERM="xterm-256color", **env))
+      os.execve(sys.executable, [sys.executable, *under, BIN] + list(args), dict(os.environ, TERM="xterm-256color", **env))
     fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
     os.kill(pid, signal.SIGWINCH)
     self.pid, self.fd, self.out = pid, fd, ""
@@ -389,6 +504,100 @@ class Live(World):
     self.read("it is safe")
     os.write(self.fd, b"q")
     self.assertEqual(self.status(), 0)
+
+  def lazygit(self):
+    """A stand-in that notes where it ran, waits for a line in normal mode and changes the repo."""
+    path, log = os.path.join(self.top, "lazygit"), os.path.join(self.top, "lazygit.log")
+    with open(path, "w") as f:
+      f.write("#!/bin/sh\npwd >'%s'\necho \"args $# dir ${GIT_DIR-none}\" >>'%s'\necho STANDIN\nread line\necho \"read $line\" >>'%s'\nrm -f new\n" % (log, log, log))
+    os.chmod(path, 0o755)
+    return path, log
+
+  def test_lazygit_takes_the_terminal_and_gives_it_back(self):
+    self.clone("app")
+    self.write("app", "new")
+    path, log = self.lazygit()
+    self.spawn("--no-github", self.at, LIDLESS_LAZYGIT=path, GIT_DIR="/nowhere")
+    self.read("only on this machine")
+    os.write(self.fd, b"a")
+    self.read("BRANCHES")
+    os.write(self.fd, b"\x07q")  # what was typed ahead is not for the screen that comes back
+    self.read("STANDIN")
+    self.assertIn("\033[?1049l", self.out)
+    os.kill(self.pid, signal.SIGINT)  # ctrl-c in normal mode reaches lidless too
+    seen = len(self.out)
+    os.write(self.fd, b"done\r")  # arrives as a line only when the terminal is out of raw mode
+    self.assertTrue(self.read("in sync"), "it quit")
+    self.assertIn("\033[?1049h", self.out[seen:])
+    self.assertIn("\033[2J", self.out[seen:])  # the screen that came back is empty
+    with open(log) as f:
+      self.assertEqual(f.read().split("\n")[:3], [os.path.join(self.at, "app"), "args 0 dir none", "read done"])
+    os.write(self.fd, b"q")
+    self.assertEqual(self.status(), 0)
+
+  def test_a_signal_while_lazygit_runs_ends_both(self):
+    self.clone("app")
+    self.spawn("--no-github", self.at, LIDLESS_LAZYGIT=self.lazygit()[0])
+    self.read("safe")
+    os.write(self.fd, b"a")
+    self.read("BRANCHES")
+    os.write(self.fd, b"\x07")
+    self.read("STANDIN")
+    os.kill(self.pid, signal.SIGTERM)
+    self.assertEqual(self.status(), 143)
+    self.assertNotIn("Traceback", self.out)
+
+  def rude(self, end):
+    """Open a stand-in that takes raw mode, the other screen and the mouse, and gives none back.
+    lidless runs under a shell of sorts, which says at the end whether the tty is as it was.
+    Gives the file with the process id of lidless."""
+    path, pid = os.path.join(self.top, "lazygit"), os.path.join(self.top, "pid")
+    with open(path, "w") as f:
+      f.write("#!%s\nimport os, signal, sys, tty\ntty.setraw(0)\n"
+              "open(%r, 'w').write(str(os.getppid()))\n"
+              "os.write(1, b'\\033[?1049h\\033[?25l\\033[?1003h\\033[?1006hSTANDIN')\n%s\n" % (sys.executable, pid, end))
+    os.chmod(path, 0o755)
+    shell = ("import subprocess, sys, termios\n"
+             "def mode():\n"
+             "  i, o, c, l = termios.tcgetattr(0)[:4]\n"
+             "  return l & (termios.ICANON | termios.ECHO | termios.ISIG), o & termios.OPOST, i & termios.ICRNL\n"
+             "was = mode()\n"
+             "code = subprocess.call(sys.argv[1:])\n"
+             "print('code', code, 'tty', 'kept' if mode() == was else 'broken')\n")
+    self.clone("app")
+    self.spawn("--no-github", self.at, under=("-c", shell, sys.executable), LIDLESS_LAZYGIT=path)
+    self.read("safe")
+    os.write(self.fd, b"a")
+    self.read("BRANCHES")
+    os.write(self.fd, b"\x07")
+    self.read("STANDIN")
+    return pid
+
+  def left_right(self, code):
+    """The shell's last line, and every mode switched off after it was last switched on."""
+    self.read("code %d tty (kept|broken)" % code)
+    self.assertIn("tty kept", self.out)
+    for mode, on, off in (("1049", "h", "l"), ("25", "l", "h"), ("1003", "h", "l"), ("1006", "h", "l")):
+      self.assertGreater(self.out.rfind("\033[?" + mode + off), self.out.rfind("\033[?" + mode + on), mode)
+    self.assertNotIn("Traceback", self.out)
+
+  def ended(self, sig, end):
+    with open(self.rude(end)) as f:
+      os.kill(int(f.read()), sig)
+    self.left_right(128 + sig)
+
+  def test_term_and_a_lazygit_that_just_leaves(self):
+    self.ended(signal.SIGTERM, "signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))\nsignal.pause()")
+
+  def test_hup_and_a_lazygit_that_is_killed(self):
+    self.ended(signal.SIGHUP, "signal.pause()")
+
+  def test_a_lazygit_that_ends_in_raw_mode(self):
+    self.rude("")
+    self.read("(?s)STANDIN.*BRANCHES")
+    os.write(self.fd, b"q")
+    self.left_right(0)
+
 
 
 if __name__ == "__main__":
