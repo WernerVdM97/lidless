@@ -2,6 +2,7 @@
 import json
 import os
 import stat
+import sys
 
 from lidless import config, repos
 
@@ -69,6 +70,35 @@ def swd(folder, said, code=0, then=""):
   return path, log
 
 
+HUB = r'''#!%s
+import json, re, sys
+query = json.load(sys.stdin)["query"]
+with open(%r) as f:
+  prs, live, default = json.load(f)
+with open(%r, "a") as f:
+  f.write(query.replace("\n", " ") + "\n")
+out = {"defaultBranchRef": {"name": default}} if "defaultBranchRef" in query else {}
+for alias, name in re.findall(r'(\w+): pullRequests\(headRefName: ("(?:[^"\\]|\\.)*")', query):
+  out[alias] = {"nodes": [p for p in prs if p["headRefName"] == json.loads(name)]}
+for alias, name in re.findall(r'(\w+): ref\(qualifiedName: ("(?:[^"\\]|\\.)*")', query):
+  oid = live.get(json.loads(name)[len("refs/heads/"):])
+  out[alias] = {"target": {"oid": oid}} if oid else None
+print(json.dumps({"data": {"r0": out}}))
+'''
+
+
+def hub(folder, prs, live, default="main"):
+  """A gh that answers for one repo by what is asked, for as many calls as it takes. prs: [stacked, ...], newest first,
+  live: {branch: commit} on GitHub. Gives (command, log file), a line per call with the query."""
+  path, log, known = (os.path.join(folder, n) for n in ("hub", "hub.log", "hub.json"))
+  with open(known, "w") as f:
+    json.dump([prs, live, default], f)
+  with open(path, "w") as f:
+    f.write(HUB % (sys.executable, known, log))
+  os.chmod(path, os.stat(path).st_mode | stat.S_IXUSR)
+  return path, log
+
+
 def agent(cwd, nerd="X", plain="\u03b1", pid=None):
   return {"id": "a", "cwd": cwd, "pid": os.getpid() if pid is None else pid, "state": "running",
           "glyph": {"nerd": nerd, "plain": plain}, "subagents": []}
@@ -105,6 +135,11 @@ def node(number, oid, state="MERGED", base="main", draft=False, fork=False, titl
 def held(number, tip, oids=(), head="feature/x", **k):
   """A pull request as asked per commit; oids: its commits."""
   return dict(node(number, tip, **k), headRefName=head, commits={"nodes": [{"commit": {"oid": o}} for o in oids or [tip]]})
+
+
+def stacked(number, head, base, tip, merge="", oids=(), **k):
+  """A pull request as asked per base branch. merge: the commit GitHub made of it."""
+  return dict(held(number, tip, oids, head, base=base, **k), mergeCommit={"oid": merge} if merge else None)
 
 
 def answer(prs=(), merged=None, ci="SUCCESS", branches=None, default="main", commits=None):

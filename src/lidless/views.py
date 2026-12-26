@@ -383,7 +383,13 @@ def about(s, r, b, w):
   elif b["clear"]:
     state.append((g("broom", "nothing on it that is not merged"), {"fg": "green", "bold": True}))
   p = b["pr"]
-  if p and p["state"] == "merged" and not b["merged"]:  # not into a trunk, so its commits still count
+  if b.get("stacked"):  # from github.py: in a branch on the remote, so no longer counted, and in no trunk
+    up = b["stacked"]
+    number = " (#%d)" % up["number"] if up["number"] else ""
+    ends = [number + ", not in %s yet" % up["trunk"], ", not in %s yet" % up["trunk"]]
+    end = next((x for x in ends if cells(up["base"] + x) + 9 <= w), ends[-1])
+    state.append((g("merged", "in " + cut(up["base"], max(8, w - 9 - cells(end))) + end), {"fg": "purple", "bold": True, "link": up["pull"]["url"]}))
+  elif p and p["state"] == "merged" and not b["merged"]:  # not into a trunk, so its commits still count
     state.append((g("merged", "merged into %s in #%d" % (p["base"], p["number"])), {"fg": "purple", "bold": True, "link": p["url"]}))
   here = []
   if look(b) == "local":
@@ -1015,7 +1021,7 @@ def help_pulls(s, c, y, x, w):
   y = prose(c, y, x, w, "No number on a brick: its pull request's worst checks, else its state.")
   for table in (PULL, CHECKS):
     y = flow(c, y, x, w, [(s.g[glyph], word, colour) for word, glyph, colour in table.values()])
-  y = prose(c, y, x, w, "Merged on grey: usually into a branch that is no trunk, so no proof.") + 1
+  y = prose(c, y, x, w, "Merged on grey: in another branch, usually not in main yet.") + 1
   face(s, c, y, x, sample(pr=state_of("open", failed=1)))
   return explain(c, y, x, w, "1 check failed; + is 10 or more", "Enter on its line opens it")
 

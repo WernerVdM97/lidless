@@ -6,13 +6,18 @@ Asked through the `gh` command, so lidless holds no token. Everything here is op
 is in, the last one is shown, for up to a week and with no checks on a branch that has moved since
 GitHub was asked.
 
+A branch merged into one that is no trunk, as in a stack, is safe once that one is in a trunk itself, see `stacked`.
+
 `recount` and `apply` also take what git alone has proven, see `landed.look`: both answers clear a branch the same way.
 
 No name of GitHub's leaves this file. The answer for one repo is a dict in our own words:
 
   default checks prs        the default branch's name and checks, the number of open pull requests
   open                      the newest 50 of those: number title url branch mine fork state checks
-  branches                  {name: [number title url state oid base fork checks]}, the newest 5 in any state
+  branches                  {name: [number title url state oid base fork checks merge]}, the newest 5 in any state.
+                            merge: the commit that the merge made of it, "" for none
+  bases                     {name: {oid pulls}} of the branches that such a stack went into: where it stands on GitHub, ""
+                            when it is gone, and its own pull requests, as above with commits, the last 100 ids in each
   commits                   {id: [the same and branch]} of the commits detached worktrees stand on: the pull requests
                             that have it as tip (oid is it) or among their commits. [] is none, no key is not asked
 
@@ -30,8 +35,9 @@ from . import repos
 KEEP_S = 600
 SHOW_S = 7 * 86400
 BATCH = 60
-SHAPE = 2  # of a cached answer; a new number drops the old ones
+SHAPE = 3  # of a cached answer; a new number drops the old ones
 NEWEST = 5  # pull requests asked of one branch
+DEPTH = 8  # branches a stack is followed up, a question each
 # checks by what they mean for you, worst first
 GROUPS = (("failed", "FAILURE ERROR TIMED_OUT STARTUP_FAILURE CANCELLED"), ("needs", "ACTION_REQUIRED"), ("running", "IN_PROGRESS"),
           ("waiting", "QUEUED WAITING PENDING EXPECTED"), ("passed", "SUCCESS COMPLETED"), ("skipped", "SKIPPED NEUTRAL STALE"))
@@ -73,7 +79,10 @@ def _sound(c):
     d = c["data"]
     return (has(c, at=(int, float), head=str) and has(d, prs=int, default=str, checks=dict, open=list, branches=dict) and checks(d["checks"])
             and all(pull(p, STATES[:2]) and has(p, branch=str, mine=bool) for p in d["open"])
-            and all(isinstance(ps, list) and all(pull(p) and has(p, oid=str, base=str) for p in ps) for ps in d["branches"].values())
+            and all(isinstance(ps, list) and all(pull(p) and has(p, oid=str, base=str, merge=str) for p in ps) for ps in d["branches"].values())
+            and all(has(b, oid=str, pulls=list) and all(pull(p) and has(p, oid=str, base=str, merge=str, commits=list)
+                                                        and all(isinstance(x, str) for x in p["commits"]) for p in b["pulls"]) for b in d["bases"].values())
+            and all(isinstance(x, str) for x in c["stood"].values())
             and all(isinstance(ps, list) and all(pull(p) and has(p, oid=str, base=str, branch=str) for p in ps) for ps in d["commits"].values())
             and all(isinstance(x, str) for x in c["for"][:2] + sum(c["for"][2:] + c.get("tips", []), [])))
   except (KeyError, TypeError, AttributeError):
@@ -96,12 +105,14 @@ def asked(r):
   return sorted({t["oid"] for t in r["trees"] if repos.detached(t) and sum(t["scanned"])})
 
 
+PULL = "number url title state isDraft headRefOid baseRefName isCrossRepository mergeCommit { oid }"
+
+
 def _query(batch):
   parts = []
   for i, r in enumerate(batch):
     per_branch = " ".join("b%d: pullRequests(headRefName: %s, first: %d, orderBy: {field: CREATED_AT, direction: DESC}) "
-                          "{ nodes { number url title state isDraft headRefOid baseRefName isCrossRepository } }"
-                          % (j, json.dumps(name), NEWEST) for j, (name, _) in enumerate(_branches(r)))
+                          "{ nodes { %s } }" % (j, json.dumps(name), NEWEST, PULL) for j, (name, _) in enumerate(_branches(r)))
     per_commit = " ".join("c%d: object(oid: %s) { ... on Commit { associatedPullRequests(first: %d) { nodes { number url title state isDraft "
                           "baseRefName headRefName headRefOid isCrossRepository commits(last: 100) { nodes { commit { oid } } } } } } }"
                           % (j, json.dumps(oid), NEWEST) for j, oid in enumerate(asked(r)))
@@ -110,6 +121,18 @@ def _query(batch):
       open: pullRequests(states: OPEN, first: 50, orderBy: {field: UPDATED_AT, direction: DESC}) { totalCount nodes {
         number title url headRefName isCrossRepository isDraft viewerDidAuthor commits(last: 1) { nodes { commit { %s } } } } }
       %s %s }""" % (i, json.dumps(r["owner"]), json.dumps(r["repo"]), ROLLUP, ROLLUP, per_branch, per_commit))
+  return "query { %s }" % "\n".join(parts)
+
+
+def _above(batch, wanted):
+  """The question about the branches that stacks went into. wanted: a list of names for each repo."""
+  parts = []
+  for i, r in enumerate(batch):
+    if wanted[i]:
+      parts.append("r%d: repository(owner: %s, name: %s) { %s }" % (i, json.dumps(r["owner"]), json.dumps(r["repo"]), " ".join(
+        "s%d: pullRequests(headRefName: %s, first: %d, orderBy: {field: CREATED_AT, direction: DESC}) "
+        "{ nodes { %s commits(last: 100) { nodes { commit { oid } } } } } t%d: ref(qualifiedName: %s) { target { oid } }"
+        % (j, json.dumps(name), NEWEST, PULL, j, json.dumps("refs/heads/" + name)) for j, name in enumerate(wanted[i]))))
   return "query { %s }" % "\n".join(parts)
 
 
@@ -160,16 +183,24 @@ def _pull(p, **more):
   return dict({"number": p["number"], "title": p["title"], "url": p["url"], "fork": bool(p["isCrossRepository"]), "state": state, "checks": {}}, **more)
 
 
+def _oid(got):
+  return (got or {}).get("oid") or ""
+
+
+def _merged(p, **more):
+  return _pull(p, oid=p["headRefOid"], base=p["baseRefName"] or "", merge=_oid(p.get("mergeCommit")), **more)
+
+
 def _digest(r, raw):
   """The answer for one repo, down to what lidless shows."""
   prs, default = raw.get("open") or {}, raw.get("defaultBranchRef") or {}
   out = {"default": default.get("name") or "", "checks": _checks(default.get("target")), "prs": prs.get("totalCount", 0), "open": [],
-         "branches": {}, "commits": {}}
+         "branches": {}, "commits": {}, "bases": {}}
   for p in _nodes(prs.get("nodes")):
     last = (_nodes(p["commits"]["nodes"]) or [{}])[0].get("commit")
     out["open"].append(_pull(dict(p, state="OPEN"), branch=p["headRefName"], mine=bool(p["viewerDidAuthor"]), checks=_checks(last)))
   for j, (name, _) in enumerate(_branches(r)):
-    nodes = [_pull(p, oid=p["headRefOid"], base=p["baseRefName"] or "") for p in _nodes((raw.get("b%d" % j) or {}).get("nodes"))]
+    nodes = [_merged(p) for p in _nodes((raw.get("b%d" % j) or {}).get("nodes"))]
     if nodes:
       out["branches"][name] = [p for p in nodes if p["state"] in STATES]
   for j, oid in enumerate(asked(r)):
@@ -187,14 +218,46 @@ def _digest(r, raw):
   return out
 
 
+def _gh(query):
+  # on stdin, because a repo with hundreds of branches is too long for an argument
+  p = subprocess.run([command(), "api", "graphql", "--hostname", "github.com", "--input", "-"], timeout=30,
+                     input=json.dumps({"query": query}).encode(), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+  return json.loads(p.stdout.decode("utf-8", "replace"))
+
+
+def _follow(batch, out):
+  """Add to the digests what the stacks in them went into, a question per level and none without a stack. What stays
+  unanswered is missing, which proves nothing, and `fetch` asks again."""
+  try:
+    for _ in range(DEPTH):
+      wanted = [sorted(_wanted(r, out[r["path"]])) if r["path"] in out else [] for r in batch]
+      if not any(wanted):
+        return
+      data = _gh(_above(batch, wanted)).get("data") or {}
+      for i, r in enumerate(batch):
+        got = data.get("r%d" % i) or {}
+        for j, name in enumerate(wanted[i]):
+          pulls = got.get("s%d" % j)
+          if pulls:
+            nodes = [_merged(p, commits=[n["commit"]["oid"] for n in _nodes((p.get("commits") or {}).get("nodes"))]) for p in _nodes(pulls["nodes"])]
+            out[r["path"]]["bases"][name] = {"oid": _oid((got.get("t%d" % j) or {}).get("target")), "pulls": [p for p in nodes if p["state"] in STATES]}
+      if any(set(names) - set(out[r["path"]]["bases"]) for r, names in zip(batch, wanted) if names):
+        return
+  except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError):
+    pass
+
+
+def _ask_all(batch):
+  out = _ask(batch)
+  _follow(batch, out)
+  return out
+
+
 def _ask(batch):
   """{path: digest}. A repo GitHub does not find has an empty one, so that an older proof goes with
   it: this clone may be the last copy. One that is null for another reason is missing here."""
   try:
-    # on stdin, because a repo with hundreds of branches is too long for an argument
-    p = subprocess.run([command(), "api", "graphql", "--hostname", "github.com", "--input", "-"], timeout=30,
-                       input=json.dumps({"query": _query(batch)}).encode(), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-    got = json.loads(p.stdout.decode("utf-8", "replace"))
+    got = _gh(_query(batch))
     data = got.get("data") or {}
     for e in got.get("errors") or []:  # a commit that failed was not answered, which is not the same as unknown
       at = e.get("path") or []
@@ -224,15 +287,22 @@ def _head(r, default):
   return r["origin"].get(default, "")
 
 
+def _stood(r, names):
+  """Where the branches that stacks went into stand here: a fetch can change what is true of them."""
+  return {name: r["origin"].get(name, "") for name in names}
+
+
 def known(rs, max_age=SHOW_S):
-  """{path: digest} to show: the branches may have moved, and then their checks are blank."""
-  out = {}
+  """{path: digest} to show: the branches may have moved, and then their checks are blank. So may those that stacks went
+  into: where an old answer has them is left out, what was merged stays."""
+  out, now = {}, time.time()
   for r, c in _cached(rs, max_age):
     asked = c.get("tips", c["for"][2:])  # an older entry has no trunk names, which then count as moved
     moved = {name for name, oid in _tips(r) if [name, oid] not in asked}
     data = c["data"]
     out[r["path"]] = dict(data, open=[dict(p, checks={}) if p["branch"] in moved else p for p in data["open"]],
-                          checks=data["checks"] if c["head"] == _head(r, data["default"]) else {})
+                          checks=data["checks"] if c["head"] == _head(r, data["default"]) else {},
+                          bases=data["bases"] if now - c["at"] < KEEP_S else {n: dict(b, oid="") for n, b in data["bases"].items()})
   return out
 
 
@@ -241,14 +311,19 @@ def fetch(rs, fresh=False):
   if not command():
     return {}
   now = time.time()
-  out = {} if fresh else {r["path"]: c["data"] for r, c in _cached(rs, KEEP_S) if c["for"] == _signature(r)}
+  out = {} if fresh else {r["path"]: c["data"] for r, c in _cached(rs, KEEP_S)
+                              if c["for"] == _signature(r) and c["stood"] == _stood(r, c["stood"])}
   ask = [r for r in _hosted(rs) if r["path"] not in out]
   if ask:
-    for _, got in repos.each(_ask, _batches(ask), 4):
+    for _, got in repos.each(_ask_all, _batches(ask), 4):
       out.update(got)
     cache = {p: c for p, c in _load().items() if now - c["at"] < SHOW_S}
-    cache.update({r["path"]: {"at": now, "for": _signature(r), "tips": _tips(r), "head": _head(r, out[r["path"]]["default"]),
-                              "data": out[r["path"]]} for r in ask if r["path"] in out})
+    for r in ask:
+      if r["path"] in out:
+        data = out[r["path"]]
+        # one that lacks an answer about a stack is shown, and belongs to no question, so the next look asks again
+        cache[r["path"]] = {"at": now, "for": _signature(r)[:2 if _wanted(r, data) else None], "tips": _tips(r),
+                            "head": _head(r, data["default"]), "stood": _stood(r, data["bases"]), "data": data}
     _save(cache)
   return out
 
@@ -263,6 +338,78 @@ def _proof(r, data, p):
 def _at_tip(b, data):
   """The pull requests of a branch whose head is exactly its tip."""
   return [p for p in data["branches"].get(b["name"], []) if p["oid"] == b["oid"]]
+
+
+def _in_stack(r, data, b):
+  """The pull requests of a branch at its tip that were merged into a branch that is no trunk, none when one proves it."""
+  at = _at_tip(b, data)
+  if any(_proof(r, data, p) for p in at):
+    return []
+  return [p for p in at if p["state"] == "merged" and not p["fork"] and p["base"] and p.get("merge")]
+
+
+def _climb(r, data, p):
+  """(did it get into a trunk, the branches on the way nobody has asked about). Up from p: a merged pull request of the
+  branch it went into takes it along only when the merge commit is one of its own commits, so not when it was merged first."""
+  bases, level, seen, missing = data.get("bases", {}), [p], set(), set()
+  for _ in range(DEPTH):
+    above = []
+    for q in level:
+      if q["base"] not in bases:
+        missing.add(q["base"])
+        continue
+      for u in bases[q["base"]]["pulls"]:
+        if u["state"] == "merged" and not u["fork"] and q["merge"] in u["commits"]:
+          if _proof(r, data, u):
+            return True, set()
+          if u["base"] and u["merge"] and u["number"] not in seen:
+            seen.add(u["number"])
+            above.append(u)
+    level = above
+  return False, missing
+
+
+def _wanted(r, data):
+  return set().union(*(_climb(r, data, p)[1] for b in r["branches"] for p in _in_stack(r, data, b)))
+
+
+def _holds(r, oids):
+  """fn(tip): those of oids that this commit contains, as far as git here can tell. Each tip is asked about once."""
+  from . import landed  # which needs this module
+  try:  # one that was never fetched would cost a git process per tip
+    said = landed._git(r["path"], "cat-file", "--batch-check", input="".join(o + "\n" for o in sorted(oids)).encode())
+    here = oids & {line.split()[0] for line in said.decode("utf-8", "replace").split("\n") if " commit " in line}
+  except repos.GitError:
+    here = set()
+  known = {}
+
+  def holds(tip):
+    if tip not in known:
+      known[tip] = here - landed._outside(r["path"], tip, here) if here else set()
+    return known[tip]
+  return holds
+
+
+def stacked(r, data):
+  """{tip: {pull, safe, base, number, trunk}} of the branches whose pull request was merged into one that is no trunk, and
+  which are in it for all we know. safe: that one reached a trunk, by GitHub's word or by git's, which finds the merge
+  commit there. Otherwise git has to find it in the base as fetched, which has to be where GitHub has it now; number is
+  the open pull request of the base, 0 for none, trunk where it is not yet. In doubt it is left out. Runs git."""
+  mine = [(b, p) for b in r["branches"] for p in _in_stack(r, data, b)]
+  if not mine:
+    return {}
+  holds, bases = _holds(r, {p["merge"] for _, p in mine}), data.get("bases", {})
+  trunks = {oid for name, oid in r["origin"].items() if name in repos.TRUNK or name == data["default"]}
+  landed, out = set().union(*map(holds, trunks)), {}
+  for b, p in mine:
+    base, now = p["base"], bases.get(p["base"], {"oid": "", "pulls": []})
+    safe = p["merge"] in landed or _climb(r, data, p)[0]
+    if safe or b["oid"] not in out and now["oid"] and now["oid"] == r["origin"].get(base) and p["merge"] in holds(now["oid"]):
+      if safe and out.get(b["oid"], {}).get("safe"):
+        continue
+      number = next((u["number"] for u in now["pulls"] if u["state"] in STATES[:2] and not u["fork"]), 0)
+      out[b["oid"]] = {"pull": dict(p, branch=b["name"]), "safe": safe, "base": base, "number": number, "trunk": data["default"] or r["default"] or "main"}
+  return out
 
 
 def _landed(r, data, t):
@@ -295,9 +442,11 @@ def _key(t):
 
 
 def recount(r, data, proofs=None):
-  """(yours, other, tags, {worktree: (yours, other)}) without what was merged or has landed. A safe id is only no
+  """(yours, other, tags, {worktree: (yours, other)}) without what was merged or has landed, and after them what
+  `stacked` gives when there is any. A safe id is only no
   longer counted from: a branch or a tag below it may hold what it dropped again. Runs git, so not on the thread that draws."""
-  safe = merged_oids(r, data or _NOTHING) | {oid for oid, proof in (proofs or {}).items() if repos.on_remote(proof)}
+  stacks = stacked(r, data) if data else {}
+  safe = merged_oids(r, data or _NOTHING) | set(stacks) | {oid for oid, proof in (proofs or {}).items() if repos.on_remote(proof)}
   if not safe:
     return r["scanned"]
   trees = {}
@@ -305,7 +454,7 @@ def recount(r, data, proofs=None):
     if safe.intersection(t["tips"]) or safe & repos.beside(r, t):
       trees[_key(t)] = repos.left(r, t, safe)
   (own, other), tags = repos.count(r, safe), repos.tagged(r, safe)
-  return own + sum(t["commit"] for t in tags), other, tags, trees
+  return (own + sum(t["commit"] for t in tags), other, tags, trees) + ((stacks,) if stacks else ())
 
 
 def apply(r, data, counts, proofs=None):
@@ -319,15 +468,26 @@ def apply(r, data, counts, proofs=None):
     for i in r["branches"] + r["trees"] + r["stashes"]:
       i["proving"] = False
   data, proofs = data or _NOTHING, proofs or {}
-  r["commit"], r["other"], r["tags"], trees = counts
+  r["commit"], r["other"], r["tags"], trees, *stacks = counts
+  stacks = stacks[0] if stacks else {}
   repos.keeps(r)
   # newest first, so the newest wins; somebody's fork may well have a branch of the same name
   heads, safe = {p["branch"]: p for p in reversed(data["open"]) if not p["fork"]}, _proofs(r, data)
+  for oid, s in stacks.items():
+    if s["safe"]:
+      safe.setdefault(oid, s["pull"])
+
+  def upper(i, *but):
+    """What an item is in, while that is not in a trunk. It is on the remote, so it does not count."""
+    s = stacks.get(i["oid"])
+    return s if s and not s["safe"] and s["base"] not in but and not repos.on_remote(i["landed"]) else None
+
   for b in r["branches"]:
     name, at = b["name"], _at_tip(b, data)
     opened = heads.get(name) or next((p for p in data["branches"].get(name, []) if p["state"] in STATES[:2] and not p["fork"]), None)
     # a proof before any other merged one, a merged before a closed one, else the newest
-    done = sorted((p for p in at if p["state"] in STATES[2:]), key=lambda p: (not _proof(r, data, p), p["state"] != "merged"))
+    first = stacks[b["oid"]]["pull"]["number"] if b["oid"] in stacks else 0
+    done = sorted((p for p in at if p["state"] in STATES[2:]), key=lambda p: (not _proof(r, data, p), p["number"] != first, p["state"] != "merged"))
     b["pr"], b["merged"] = opened or (done[0] if done else None), None
     b["commit"], b["other"], b["clear"] = b["scanned"]
     b["landed"] = proofs.get(b["oid"])
@@ -338,10 +498,13 @@ def apply(r, data, counts, proofs=None):
     if b["merged"] or repos.on_remote(b["landed"]):
       b["commit"] = b["other"] = 0
       b["clear"] = not b["files"] and not b["held"] and not b["keeps"] and not repos.trunk(r, name)
+    b["stacked"] = None if b["merged"] or b["clear"] else upper(b, name)
+    if b["oid"] in stacks:
+      b["commit"] = b["other"] = 0
   for t in r["trees"]:
     t["commit"], t["other"] = trees.get(_key(t), t["scanned"])
     t["pr"] = t["merged"] = t["landed"] = None
-    t["clear"] = t["unproven"] = False
+    t["clear"], t["unproven"], t["stacked"] = False, False, None
     if repos.detached(t) and not t["upon"] and not t["doing"]:
       p, t["landed"] = safe.get(t["oid"]), proofs.get(t["oid"])
       if p or repos.on_remote(t["landed"]):
@@ -353,6 +516,7 @@ def apply(r, data, counts, proofs=None):
         found = [p for p in data["commits"].get(t["oid"], []) if not _proof(r, data, p)]
         t["pr"] = min(found, key=lambda p: ("open", "draft", "merged", "closed").index(p["state"]), default=None)
         t["unproven"] = t["oid"] in data["commits"] and not (t["pr"] and t["pr"]["state"] == "merged")
+        t["stacked"] = upper(t)
   for b in r["stashes"]:
     b["landed"] = proofs.get(b["oid"])
   repos.tally(r)

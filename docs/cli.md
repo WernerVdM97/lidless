@@ -26,7 +26,7 @@ Prints one line, or nothing with `--quiet` (`-q`).
 | 1 | work exists only on this machine, a merge that is not committed included |
 | 2 | it could not tell: a repo that cannot be read, no repos at all, or a wrong option |
 
-`check` and `ls` agree with the dashboard: what git can prove has landed on a trunk of the remote, squashed, rebased or cherry-picked, is safe, also without `gh` and with `--no-github`, and GitHub is asked only about repos that still hold commits. A branch or detached worktree GitHub said was merged into a trunk (the default branch, or a trunk name that origin has), at any time in the last week, stays safe while it stands on the commit that was asked about, also without `gh`. Once GitHub says the repo is gone, that proof goes too.
+`check` and `ls` agree with the dashboard: what git can prove has landed on a trunk of the remote, squashed, rebased or cherry-picked, is safe, also without `gh` and with `--no-github`, and GitHub is asked only about repos that still hold commits. A branch or detached worktree GitHub said was merged into a trunk (the default branch, or a trunk name that origin has), at any time in the last week, stays safe while it stands on the commit that was asked about, also without `gh`. So does one merged into another branch that then reached a trunk, a stack. One that is only in the other branch so far counts again after ten minutes without `gh`. Once GitHub says the repo is gone, that proof goes too.
 
 ```sh
 lidless check -q ~/code || echo "not yet"
@@ -98,9 +98,9 @@ Its second mark is the number of commits or files that are only here. Without an
 | muted red, marked `~` without a Nerd Font | commits still being checked for having landed. They count as red until then |
 | yellow | files or a merge that are not committed |
 | purple | stashes; the number counts those that have not landed. When all have, the brick is green with the mark of one to clear. On the repo's page each landed stash is green, and its footer names the proof. To drop several, start with the highest number: dropping one renumbers those above it |
-| green | merged into a trunk, or landed there in another form, with nothing left to lose: can be deleted. Its worktree, if it has one, goes first and takes the ignored files in it along, so look at those. The footer names the proof of a landed one: `landed in origin/main as 3b8f21a`, or `landed in origin/main, in several commits` |
+| green | merged into a trunk, itself or with the branch it was merged into, or landed there in another form, with nothing left to lose: can be deleted. Its worktree, if it has one, goes first and takes the ignored files in it along, so look at those. The footer names the proof of a landed one: `landed in origin/main as 3b8f21a`, or `landed in origin/main, in several commits` |
 | half grey, half green with `✓` | landed on your local main only. It is still work: it counts as commits on no remote until main is pushed, and the footer says `landed in main here, main is not pushed`. The totals count these as `landed here` |
-| grey | nothing to do |
+| grey | nothing to do. With the mark of a merged pull request it is usually in another branch and not in main yet |
 | grey with a green sprout (`*` without a Nerd Font) | a branch that was just made and holds nothing yet. The footer says `new, nothing committed yet`. It is not one of the totals' `to clear`. Made from a trunk that is not pushed yet, the trunk is red and the new branch is not |
 
 Files, a merge and anything unfinished come first: such a brick looks as it would without the above. While anything is being checked, the wall's bar has a loading sign and how many bricks are left, `checking 7` (on a narrow screen the sign and the number), and it never says it is safe. The tiles stay where they are when the answers come, until the next look. The sign turns with a Nerd Font and stands still in the plain set. A repo whose red is all being checked has its count muted too, in the list of repos and in the footer.
@@ -112,7 +112,7 @@ On the wall a repo's bricks come in this order: the checked-out branch (in a bar
 | open | `#` | |
 | draft | `◦` | open, not ready for review |
 | closed | `⊘` | closed without a merge, and the branch still stands where it was |
-| merged | `✓` | merged, and the branch still stands where it was. Into a branch that is no trunk, or a trunk name that is neither the default branch nor on origin, it proves nothing: the commits still count, and the footer says `merged into <branch>` |
+| merged | `✓` | merged, and the branch still stands where it was. Into a branch that is no trunk, or a trunk name that is neither the default branch nor on origin, it proves nothing until that branch is in a trunk itself. While the remote has the work in that branch, as of your last fetch and by GitHub's word, the commits do not count, the brick is grey, and the footer says `in <branch> (#12), not in main yet`, with the number of that branch's open pull request. Otherwise they still count, and it says `merged into <branch>` |
 
 | Checks, worst first | Plain | Colour |
 | --- | --- | --- |
