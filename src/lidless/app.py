@@ -1,7 +1,8 @@
 """The dashboard: what is open and selected (State), the threads that fill it (App), and the loop.
 
 Threads only read git and GitHub and post messages. `pump` applies them on the thread that
-draws, so the dicts of repos.py are never changed under a frame.
+draws, so the dicts of repos.py are never changed under a frame. The threads that ask after the
+first frame have copies of their own, see `Answers`.
 """
 import base64
 import errno
@@ -14,7 +15,7 @@ import sys
 import threading
 import time
 
-from . import glyphs, github, palette, repos, term, views
+from . import github, glyphs, landed, palette, repos, term, views
 
 KEYS = "ABCDEFGHIJKLMNOPRSTUVWXYZ"  # without Q, which quits
 
@@ -118,6 +119,32 @@ class State:
       self.hot = ("repo", self.shown[(at + by) % len(self.shown)])
 
 
+class Answers:
+  """What GitHub and the proofs say about the repos of one run, whichever comes first. Every count is made here with
+  both, so the last message about a repo holds both. rs: copies, which only the threads read."""
+
+  def __init__(self, rs, said, proofs=()):
+    self.rs, self.said, self.proofs = {r["path"]: r for r in rs}, dict(said), dict(proofs)
+    self.locks = {path: threading.Lock() for path in self.rs}  # one each, so that a slow repo holds up no other
+
+  def count(self, path):
+    """What `github.apply` takes for a repo. Proofs are None until they are in."""
+    r, data, proofs = self.rs[path], self.said.get(path), self.proofs.get(path)
+    try:
+      return data, github.recount(r, data, proofs), proofs
+    except Exception:  # what cannot be counted is as the scan found it
+      return None, r["scanned"], None if proofs is None else {}
+
+  def first(self):
+    """{path: counted} of what was known before anybody was asked."""
+    return dict(repos.each(self.count, [p for p in self.rs if p in self.said or p in self.proofs]))
+
+  def take(self, post, kind, path, got):
+    with self.locks[path]:  # over the message too, or an older count could be the last
+      kind[path] = got
+      post("answer", path, *self.count(path))
+
+
 class App:
   def __init__(self, roots, conf, tier="auto", use_github=True):
     self.s = State(conf, tier)
@@ -145,11 +172,14 @@ class App:
       post("found", [(f.path, f.name) for f in found])
       emails, rs = self.conf.items("emails"), []
       for _, r in repos.each(lambda f: repos.scan(f, emails), found):
-        rs.append(r)
+        rs.append(repos.snapshot(r))
         post("scanned", r)
-      post("done", self._known(rs) if self.use_github else {})
+      both = Answers(rs, self._known(rs) if self.use_github else {}, landed.known(rs))
+      asked = [r for r in rs if repos.asked(r)]
+      post("done", both.first(), [r["path"] for r in asked if r["path"] not in both.proofs])
+      threading.Thread(target=self._prove, args=(run_id, post, both, asked), daemon=True).start()
       if self.use_github:
-        threading.Thread(target=self._ask_github, args=(post, rs, fresh), daemon=True).start()
+        threading.Thread(target=self._ask_github, args=(post, both, fresh), daemon=True).start()
       for r, got in repos.each(repos.sizes, rs, 4):
         post("sized", r["path"], got)
     except Exception as e:  # a bug here must not look like a clean machine
@@ -157,29 +187,41 @@ class App:
 
   @staticmethod
   def _known(rs):
-    """{path: (data, counts)} of what GitHub said before, so that the first frame has it."""
+    """{path: data} of what GitHub said before, so that the first frame has it."""
     try:
-      said = github.known(rs)
-
-      def count(r):
-        try:
-          return said[r["path"]], github.recount(r, said[r["path"]])
-        except Exception:  # this repo shows without
-          return None
-
-      return {r["path"]: got for r, got in repos.each(count, [r for r in rs if r["path"] in said]) if got}
+      return github.known(rs)
     except Exception:  # an odd cache must not stop the wall
       return {}
 
   @staticmethod
-  def _ask_github(post, rs, fresh):
+  def _ask_github(post, both, fresh):
     try:
-      got = github.fetch(rs, fresh)
-      for r in rs:
-        if r["path"] in got:
-          post("github", r["path"], got[r["path"]], github.recount(r, got[r["path"]]))
+      for path, data in github.fetch(list(both.rs.values()), fresh).items():
+        both.take(post, both.said, path, data)
     except Exception:
       post("note", "GitHub did not answer")
+
+  def _prove(self, run_id, post, both, rs):
+    """Look for what has landed, also where the kept answers told: no git has checked those. Every repo gets an
+    answer, or it would be shown as being checked for good."""
+    done = set()
+
+    def prove(r):
+      try:
+        got = landed.look(r) if run_id == self.run_id else {}  # nobody waits for an earlier run
+      except Exception:  # nothing is proven then
+        got = {}
+      both.take(post, both.proofs, r["path"], got)
+      done.add(r["path"])
+
+    try:
+      for _ in repos.each(prove, rs, 4):
+        pass
+      landed.save()
+    except Exception:  # no thread to be had
+      for r in rs:
+        if r["path"] not in done:
+          both.take(post, both.proofs, r["path"], {})
 
   def pump(self):
     while True:
@@ -198,7 +240,8 @@ class App:
     self.s.partial[r["path"]] = r
     self.s.scanned += 1
 
-  def _done(self, known=None):
+  def _done(self, known=None, asked=()):
+    """known: what `Answers.count` gave. asked: the repos whose proofs are being worked out."""
     s = self.s
     old = {r["path"]: r for r in s.repos}
     for path, r in s.partial.items():
@@ -208,6 +251,11 @@ class App:
           r[k] = was[k]
       if known and path in known:
         github.apply(r, *known[path])  # before the order, which follows the counts
+      for i in repos.asked(r) if path in asked else ():
+        i["proving"] = True
+      # what the answers change is laid out anew only after the next look
+      r["wall"] = None
+      r["wall"] = views.on_wall(r) and views.weight(r)
     s.repos = repos.order(s.partial.values())
     taken = {old[r["path"]]["key"] for r in s.repos if r["path"] in old}
     free = [k for k in KEYS if k not in taken]
@@ -241,10 +289,10 @@ class App:
       r["ignored"] = got
       self._relist()
 
-  def _github(self, path, data, counts):
+  def _answer(self, path, data, counts, proofs):
     r = self.s.repo_at(path)
     if r:
-      github.apply(r, data, counts)
+      github.apply(r, data, counts, proofs)
       self._relist()
 
   def _note(self, text):
@@ -408,12 +456,13 @@ class App:
     s = self.s
     if s.view == "scan":
       return .1 if s.g.tier == "nerd" else 1
-    every = self.conf.number("refresh")
+    every, wait = self.conf.number("refresh"), 30
     if every and not s.busy:
       if time.time() - s.seen >= every:
         self.start()
-      return min(30, every)
-    return 30
+      wait = min(30, every)
+    # the loading sign turns on the wall as often as the scan view's eye, and only while it has something to say
+    return .1 if s.view == "wall" and s.g.tier == "nerd" and views.proving(s.repos) else wait
 
 
 

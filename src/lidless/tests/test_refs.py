@@ -29,7 +29,7 @@ class Case(World):
     self.assertIn(error, r["error"])
     self.assertEqual(bool(r["error"]), bool(error), r["error"])
     # never a count without a brick, nor a brick without a count
-    self.assertEqual(sum(t["commit"] for t in r["tags"]), r["commit"] - repos.count(dict(r, tags=[]))[0])
+    self.assertEqual(sum(t["commit"] for t in r["tags"]), r["commit"] - repos.count(r)[0])
     self.assertTrue(all(t["commit"] for t in r["tags"]))
     self.assertEqual([t for t in r["bricks"] if t["kind"] in ("tag", "ref")], r["tags"])
     return r
@@ -208,13 +208,16 @@ class Counted(Case):
     self.clone()
     self.git("app", "worktree", "add", "-q", "--detach", "../wt", "main")
     self.git("wt", "update-ref", "refs/worktree/x", self.loose(d="wt"))
+    self.git("app", "branch", "ahead", self.loose())
     self.git("app", "tag", "v1", "main")
     git = os.path.join(self.at, "app", ".git")
     for d in (git + "/worktrees/wt/refs", git + "/worktrees/wt/refs/worktree", git + "/refs/tags"):
       with self.subTest(d):
         os.chmod(d, 0)
         try:
-          self.assertIn("cannot read", repos.scan(repos.Found(os.path.join(self.at, "app")))["error"])
+          r = repos.scan(repos.Found(os.path.join(self.at, "app")))
+          self.assertIn("cannot read", r["error"])
+          self.assertEqual(r["commit"], 1)  # what a branch holds is counted all the same
         finally:
           os.chmod(d, 0o755)
     with open(git + "/refs/tags/v1", "w") as f:
@@ -224,7 +227,7 @@ class Counted(Case):
     self.commit("app", "b")
     r = repos.scan(repos.Found(os.path.join(self.at, "app")))
     self.assertTrue(r["error"])
-    self.assertEqual(r["commit"], 1)  # what was counted before stays
+    self.assertEqual(r["commit"], 2)  # what was counted before stays
 
   def test_refs_of_a_worktree_that_was_moved(self):
     self.clone()
@@ -265,8 +268,8 @@ class Green(Case):
         self.git(name, "checkout", "-q", "--detach", tip)
         r = self.proven(tip, commits={0: [fake.held(12, tip)]})
         t = next(t for t in r["trees"] if t["name"] == name)
-        self.assertEqual((t["clear"], views.tone(t), r["commit"]), (False, None, 1))
-        self.assertIn("its own refs hold 1 commit", self.foot(r, t))
+        self.assertEqual((t["clear"], views.tone(t), r["commit"]), (False, None, 2))  # the landed one too, as on a branch there
+        self.assertIn("its own refs hold 2 commits", self.foot(r, t))
         self.assertNotIn("nothing", self.foot(r, t))
         self.git("app", "worktree", "remove", "--force", name)
 
@@ -280,7 +283,7 @@ class Green(Case):
     self.git("wt", "update-ref", "refs/worktree/x", self.commit("wt", "g"))
     self.git("wt", "checkout", "-q", "feature/x")
     b = look()
-    self.assertEqual((b["clear"], b["commit"], b["keeps"]), (False, 0, 1))
+    self.assertEqual((b["clear"], b["commit"], b["keeps"]), (False, 0, 2))
 
 
 class Proven(Case):
@@ -302,7 +305,7 @@ class Proven(Case):
     self.git("app", "tag", "above")
     self.git("app", "checkout", "-q", "main")
     r = self.look(tip)
-    self.assertEqual((r["commit"], self.refs(r)), (1, [("tag", "above", 1)]))
+    self.assertEqual((r["commit"], self.refs(r)), (2, [("tag", "above", 2)]))  # as a branch there would
     self.git("app", "tag", "-d", "above")
     self.git("app", "branch", "-D", "feature/x")
     r = self.look(tip)  # no remote has it, and that is all lidless knows

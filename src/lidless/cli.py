@@ -6,7 +6,7 @@ import subprocess
 import sys
 import traceback
 
-from . import __version__, config, github, glyphs, palette, repos, views
+from . import __version__, config, github, glyphs, landed, palette, repos, views
 
 USAGE = """usage: lidless [DIR...]             the dashboard; a list when the output is not a terminal
        lidless ls [--all] [--json] [DIR...]
@@ -70,18 +70,31 @@ def roots(dirs, conf):
   return out
 
 
+def prove(r):
+  """Take off what has landed. Gives the proofs, none when anything goes wrong, and then the work stays."""
+  try:
+    got = landed.look(r)
+    counts = github.recount(r, None, got)
+  except Exception:
+    return {}
+  github.apply(r, None, counts, got)
+  return got
+
+
 def look(where, conf, use_github, others=False):
-  """Every repo, once. GitHub is asked only when it could change the answer."""
+  """Every repo, once. What git can prove goes first, GitHub is asked only when it could still change the answer."""
   rs = repos.load(where, conf.number("depth"), conf.items("emails"), conf.items("skip"))
+  proofs = {r["path"]: got for r, got in repos.each(prove, rs, 4)}
+  landed.save()
   # others' commits on a detached worktree never change the verdict, only the count of them
-  doubt = [r for r in rs if r["commit"] or others and github.asked(r)]
+  doubt = [r for r in rs if r["commit"] or others and r["other"] and github.asked(r)]
   if use_github and conf.flag("github") and doubt:
     said = github.known(doubt)  # as on the wall: an old answer proves a merge as well as a new one
     said.update(github.fetch(doubt))
     for path, data in said.items():
       r = next(r for r in doubt if r["path"] == path)
       try:
-        github.apply(r, data, github.recount(r, data))
+        github.apply(r, data, github.recount(r, data, proofs[path]), proofs[path])
       except repos.GitError as e:
         r["error"] = str(e)
   return repos.order(rs)
@@ -95,7 +108,7 @@ def cmd_ls(rs, o, conf):
   if o["json"]:
     keep = ("name", "path", "web", "commit", "edit", "new", "merge", "other", "behind", "fetched", "error")
     item = ("kind", "name", "commit", "edit", "new", "doing", "other", "behind", "subject")
-    out = [dict({k: r[k] for k in keep}, stashes=len(r["stashes"]),
+    out = [dict({k: r[k] for k in keep}, stashes=len(repos.stashes(r)),
                 items=[{k: b[k] for k in item} for b in r["bricks"] if b["commit"] + b["edit"] + b["new"] or b["doing"]])
            for r in rs]
     print(json.dumps({"safe": status(rs) == SAFE, "repos": out}, indent=2))
@@ -116,7 +129,7 @@ def cmd_ls(rs, o, conf):
     if r["error"]:
       print("%s  %s" % (line, paint(glyphs.clean(r["error"]), "red")))
       continue
-    for n, size, colour in ((r["commit"], 9, "red"), (r["edit"] + r["new"], 7, "yellow"), (len(r["stashes"]), 9, "purple")):
+    for n, size, colour in ((r["commit"], 9, "red"), (r["edit"] + r["new"], 7, "yellow"), (len(repos.stashes(r)), 9, "purple")):
       line += paint("%*s" % (size, n or ""), colour, True)
     half = views.unfinished(r)
     print(line + "  " + paint(", ".join(half), "orange") if half else line.rstrip())

@@ -9,7 +9,7 @@ import unittest
 from unittest import mock
 
 import lidless
-from lidless import cli, github, repos
+from lidless import cli, github, landed, repos
 
 from .fake import answer, gh, node
 from .world import World
@@ -117,6 +117,75 @@ class Check(Case):
       self.assertEqual(self.run_cli("check", "--no-github", self.at)[0], 1)
       self.commit("app", "b")
       self.assertEqual(self.run_cli("check", self.at)[0], 1)
+
+
+class Landed(Case):
+  """What git can prove by itself is not asked of GitHub."""
+
+  def squash(self, name="app", push=True):
+    self.clone(name)
+    self.git(name, "checkout", "-q", "-b", "feature/x")
+    self.commit(name, "f")
+    self.git(name, "checkout", "-q", "main")
+    self.git(name, "merge", "-q", "--squash", "feature/x")
+    self.git(name, "commit", "-q", "-m", "squashed")
+    if push:
+      self.publish(name, "main")
+
+  def asking(self):
+    command, log = gh(self.top, {"data": {"r0": answer()}})
+    p = mock.patch.dict(os.environ, LIDLESS_GH=command, XDG_CACHE_HOME=os.path.join(self.top, "cache"))
+    p.start()
+    self.addCleanup(p.stop)
+    return log
+
+  def test_the_proofs_are_enough(self):
+    log = self.asking()
+    self.squash()
+    self.git("app", "worktree", "add", "-q", "--detach", "../wt", "feature/x")
+    self.assertEqual(self.run_cli("check", self.at), (0, "it is safe, sign off\n", ""))
+    self.assertEqual(self.run_cli("ls", self.at)[1], "it is safe, sign off\n")
+    got = json.loads(self.run_cli("ls", "--json", self.at)[1])
+    self.assertEqual((got["safe"], got["repos"][0]["commit"], got["repos"][0]["items"]), (True, 0, []))
+    self.assertFalse(os.path.exists(log))
+
+  def test_github_is_asked_about_the_rest_only(self):
+    log = self.asking()
+    self.squash()
+    self.squash("here", push=False)
+    self.assertEqual(self.run_cli("check", self.at)[0], 1)
+    with open(log + ".in") as f:
+      said = f.read()
+    self.assertEqual(('\\"here\\"' in said, '\\"app\\"' in said), (True, False))
+
+  def test_a_second_check_looks_nothing_up_again(self):
+    self.asking()
+    self.squash()
+    self.assertEqual(self.run_cli("check", "--no-github", self.at)[0], 0)
+    landed._mem.clear()  # as in another run
+    with mock.patch("lidless.landed.prove", side_effect=AssertionError):
+      self.assertEqual(self.run_cli("check", "--no-github", self.at)[0], 0)
+
+  def test_a_proof_that_fails_leaves_the_work(self):
+    self.squash()
+    for error in (repos.GitError("no"), RuntimeError("bug")):
+      with mock.patch("lidless.landed.prove", side_effect=error):
+        self.assertEqual(self.run_cli("check", "--no-github", self.at)[0], 1)
+    with mock.patch("lidless.github.recount", side_effect=repos.GitError("no")):
+      self.assertEqual(self.run_cli("check", "--no-github", self.at)[0], 1)
+
+  def test_a_landed_stash_is_not_counted(self):
+    self.clone()
+    for text in ("one\n", "two\n"):
+      self.write("app", "a", text)
+      self.git("app", "stash", "-q")
+    self.commit("app", "a", "one\n")
+    self.publish("app", "main")
+    self.assertEqual(json.loads(self.run_cli("ls", "--json", self.at)[1])["repos"][0]["stashes"], 1)
+    self.assertRegex(self.run_cli("ls", self.at)[1], r"(?m)^app +1$")
+    self.commit("app", "a", "two\n")
+    self.publish("app", "main")
+    self.assertEqual(self.run_cli("check", self.at)[0], 0)
 
 
 class List(Case):

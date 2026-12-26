@@ -54,7 +54,7 @@ Press a letter or click a tile: branches, worktrees, stashes and the files behin
 
 ### 🧹 What can go
 
-Squash-merged branches, and worktrees left over from a review, turn green once GitHub says the very commit you hold was merged into a trunk.
+Squash-merged branches, and worktrees left over from a review, turn green once git finds all of their work on a trunk of the remote, or GitHub says the very commit you hold was merged into one.
 
 </td>
 <td valign="top">

@@ -6,6 +6,8 @@ Asked through the `gh` command, so lidless holds no token. Everything here is op
 is in, the last one is shown, for up to a week and with no checks on a branch that has moved since
 GitHub was asked.
 
+`recount` and `apply` also take what git alone has proven, see `landed.look`: both answers clear a branch the same way.
+
 No name of GitHub's leaves this file. The answer for one repo is a dict in our own words:
 
   default checks prs        the default branch's name and checks, the number of open pull requests
@@ -279,6 +281,9 @@ def _proofs(r, data):
   return out
 
 
+_NOTHING = {"default": "", "open": [], "branches": {}, "commits": {}}
+
+
 def merged_oids(r, data):
   """Commits a pull request merged into a trunk holds: safe, though no remote branch has them."""
   return set(_proofs(r, data))
@@ -289,25 +294,33 @@ def _key(t):
   return t["path"] or t["folder"] or t["name"]
 
 
-def recount(r, data):
-  """(yours, other, {worktree: (yours, other)}) without the merged commits. Runs git, so not on the thread that draws."""
-  safe = merged_oids(r, data)
+def recount(r, data, proofs=None):
+  """(yours, other, tags, {worktree: (yours, other)}) without what was merged or has landed. A safe id is only no
+  longer counted from: a branch or a tag below it may hold what it dropped again. Runs git, so not on the thread that draws."""
+  safe = merged_oids(r, data or _NOTHING) | {oid for oid, proof in (proofs or {}).items() if repos.on_remote(proof)}
   if not safe:
     return r["scanned"]
   trees = {}
   for t in r["trees"]:
-    if safe.intersection(t["tips"]):
-      left = set(t["tips"]) - safe
-      trees[_key(t)] = repos.unpushed(r, *repos._revs(left) + repos._beside(r, t)) if left else (0, 0)
-  return repos.count(r, safe) + (trees,)
+    if safe.intersection(t["tips"]) or safe & repos.beside(r, t):
+      trees[_key(t)] = repos.left(r, t, safe)
+  (own, other), tags = repos.count(r, safe), repos.tagged(r, safe)
+  return own + sum(t["commit"] for t in tags), other, tags, trees
 
 
-def apply(r, data, counts):
-  """Put one answer on the repo, in place of any earlier one."""
-  r["ci"], r["prs"] = data["checks"], data["prs"]
-  r["mine"] = [p for p in data["open"] if p["mine"]]
-  r["fail"] = sum("failed" in p["checks"] for p in r["mine"])
-  r["commit"], r["other"], trees = counts
+def apply(r, data, counts, proofs=None):
+  """Put the answers on the repo, in place of any earlier ones. counts: of `recount` with the same two. data None:
+  GitHub has said nothing, proofs None: they are still being worked out."""
+  if data:
+    r["ci"], r["prs"] = data["checks"], data["prs"]
+    r["mine"] = [p for p in data["open"] if p["mine"]]
+    r["fail"] = sum("failed" in p["checks"] for p in r["mine"])
+  if proofs is not None:
+    for i in r["branches"] + r["trees"] + r["stashes"]:
+      i["proving"] = False
+  data, proofs = data or _NOTHING, proofs or {}
+  r["commit"], r["other"], r["tags"], trees = counts
+  repos.keeps(r)
   # newest first, so the newest wins; somebody's fork may well have a branch of the same name
   heads, safe = {p["branch"]: p for p in reversed(data["open"]) if not p["fork"]}, _proofs(r, data)
   for b in r["branches"]:
@@ -317,22 +330,29 @@ def apply(r, data, counts):
     done = sorted((p for p in at if p["state"] in STATES[2:]), key=lambda p: (not _proof(r, data, p), p["state"] != "merged"))
     b["pr"], b["merged"] = opened or (done[0] if done else None), None
     b["commit"], b["other"], b["clear"] = b["scanned"]
+    b["landed"] = proofs.get(b["oid"])
+    if b["landed"] and b["landed"]["local"] and repos.trunk(r, name):  # it is that base, or the proof of another branch
+      b["landed"] = None
     if b["oid"] in safe:
       b["merged"] = next((p for p in at if _proof(r, data, p)), safe[b["oid"]])
+    if b["merged"] or repos.on_remote(b["landed"]):
       b["commit"] = b["other"] = 0
-      b["clear"] = not b["files"] and not b["held"] and not b["keeps"] and name not in repos.TRUNK
+      b["clear"] = not b["files"] and not b["held"] and not b["keeps"] and not repos.trunk(r, name)
   for t in r["trees"]:
     t["commit"], t["other"] = trees.get(_key(t), t["scanned"])
-    t["pr"] = t["merged"] = None
+    t["pr"] = t["merged"] = t["landed"] = None
     t["clear"] = t["unproven"] = False
     if repos.detached(t) and not t["upon"] and not t["doing"]:
-      p = safe.get(t["oid"])
+      p, t["landed"] = safe.get(t["oid"]), proofs.get(t["oid"])
+      if p or repos.on_remote(t["landed"]):
+        t["clear"] = not (t["files"] or t["main"] or t["locked"] or t["keeps"])
       if p:
         t["pr"] = t["merged"] = p
-        t["clear"] = not (t["files"] or t["main"] or t["locked"] or t["keeps"])
       else:
         # one into a trunk is left out: with more on it than this commit it would read as if yours were safe
         found = [p for p in data["commits"].get(t["oid"], []) if not _proof(r, data, p)]
         t["pr"] = min(found, key=lambda p: ("open", "draft", "merged", "closed").index(p["state"]), default=None)
         t["unproven"] = t["oid"] in data["commits"] and not (t["pr"] and t["pr"]["state"] == "merged")
+  for b in r["stashes"]:
+    b["landed"] = proofs.get(b["oid"])
   repos.tally(r)

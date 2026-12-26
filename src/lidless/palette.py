@@ -12,12 +12,42 @@ BUILTIN = {
   "surface_1": "#313244", "surface_2": "#45475a", "surface_3": "#585b70",
   "fg": "#cdd6f4", "fg_mute": "#7f849c", "on_accent": "#11111b",
 }
+DERIVED = ("red_mute", "red_soft")  # worked out from the others, so that no theme has to know them
 # Shared names lidless has no use for, so that only the others count as unknown
 UNUSED = frozenset((
   "coral", "amber", "lime", "cyan", "indigo", "magenta", "pink", "rose", "bg_sunk", "bg", "border", "fg_dim",
   "fg_faint", "accent", "ok", "warn", "error", "info", "muted"))
 HUEMAX_DOCS = "https://github.com/WernerVdM97/hue-maxxing/blob/main/docs/themes.md#palettes-from-elsewhere"
 _LINE = re.compile(r"^\s*([a-z0-9_]+)\s*=\s*[\"']?(#[0-9a-fA-F]{6})\b", re.M)
+
+
+def _mix(a, b, part):
+  """`part` of a, the rest of b."""
+  return "#" + "".join("%02x" % round(int(a[i:i + 2], 16) * part + int(b[i:i + 2], 16) * (1 - part)) for i in (1, 3, 5))
+
+
+def _light(h):
+  """Relative luminance."""
+  v = (int(h[i:i + 2], 16) / 255 for i in (1, 3, 5))
+  return sum(k * (c / 12.92 if c <= .04045 else ((c + .055) / 1.055) ** 2.4) for k, c in zip((.2126, .7152, .0722), v))
+
+
+def _contrast(a, b):
+  low, high = sorted((_light(a), _light(b)))
+  return (high + .05) / (low + .05)
+
+
+def muted(colours):
+  """(red_mute, red_soft): the red of work still being looked at, as a background and as text. The background
+  is the strongest red, at most .6, on which the text colour reads at 4.5:1. It goes towards on_accent, and in a
+  light theme towards white, since its greyish on_accent would leave grey."""
+  red, fg = colours["red"], colours["fg"]
+  to = "#ffffff" if _light(fg) < _light(colours["on_accent"]) else colours["on_accent"]
+  part = next((n for n in range(60, 0, -1) if _contrast(fg, _mix(red, to, n / 100)) >= 4.5), 40)
+  return _mix(red, to, part / 100), _mix(red, colours["fg_mute"], .6)
+
+
+BUILTIN.update(zip(DERIVED, muted(BUILTIN)))
 
 
 def huemax_path():
@@ -58,11 +88,13 @@ def is_catppuccin(conf):
 
 def unknown(conf):
   """The names in the file in use that no tool knows."""
-  return [name for name in _names(conf) if name not in BUILTIN and name not in UNUSED]
+  return [name for name in _names(conf) if (name not in BUILTIN or name in DERIVED) and name not in UNUSED]
 
 
 def load(conf):
   names = _names(conf)
   if _is_catppuccin(names):
     names = {}
-  return {name: names.get(name, hexa) for name, hexa in BUILTIN.items()}
+  out = {name: names.get(name, hexa) for name, hexa in BUILTIN.items()}
+  out.update(zip(DERIVED, muted(out)))
+  return out

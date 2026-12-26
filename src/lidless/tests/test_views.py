@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from lidless import repos, views
+from lidless import glyphs, repos, views
 from lidless.canvas import Canvas
 from lidless.glyphs import TIERS
 
@@ -454,6 +454,162 @@ class BrickOrder(unittest.TestCase):
     s = state([self.demo()])
     s.zoom("/code/a")
     self.assertEqual(next(b for b in s.rows if isinstance(b, dict))["name"], "feature/work")
+
+
+def landed(commit="3b8f21a9c4d5e6f7", local=False, kind="content"):
+  return {"kind": kind, "commit": commit, "base": "main", "local": local}
+
+
+class Landed(unittest.TestCase):
+  """Work that reached main in another form, and work still being looked at."""
+  BOTH = ((148, 39), (50, 39))
+
+  def draw(self, items, w, h, tier, hot="", view="wall", trees=()):
+    s = state([repo("app", items, trees)], tier)
+    if view == "tree":
+      s.zoom("/code/app", "branch", hot)
+    elif hot:
+      s.hot = ("brick", "/code/app", "branch", hot)
+    return s, views.draw(s, w, h)
+
+  def every(self, items, **k):
+    for tier in TIERS:
+      for w, h in self.BOTH:
+        yield (tier, w), self.draw(items, w, h, tier, **k)
+
+  def brick(self, s, name, w, h):
+    """(its five characters, their backgrounds, those of the row below), of a brick that is not selected"""
+    was, s.hot = s.hot, ("repo", "/code/app")
+    c, s.hot = views.draw(s, w, h), was
+    y, x = next((y, x) for y, x, _, a in c.hits if a[0] == "brick" and a[3] == name)
+    return "".join(cell[0] for cell in c.rows[y][x:x + 5]), [cell[2] for cell in c.rows[y][x:x + 5]], [cell[1] for cell in c.rows[y + 1][x:x + 5]]
+
+  def fg(self, c, words):
+    """The colour of the last place that says so: the footer comes after the totals."""
+    y, x = [(y, line.index(words)) for y, line in enumerate(c.text()) if words in line][-1]
+    return c.rows[y][x][1]
+
+  def test_landed_is_green_with_a_mark_and_the_footer_names_the_proof(self):
+    for proof, words in ((landed(), "landed in main as 3b8f21a"), (landed("", kind="patch"), "landed in main, in several commits")):
+      for at, (s, c) in self.every([branch("feature/x", clear=True, landed=proof)], hot="feature/x"):
+        text, backs, below = self.brick(s, "feature/x", at[1], 39)
+        self.assertEqual((backs, below), (["green"] * 5, ["green"] * 5), at)
+        self.assertIn(s.g["broom"], text, at)
+        self.assertIn(words, "\n".join(c.text()), at)
+        self.assertNotIn("nothing on it that is not merged", "\n".join(c.text()), at)
+        self.assertIn("1 to clear", c.text()[2], at)
+
+  def test_a_merged_pull_request_keeps_its_words(self):
+    p = {"number": 12, "url": "https://example.com/12", "state": "merged", "base": "main", "title": "t", "checks": {}}
+    for at, (s, c) in self.every([branch("x", clear=True, landed=landed(), pr=p, merged=p)], hot="x"):
+      said = "\n".join(c.text())
+      self.assertIn("merged in #12", said, at)
+      self.assertNotIn("landed in", said, at)
+
+  def test_landed_only_here_is_half_green_and_still_work(self):
+    items = [branch("main"), branch("feature/x", commit=3, landed=landed(local=True))]
+    for at, (s, c) in self.every(items, hot="feature/x"):
+      text, backs, below = self.brick(s, "feature/x", at[1], 39)
+      self.assertEqual(backs, ["surface_2"] * 3 + ["green"] * 2, at)
+      self.assertEqual(below, backs, at)
+      self.assertEqual(text[1], s.g["feature"], at)
+      self.assertEqual(text[3], s.g["ok"], at)
+      said = "\n".join(c.text())
+      self.assertIn("landed in main here, main is not pushed", said, at)
+      self.assertIn("3 on no remote", said, at)
+      self.assertIn("1 landed here", c.text()[2], at)
+      self.assertNotIn("to clear", said, at)
+      self.assertNotIn("CLEAN", said, at)
+      self.assertNotIn(s.g["broom"] if s.g.tier == "nerd" else "to clear", said, at)
+      self.assertFalse(views.verdict(s.repos)[1], at)
+
+  def test_landed_only_here_on_the_repos_page(self):
+    for at, (s, c) in self.every([branch("feature/x", commit=3, landed=landed(local=True))], view="tree", hot="feature/x"):
+      y = next(y for y, line in enumerate(c.text()) if " x" in line and s.g["feature"] in line)
+      self.assertEqual([cell[2] for cell in c.rows[y][3:6]], ["surface_2", "surface_2", "green"], at)
+      self.assertEqual(c.rows[y][5][0], s.g["ok"], at)
+
+  def test_a_selected_half_brick_is_selected_and_keeps_its_mark(self):
+    s = state([repo("app", [branch("x", commit=3, landed=landed(local=True))])])
+    s.hot = ("brick", "/code/app", "branch", "x")
+    c = views.draw(s, 100, 36)
+    y, x = next((y, x) for y, x, _, a in c.hits if a[0] == "brick")
+    text, backs, below = "".join(cell[0] for cell in c.rows[y][x:x + 5]), [cell[2] for cell in c.rows[y][x:x + 5]], [cell[1] for cell in c.rows[y + 1][x:x + 5]]
+    self.assertEqual((backs, below, text[3]), (["fg"] * 5, ["fg"] * 5, s.g["ok"]))
+
+  def test_being_looked_at_is_muted_red_with_a_mark_and_words(self):
+    for at, (s, c) in self.every([branch("feature/x", commit=3, proving=True)], hot="feature/x"):
+      text, backs, below = self.brick(s, "feature/x", at[1], 39)
+      self.assertEqual((backs, below), (["red_mute"] * 5, ["red_mute"] * 5), at)
+      self.assertEqual((text[0], text[3]), ("~" if s.g.tier == "plain" else " ", "3"), at)
+      said = "\n".join(c.text())
+      self.assertIn("checking whether it has landed", said, at)
+      self.assertEqual(self.fg(c, "%s 3 on no remote" % s.g["commit"]), "red_soft", at)
+      self.assertIn("1 repo keeps work only on this machine"[:30], c.text()[0], at)
+      self.assertEqual(c.rows[0][0][2], "red", at)
+      self.assertIn("3 commits", c.text()[2], at)
+
+  def test_its_row_on_the_repos_page(self):
+    for at, (s, c) in self.every([branch("feature/x", commit=3, proving=True)], view="tree", hot="feature/x"):
+      y = next(y for y, line in enumerate(c.text()) if " x" in line and s.g["feature"] in line)
+      self.assertEqual([cell[2] for cell in c.rows[y][3:6]], ["red_mute"] * 3, at)
+      self.assertEqual(c.rows[y][3][0], "~" if s.g.tier == "plain" else " ", at)
+      self.assertEqual(self.fg(c, "3   "), "red_soft", at)
+
+  def test_a_repos_red_is_muted_only_when_all_of_it_is_being_looked_at(self):
+    looked, red = branch("x", commit=3, proving=True), branch("y", commit=2)
+    for items, want in (([looked], "red_soft"), ([looked, red], "red"), ([looked, branch("y", commit=2, edit=1, proving=True)], "red")):
+      s = state([repo("app", items)])
+      c = views.draw(s, 100, 36)
+      self.assertEqual(self.fg(c, "%d commits" % s.repos[0]["commit"]), want)
+      self.assertEqual("3 commits, being checked" in "\n".join(c.text()), want == "red_soft")
+      s = state([repo("r%02d" % i, items) for i in range(30)])  # more than there are tiles for
+      c = views.draw(s, 50, 20)
+      y = next(y for y, line in enumerate(c.text()) if line.startswith(" r00"))
+      self.assertEqual({cell[1] for cell in c.rows[y][30:37] if cell[0].strip()}, {want})  # the column of commits
+      self.assertEqual(s.g["proving"] in c.text()[y], want == "red_soft")
+
+  def test_edits_and_unfinished_work_win(self):
+    proofs = dict(proving=True, landed=landed(local=True))
+    for k in (dict(edit=1), dict(new=1), dict(merge=1), dict(doing="rebase")):
+      for extra in (proofs, dict(proving=True), dict(landed=landed())):
+        base = dict(k, commit=0 if extra.get("landed") == landed() else 2)
+        was, now = (views.draw(state([repo("app", [b])]), 100, 36) for b in (branch("x", **base), branch("x", **dict(base, **extra))))
+        self.assertEqual(now.rows[1:], was.rows[1:], (k, extra))
+
+  def test_the_bar_says_how_many_are_left(self):
+    items = [branch("x%d" % i, commit=1, proving=True) for i in range(7)]
+    for tier in TIERS:
+      for w in (148, 80, 50, 40):
+        s = state([repo("app", items)], tier)
+        bar = views.draw(s, w, 39).text()[0]
+        sign = glyphs.spinner(s.now, tier)
+        self.assertTrue("%s checking 7" % sign in bar or "%s7" % sign in bar, (tier, w, bar))
+        self.assertEqual("checking 7" in bar, w >= 80, (tier, w, bar))
+      self.assertNotIn("checking", views.draw(state([repo("app", [branch("x", commit=1)])], tier), 148, 39).text()[0])
+
+  def test_nothing_moves_as_the_sign_turns_or_goes(self):
+    for at, (s, c) in self.every([branch("x", commit=1, proving=True), branch("main")]):
+      s.now += .1
+      turned = views.draw(s, at[1], 39)
+      self.assertEqual((turned.rows[1:], turned.hits), (c.rows[1:], c.hits), at)
+      self.assertEqual(turned.text()[0] != c.text()[0], at[0] == "nerd", at)
+      done = views.draw(state([repo("app", [branch("x", commit=1), branch("main")])], at[0]), at[1], 39)
+      self.assertEqual(done.hits, c.hits, at)
+
+  def test_nothing_is_safe_while_something_is_being_looked_at(self):
+    rs = [repo("app", [branch("x", proving=True)])]
+    self.assertFalse(views.verdict(rs)[1])
+    self.assertNotIn("it is safe", text(state(rs)))
+
+  def test_nothing_runs_off_the_edge(self):
+    items = [branch(LONG, commit=1200, proving=True), branch("b", commit=120, landed=landed(local=True)), branch("c", clear=True, landed=landed(""))]
+    for tier in TIERS:
+      for w, h in SIZES:
+        for name in (LONG, "b", "c"):
+          for view in ("wall", "tree"):
+            _, c = self.draw(items, w, h, tier, hot=name, view=view)
+            self.assertEqual(c.over, [], (tier, w, view, name))
 
 
 class Words(unittest.TestCase):

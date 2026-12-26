@@ -108,6 +108,22 @@ class Files(World):
     self.assertEqual(palette.load(self.conf("palette=/nowhere")), palette.BUILTIN)
     self.assertEqual(palette.load(self.conf("")), palette.BUILTIN)
 
+  def test_the_muted_red_is_neither_red_nor_grey_and_takes_the_text_colour(self):
+    light = "red=#d20f39\nfg=#4c4f69\non_accent=#dce0e8\nsurface_2=#bcc0cc\nfg_mute=#8c8fa1\n"
+    dark = "red=#fb4934\nfg=#ebdbb2\non_accent=#1d2021\nsurface_2=#504945\nfg_mute=#928374\n"
+
+    def lum(h):
+      v = [int(h[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+      return sum(k * (c / 12.92 if c <= .04045 else ((c + .055) / 1.055) ** 2.4) for k, c in zip((.2126, .7152, .0722), v))
+
+    for theme in ("", light, dark):
+      got = palette.load(self.conf("palette=" + self.write(".", "t.env", theme + "red_mute=#000000\n")))
+      a, b = sorted((lum(got["fg"]), lum(got["red_mute"])), reverse=True)
+      self.assertGreaterEqual((a + .05) / (b + .05), 4.5, theme)
+      self.assertNotIn(got["red_mute"], (got["red"], got["surface_2"], "#000000"), theme)
+      self.assertNotIn(got["red_soft"], (got["red"], got["fg_mute"]), theme)
+    self.assertEqual(palette.unknown(self.conf("palette=" + self.write(".", "t.env", "red_mute=#000000\n"))), ["red_mute"])
+
   def test_a_catppuccin_palette_is_left_alone(self):
     conf = self.conf("palette=" + self.write(".", "c.env", "base=#010203\ntext=#010203\nmauve=#010203\nred=#040506\nsky=#070809\n"))
     self.assertTrue(palette.is_catppuccin(conf))
@@ -118,6 +134,7 @@ class Files(World):
 
   def test_catppuccin_names_without_base_and_text_leave_the_rest_working(self):
     want = dict(palette.BUILTIN, red="#040506", sky="#070809")
+    want.update(zip(palette.DERIVED, palette.muted(want)))
     for names in (["text"], ["base"], ["mauve", "peach"]):
       conf = self.conf("palette=" + self.write(".", "c.env", "red=#040506\nsky=#070809\nbg=#000000\npink=#000000\n" + "".join("%s=#010203\n" % n for n in names)))
       self.assertFalse(palette.is_catppuccin(conf), names)

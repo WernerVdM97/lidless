@@ -71,6 +71,52 @@ def squashed(w):
   w.publish("app", "main")
 
 
+def dropped_again(w):
+  """x stands on old and drops what old added, then lands: old is the only one that has it."""
+  do(w, "checkout -q -b old")
+  w.commit("app", "g")
+  do(w, "checkout -q -b x", "rm -q g")
+  w.commit("app", "f")
+  do(w, "checkout -q main", "merge -q --squash x", "commit -q -m squashed")
+  w.publish("app", "main")
+
+
+def landed_with_an_edit(w):
+  squashed(w)
+  do(w, "worktree add -q ../wt x")
+  w.write("wt", "a", "edit\n")
+
+
+def landed_here_only(w):
+  on_branch(w)
+  do(w, "merge -q --squash x", "commit -q -m squashed")
+
+
+def landed_detached(w):
+  squashed(w)
+  do(w, "worktree add -q --detach ../wt x", "branch -q -D x")
+
+
+def two_trunks(w):
+  w.commit("app", "f")
+  do(w, "branch dev")
+
+
+def stash_landed(w):
+  stash(w)
+  w.commit("app", "a", "edit\n")
+  w.publish("app", "main")
+
+
+def stash_on_a_lost_commit(w):
+  do(w, "checkout -q -b x")
+  w.commit("app", "f")
+  stash(w)
+  do(w, "checkout -q main", "branch -q -D x")
+  w.commit("app", "a", "edit\n")
+  w.publish("app", "main")
+
+
 def solved(w):
   _resolve(w, half_done(w, "merge")[1])
 
@@ -192,7 +238,11 @@ LOSES = [
   ("a commit on a detached worktree", app(detached_commit), WORK),
   ("a commit in a bare clone", app(bare_clone), WORK),
   ("a branch merged into a main that is not pushed", app(merged_here), WORK),
-  ("a branch squashed into a pushed main", app(squashed), WORK),
+  ("a branch squashed into a main that is not pushed", app(landed_here_only), WORK),
+  ("a branch below a landed one that dropped its file again", app(dropped_again), WORK),
+  ("a landed branch with an edit in its worktree", app(landed_with_an_edit), WORK),
+  ("main and dev with the same unpushed commit", app(two_trunks), WORK),
+  ("a landed stash made on a commit nothing else holds", app(stash_on_a_lost_commit), WORK),
   ("a merge solved by hand", solved, WORK),
   ("only a tag holds it", app(lambda w: do(w, "tag v1 " + loose(w))), WORK),
   ("only an annotated tag holds it", app(lambda w: do(w, "tag -a -m x v1 " + loose(w))), WORK),
@@ -251,6 +301,9 @@ def unchanged(w):
 
 KEEPS = [
   ("all pushed", app(all_pushed), SAFE),
+  ("a branch squashed into a pushed main", app(squashed), SAFE),
+  ("a detached worktree on a commit that was squashed into a pushed main", app(landed_detached), SAFE),
+  ("a stash whose edit is on a pushed main", app(stash_landed), SAFE),
   ("a bisect with everything pushed", app(bisect), SAFE),
   ("a rebase -i stopped at an edit with everything pushed", app(edit_stop), SAFE),
   ("the bare layout with checkouts inside", lambda w: w.bare(), SAFE),

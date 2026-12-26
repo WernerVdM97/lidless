@@ -12,14 +12,17 @@ worktrees lie about. The dict `scan` fills:
   branches trees stashes              items, see `scan`
   tags                                items too, of kind tag or ref: commits that nothing else holds
   remotes remote                      how many are set up, and whether one was ever heard from
-  origin                              {branch: tip} of origin (or the first remote), as of the last fetch
+  origin home default                 {branch: tip} of origin (or the first remote), as of the last fetch, that remote's
+                                      name and its default branch
+  keepers                             the git folders whose refs may count, none when there are no such refs
   commit edit new merge n             what is only on this machine, merge counts the checkouts with a merge
-                                      not committed; n adds those and the stashes
+                                      not committed; n adds those and the stashes that have not landed
   other                               commits on no remote by somebody else, or merges git made alone
   behind fetched                      as of the last fetch, which lidless never does itself
   ignored                             [(bytes, path)], None until `sizes` has run
   ci prs mine fail                    from github.py
   scanned                             what `keep` saved, of the repo, each branch and each worktree
+  wall                                from app.py: how many bricks its tile was laid out for, 0 for none, None before
   error                               why it could not be read, or ""
 """
 import glob
@@ -211,6 +214,11 @@ def discover(roots, depth=4, skip=()):
 
 
 # reading ---------------------------------------------------------------
+def trunk(r, name):
+  """Is it a branch everything starts from: one of the usual names, or the remote's default branch."""
+  return name in TRUNK or name != "" and name == r["default"]
+
+
 def letter(branch):
   if branch in TRUNK:
     return "D" if branch.startswith("dev") else "M"
@@ -376,7 +384,7 @@ def new_repo(path, error="", name="", nested=False):
   return {"path": path, "name": name or os.path.basename(path), "nested": nested, "key": "", "owner": "", "repo": "", "host": "", "web": "",
           "branches": [], "trees": [], "tags": [], "stashes": [], "bricks": [], "commit": 0, "edit": 0, "new": 0, "merge": 0, "n": 0, "other": 0,
           "behind": 0, "fetched": None, "remotes": 0, "remote": False, "me": [], "ignored": None, "origin": {}, "ci": {}, "prs": 0, "mine": [],
-          "fail": 0, "error": error}
+          "home": "", "default": "", "keepers": [], "fail": 0, "wall": None, "error": error}
 
 
 def _item(kind, name, **k):
@@ -385,6 +393,10 @@ def _item(kind, name, **k):
          # not finished: the word, a merge to commit, what a rebase is about, and whether that bars it from going
          # came: the ids a rebase or bisect started from
          "doing": "", "merge": 0, "rebasing": "", "step": "", "held": False, "came": [],
+         # landed: the proof that its commits reached the base in another form, None or {"kind": "ancestor" | "patch" |
+         # "content", "commit": oid or "", "base": "origin/main", "local": only on the local base, then "main"}. proving: still
+         # being worked out. parents: of a stash, which has an oid unless it is an autostash
+         "landed": None, "proving": False, "parents": [],
          # a worktree and what lies in it: its folder in .git/worktrees, "" for the main one. keeps: commits its own refs hold,
          # keep: of one whose files are out of sight, the id to put on a branch next
          "folder": "", "keeps": 0, "keep": "",
@@ -505,12 +517,18 @@ def _lies(folder):
   return {at, os.path.realpath(os.path.join(folder, at))} if at else set()
 
 
-def _beside(r, t):
-  """For rev-list: what of a worktree's commits is on another brick. One whose files are out of sight shows only
-  what no branch holds, so that it is done with once all of it is on one."""
+def beside(r, t):
+  """The ids whose commits a worktree does not show, since another brick does. One whose files are out of sight
+  shows only what no branch holds, so that it is done with once all of it is on one."""
   if not t["path"] and t["folder"]:
-    return ["^" + b["oid"] for b in r["branches"] if b["oid"]]
-  return ["^" + t["oid"]] if t["branch"] and t["oid"] else []
+    return {b["oid"] for b in r["branches"] if b["oid"]}
+  return {t["oid"]} if t["branch"] and t["oid"] else set()
+
+
+def left(r, t, safe=()):
+  """(yours, other) that a worktree shows, once the commits are no longer counted from the safe ids."""
+  tips = set(t["tips"]) - set(safe)
+  return unpushed(r, *_revs(tips) + sorted("^" + oid for oid in beside(r, t) - set(safe))) if tips else (0, 0)
 
 
 def _unseen(r, name, oid, branch, folder, names):
@@ -524,9 +542,8 @@ def _unseen(r, name, oid, branch, folder, names):
   ids = ([oid] if oid and not branch else []) + loose
   t = _item("tree", name, letter="W", oid=oid, branch=branch, tips=ids, folder=folder, **state)
   if ids:
-    beside = _beside(r, t)
-    t["commit"], t["other"] = unpushed(r, *_revs(ids), *beside)
-    t["keep"] = next((o for o in ids if t["commit"] and unpushed(r, *_revs([o]), *beside)[0]), "")
+    t["commit"], t["other"] = left(r, t)
+    t["keep"] = next((o for o in ids if t["commit"] and left(r, dict(t, tips=[o]))[0]), "")
   r["trees"].append(t)
   for b in r["branches"]:
     if b["name"] == branch:
@@ -653,7 +670,7 @@ def _scan(r, emails):
   bare = maybe(p, "config", "--type=bool", "core.bare") == "true"
   remotes = git(p, "remote").split()
   r["remotes"] = len(remotes)
-  origin = "origin" if "origin" in remotes or not remotes else remotes[0]
+  origin = r["home"] = "origin" if "origin" in remotes or not remotes else remotes[0]
   if remotes:
     r["host"], r["owner"], r["repo"] = web(maybe(p, "remote", "get-url", origin))
     r["web"] = "https://%s/%s/%s" % (r["host"], r["owner"], r["repo"]) if r["host"] else ""
@@ -661,7 +678,7 @@ def _scan(r, emails):
   r["remote"] = any(ref.startswith("refs/remotes/") for ref in refs)
   prefix = "refs/remotes/%s/" % origin
   r["origin"] = {ref[len(prefix):]: oid for ref, oid in refs.items() if ref.startswith(prefix)}
-  default = maybe(p, "symbolic-ref", "--quiet", prefix + "HEAD")[len(prefix):]
+  default = r["default"] = maybe(p, "symbolic-ref", "--quiet", prefix + "HEAD")[len(prefix):]
   where = [p]
   if maybe(p, "config", "--type=bool", "extensions.worktreeConfig") == "true":  # each may have its own
     where += [w for w in re.findall(r"^worktree (.+)$", maybe(p, "worktree", "list", "--porcelain"), re.M)[1:] if os.path.isdir(w)]
@@ -686,7 +703,7 @@ def _scan(r, emails):
                                behind=int(behind[1]) if behind else 0, commit=own, other=other,
                                tree="" if bare and tree == p else tree,  # a bare clone's HEAD is no checkout
                                # checked out means in use, or only just made
-                               clear=ref in merged and name not in TRUNK and not own + other and (not tree or bare and tree == p)))
+                               clear=ref in merged and not trunk(r, name) and not own + other and (not tree or bare and tree == p)))
 
   held = set()  # branches a rebase or bisect will return to, while their checkout is detached
   names = {b["name"] for b in r["branches"]}
@@ -779,9 +796,9 @@ def _scan(r, emails):
 
   # `git stash list` wants a work tree and fails in a bare clone, the reflog does not
   if git(p, "for-each-ref", "refs/stash"):
-    for line in git(p, "log", "-g", "--format=%gd%x00%ct%x00%gs", "refs/stash", "--").rstrip("\n").split("\n"):
-      name, ts, subject = line.split("\0")
-      r["stashes"].append(_item("stash", name.replace("refs/", ""), letter="S", ts=int(ts), subject=subject))
+    for line in git(p, "log", "-g", "--format=%gd%x00%ct%x00%gs%x00%H%x00%P", "refs/stash", "--").rstrip("\n").split("\n"):
+      name, ts, subject, oid, parents = line.split("\0")
+      r["stashes"].append(_item("stash", name.replace("refs/", ""), letter="S", ts=int(ts), subject=subject, oid=oid, parents=parents.split()))
   dirs = [common]
   if os.path.isdir(os.path.join(common, "worktrees")):
     dirs += [e.path for e in os.scandir(os.path.join(common, "worktrees"))]
@@ -791,14 +808,12 @@ def _scan(r, emails):
         r["stashes"].append(_item("stash", "autostash", letter="S", folder=d if d != common else "", ts=int(os.path.getmtime(os.path.join(d, f))), subject="set aside by a rebase or merge that has stopped"))
   r["behind"] = max([b["behind"] for b in r["branches"]] or [0])
   r["fetched"] = _fetched(common, dirs)
-  r["commit"], r["other"] = count(r)
-  r["tags"] = _tags(r, any(map(_counted, refs)), common, dirs)
+  r["commit"], r["other"] = count(r)  # first, so that it stays when a ref cannot be read
+  own = _keepers(common, dirs)
+  r["keepers"] = [common] + own if own or any(map(_counted, refs)) else []
+  r["tags"] = tagged(r)
   r["commit"] += sum(t["commit"] for t in r["tags"])
-  for t in r["trees"]:
-    t["keeps"] = sum(x["commit"] for x in r["tags"] if t["folder"] and x["folder"] == t["folder"])
-    for b in r["branches"]:
-      if b["name"] == t["branch"]:
-        b["keeps"] += t["keeps"]
+  keeps(r)
   if lost:
     r["error"] = r["error"] or _advice(r, lost)
 
@@ -828,35 +843,46 @@ def _keepers(common, dirs):
   return out
 
 
-def _tags(r, some, common, dirs):
-  """An item for every tag or other ref with commits of yours that no remote, branch or worktree holds. Each
-  commit is on one of them, the newest. Tags come with a clone, so without an address of yours they say nothing
-  while there is a remote; any other ref was made here. some: the repo has refs that count, beside those of one worktree."""
+def _stand(d):
+  """{ref: the ids it stands on}, the last one the commit, however deep a tag of a tag goes."""
+  out = {}
+  for line in git(d, "show-ref", "--dereference").rstrip("\n").split("\n"):
+    oid, _, ref = line.partition(" ")
+    out.setdefault(ref[:-len("^{}")] if ref.endswith("^{}") else ref, []).append(oid)
+  return out
+
+
+def tagged(r, safe=()):
+  """An item for every tag or other ref with commits of yours that no remote, branch or worktree holds, but for one
+  that has landed. Each commit is on one of them, the newest. Tags come with a clone, so without an address of yours
+  they say nothing while there is a remote; any other ref was made here. safe: the ids that have landed. A ref on one
+  of them has landed with it, one below or above may hold what it dropped, without an address too."""
   p, private = r["path"], {}
-  for d in _keepers(common, dirs):
+  for d in r["keepers"][1:]:
     private[d] = git(d, "for-each-ref", "--format=%(objectname)", "refs/worktree").split()
-  if not some and not any(private.values()):
+  if not r["keepers"]:
     return []
   whose, apart = dict(r, remote=bool(r["remotes"])), APART + (("tags",) if r["remotes"] and not r["me"] else ())
-  revs = [x for name in apart for x in ("--exclude=refs/" + name, "--exclude=refs/%s/*" % name)] + ["--glob=refs/*"]
-  revs += sorted(set().union(*private.values())) + ["^" + rev for rev in _revs(tips(r))]
-  # most often the end of it, however many tags there are
-  if git(p, "rev-list", "--count", *_written(whose, revs)).strip() == "0":
-    return []
-  yours = _yours(whose, revs)
+  rest = sorted(set().union(*private.values())) + ["^" + rev for rev in _revs(tips(r) - set(safe))]
+  refs = lambda apart: [x for name in apart for x in ("--exclude=refs/" + name, "--exclude=refs/%s/*" % name)] + ["--glob=refs/*"] + rest
+  revs = refs(apart)
+  # most often it holds none, however many tags there are
+  yours = _yours(whose, revs) if git(p, "rev-list", "--count", *_written(whose, revs)).strip() != "0" else set()
+  if safe and apart != APART:  # what counted on the branch counts on a tag
+    yours |= set(git(p, "rev-list", *_revs(safe), *rest, "--not", "--remotes").split())
+    revs, apart = refs(APART), APART
   if not yours:
     return []
   lines = git(p, "log", "--date-order", "--format=%H%x00%P%x00%ct%x00%s", *revs, "--not", "--remotes").rstrip("\n").split("\n")
   log = {oid: rest for oid, *rest in (line.split("\0") for line in lines)}
   graph = {oid: parents.split() for oid, (parents, _, _) in log.items()}
   age = {ref: n for n, ref in enumerate(git(p, "for-each-ref", "--sort=creatordate", "--format=%(refname)").split())}
-  on = {}  # id: the refs on it, however deep a tag of a tag goes
+  on = {}  # id: the refs on it
   for d in [""] + [d for d, own in private.items() if own]:
-    for line in git(d or p, "show-ref", "--dereference").split("\n"):
-      oid, _, ref = line.partition(" ")
-      ref = ref[:-len("^{}")] if ref.endswith("^{}") else ref
-      if ref.startswith("refs/worktree/") if d else _counted(ref, apart):
-        on.setdefault(oid, []).append((ref.startswith("refs/tags/"), age.get(ref, 0), ref, d))
+    for ref, ids in _stand(d or p).items():
+      if ids[-1] not in safe and (ref.startswith("refs/worktree/") if d else _counted(ref, apart)):
+        for oid in ids:
+          on.setdefault(oid, []).append((ref.startswith("refs/tags/"), age.get(ref, 0), ref, d))
   out, taken, paths = [], set(), {t["folder"]: t["path"] for t in r["trees"] if t["folder"]}
   for oid, (_, ts, subject) in log.items():
     if oid in on and oid not in taken:
@@ -892,25 +918,56 @@ def tips(r):
 
 
 def count(r, safe=()):
-  """Commits on no remote over the whole clone. One held by a branch and three worktrees is one commit. What
-  only tags hold is none of theirs, so no proof for a branch changes it."""
-  own, other = unpushed(r, *_revs(tips(r) - set(safe)))
-  return own + sum(t["commit"] for t in r["tags"]), other
+  """(yours, other) on no remote, held by branches and worktrees over the whole clone. One held by a branch and three
+  worktrees is one commit. safe: ids that are no longer counted from; `tagged` says what else holds commits then."""
+  return unpushed(r, *_revs(tips(r) - set(safe)))
+
+
+def keeps(r):
+  """What the own refs of a worktree hold, on it and on its branch: it goes with the worktree."""
+  for t in r["trees"]:
+    t["keeps"] = sum(x["commit"] for x in r["tags"] if t["folder"] and x["folder"] == t["folder"])
+  for b in r["branches"]:
+    b["keeps"] = sum(t["keeps"] for t in r["trees"] if t["branch"] == b["name"])
 
 
 def keep(r):
-  """Save what the scan found: every answer from GitHub starts from it, so a later one can take it back."""
-  r["scanned"] = r["commit"], r["other"], {}  # the last: worktrees that count differently, see github.recount
+  """Save what the scan found: every answer, from GitHub or a proof, starts from it, so a later one can take it back."""
+  r["scanned"] = r["commit"], r["other"], r["tags"], {}  # the last: worktrees that count differently, see github.recount
   for b in r["branches"]:
     b["scanned"] = b["commit"], b["other"], b["clear"]
   for t in r["trees"]:
     t["scanned"] = t["commit"], t["other"]
 
 
+def snapshot(r):
+  """A copy for the threads that ask, since the one that draws changes the items when an answer comes."""
+  return dict(r, **{k: [dict(i) for i in r[k]] for k in ("branches", "trees", "tags", "stashes")})
+
+
+# landed ----------------------------------------------------------------
+def asked(r):
+  """The items to look for in the bases: branches and worktrees with commits on no remote, and stashes. None in a repo
+  that could not be read, as with GitHub."""
+  if r["error"]:
+    return []
+  return [i for i in r["branches"] + r["trees"] if sum(i["scanned"][:2])] + [b for b in r["stashes"] if b["oid"]]
+
+
+def on_remote(proof):
+  """Is it a proof that nothing is lost here. One on a local base only is a matter of looks."""
+  return bool(proof) and not proof["local"]
+
+
+def stashes(r):
+  """Those that have not landed, which are the ones that count."""
+  return [b for b in r["stashes"] if not on_remote(b["landed"])]
+
+
 def tally(r):
-  """The sums and the order that follow from the items. Runs again when GitHub has answered."""
+  """The sums and the order that follow from the items. Runs again with every answer."""
   r["edit"], r["new"], r["merge"] = (sum(t[k] for t in r["trees"]) for k in ("edit", "new", "merge"))
-  r["n"] = r["commit"] + r["edit"] + r["new"] + r["merge"] + len(r["stashes"])
+  r["n"] = r["commit"] + r["edit"] + r["new"] + r["merge"] + len(stashes(r))
   # new lists: another thread may be reading these, and a list is empty while it is sorted in place
   r["branches"], r["trees"] = sorted(r["branches"], key=urgency), sorted(r["trees"], key=urgency)
   r["tags"] = sorted(r["tags"], key=urgency)

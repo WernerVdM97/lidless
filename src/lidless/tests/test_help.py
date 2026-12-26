@@ -42,15 +42,17 @@ class Rows(unittest.TestCase):
         yield glyphs.Glyphs(tier), (tier, w), whole(w, h, tier)
 
   def test_every_colour_of_a_brick(self):
-    base = {"kind": "branch", "commit": 0, "edit": 0, "new": 0, "merge": 0, "clear": False}
-    tones = {views.tone(dict(base, **k)) or "surface_2" for k in ({"kind": "stash"}, {"commit": 1}, {"edit": 1}, {"clear": True}, {})}
+    base = {"kind": "branch", "commit": 0, "edit": 0, "new": 0, "merge": 0, "clear": False, "doing": "", "landed": None, "proving": False}
+    tones = {views.tone(dict(base, **k)) or "surface_2" for k in ({"kind": "stash"}, {"commit": 1}, {"edit": 1}, {"clear": True}, {},
+                                                                 {"commit": 1, "proving": True})}
     for _, at, (_, colours) in self.every():
       self.assertEqual(tones - colours, set(), at)
 
   def test_a_sample_has_the_colour_its_line_is_about(self):
     want = {"your commits on no remote": "red", "files or a merge": "yellow", "stashes": "purple", "merged into a trunk": "green", "nothing to do": "surface_2",
             "worktree without a branch": "surface_2", "merged, so it can be removed": "green", "your commits, on no branch": "red", "not yours, only here": "surface_2",
-            "1 check failed": "surface_2"}
+            "1 check failed": "surface_2", "your commits, being checked": "red_mute", "landed in main another way": "green",
+            "landed in main here": "green"}
     for tier in TIERS:
       for w in (148, 50):
         c = views.draw(self.opened(tier), w, 200)
@@ -62,6 +64,13 @@ class Rows(unittest.TestCase):
     s = state([repo("a")], tier)
     s.view, s.help_top = "help", 0
     return s
+
+  def test_landed_work_and_the_loading_sign(self):
+    for g, at, (said, _) in self.every():
+      said = " ".join(" ".join(line[:-1] for line in said.split("\n")).split())
+      self.assertIn("%s being checked" % g["proving"], said, at)
+      self.assertIn("checking 7", said, at)
+      self.assertIn(g["ok"], said, at)
 
   def test_every_icon_that_stands_without_a_word(self):
     for g, at, (said, _) in self.every():

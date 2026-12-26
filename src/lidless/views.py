@@ -1,8 +1,9 @@
 """Draws the four views: scan, wall, tree and help. Each takes the State and a size and gives a Canvas.
 
 Colour carries one meaning everywhere: red commits on no remote, yellow uncommitted files or merge,
-purple stashes, green merged and ready to go, grey nothing to do. Orange words and the mark `half`
-say that something was started and not finished.
+purple stashes, green merged or landed and ready to go, stashes too, grey nothing to do. A muted red is red still
+being checked for having landed, a brick half grey and half green has landed on the local base only.
+Orange words and the mark `half` say that something was started and not finished.
 """
 import math
 import os
@@ -13,7 +14,7 @@ from urllib.parse import quote
 
 from . import config, repos
 from .canvas import Canvas
-from .glyphs import cells, clean, cut
+from .glyphs import cells, clean, cut, spinner
 
 DAY = 86400
 HEAVY = 500 << 20
@@ -71,13 +72,42 @@ def verdict(rs):
     return "%s work only on this machine" % many(risky, "repo keeps", "repos keep"), False
   if broken:
     return "%s could not be read" % many(broken, "repo"), False
+  if proving(rs):
+    return "still checking %s" % many(proving(rs), "brick"), False
   return "it is safe, sign off", True
+
+
+def proving(rs):
+  """How many bricks are still being checked for having landed, but for those GitHub has cleared. The stashes are one."""
+  return sum(b["proving"] and not b["merged"] for r in rs for b in r["bricks"]) + sum(any(b["proving"] for b in r["stashes"]) for r in rs)
+
+
+def look(b):
+  """What an item's commits are when its counts do not say: "proving", still being checked; "local", landed on
+  the local base only; "landed"; else "". Files, a merge and anything unfinished win over all three."""
+  if b["edit"] + b["new"] + b["merge"] or b["doing"]:
+    return ""
+  counts = b["commit"] or b["kind"] == "stash" and not repos.on_remote(b["landed"])
+  if b["landed"]:
+    return ("local" if counts else "") if b["landed"]["local"] else "" if counts else "landed"
+  return "proving" if b["proving"] and counts else ""
+
+
+def all_proving(r):
+  """Is all of a repo's red still being checked?"""
+  red = [b for b in r["bricks"] if b["commit"]]
+  return not r["error"] and bool(red) and all(look(b) == "proving" for b in red)
 
 
 def unfinished(r):
   """What a repo has started and not finished, each kind once."""
   words = {t["doing"] for t in r["trees"]} | ({"merge"} if r["merge"] else set())
   return [said for word, (said, _) in HALF.items() if word in words]
+
+
+def stashes_landed(r):
+  """Have all of a repo's stashes landed, so that their brick is green?"""
+  return bool(r["stashes"]) and not repos.stashes(r)
 
 
 def ident(b):
@@ -88,9 +118,13 @@ def ident(b):
 
 
 def tone(b):
-  """An item's colour: the one thing to do about it."""
+  """An item's colour: the one thing to do about it. None for one landed here, which is grey and green."""
   if b["kind"] == "stash":
-    return "purple"
+    return "green" if look(b) == "landed" else "purple"
+  if look(b) == "proving":
+    return "red_mute"
+  if look(b) == "local":
+    return None
   if b["commit"]:
     return "red"
   if b["edit"] + b["new"] + b["merge"]:
@@ -134,8 +168,12 @@ def headline(s, c):
   text, safe = verdict(s.repos)
   colour = "green" if safe else "red"
   c.fill(0, 0, c.w, colour)
-  end = c.put(0, 1, cut(s.g("ok" if safe else "warn", text), c.w - 4), "on_accent", bold=True) + 2
-  notes = []
+  left = proving(s.repos)
+  sign = spinner(s.now, s.g.tier)
+  short = "%s%d" % (sign, left) if left else ""
+  # the sign has its room also where the verdict has to give some up
+  end = c.put(0, 1, cut(s.g("ok" if safe else "warn", text), c.w - 4 - (left and cells(short) + 2)), "on_accent", bold=True) + 2
+  notes = ["%s checking %d" % (sign, left)] if left else []
   if s.busy:
     notes.append("%d/%d" % (s.scanned, s.total))
   elif s.now - s.seen >= 60:
@@ -150,22 +188,27 @@ def headline(s, c):
   if old:
     notes.append(s.g("clock", "%d stale" % old))
   while notes and end + cells("  ".join(notes)) > c.w - 3:
-    notes.pop()
+    if left and len(notes) == 1 and notes[0] != short:
+      notes[0] = short
+    else:
+      notes.pop()
   c.right(0, c.w - 3, "  ".join(notes), fg="on_accent")
   exit_button(s, c, "on_accent")
 
 
 def totals(s, c, y):
   t = lambda k: sum(r[k] for r in s.repos)
-  clear = sum(b["clear"] for r in s.repos for b in r["branches"] + r["trees"])
+  clear = sum(b["clear"] for r in s.repos for b in r["branches"] + r["trees"]) + sum(map(stashes_landed, s.repos))
+  here = sum(look(b) == "local" for r in s.repos for b in r["bricks"])
   parts = [("commit", t("commit"), "commit", "red"), ("edit", t("edit") + t("new"), "file", "yellow"),
            ("half", t("merge"), "merge", "yellow"),
-           ("stash", sum(len(r["stashes"]) for r in s.repos), "stash", "purple"), ("broom", clear, "to clear", "green"),
+           ("stash", sum(len(repos.stashes(r)) for r in s.repos), "stash", "purple"), ("broom", clear, "to clear", "green"),
+           ("ok", here, "landed here", "green"),
            ("bad", t("fail"), "failing", "red"), ("pr", sum(len(r["mine"]) for r in s.repos), "your PR", "blue"),
            ("commit", t("other"), "not yours", "fg_mute")]
   x = 1
   for i, (icon, n, word, colour) in enumerate(p for p in parts if p[1]):
-    word = word if word in ("to clear", "failing", "not yours") else many(n, word, word + "es" if word == "stash" else None).split(" ", 1)[1]
+    word = word if word in ("to clear", "landed here", "failing", "not yours") else many(n, word, word + "es" if word == "stash" else None).split(" ", 1)[1]
     icon = s.g[icon] + " " if s.g[icon] and s.g[icon] != "PR" else ""
     if x + cells(icon) + len(str(n)) + 1 + len(word) > c.w - 1:
       break
@@ -265,6 +308,16 @@ def saving(r, b, w):
   return [[(next((x for x in (said, command + push) if cells(x) <= w - 4), command), {"fg": "red", "bold": True})]]
 
 
+def checked(g, b):
+  """The words for what is known of an item having landed: what, on which base, by which commit. None for nothing."""
+  proof = b["landed"]
+  if look(b) == "landed":
+    return g("broom", "landed in %s%s" % (proof["base"], " as " + proof["commit"][:7] if proof["commit"] else ", in several commits"))
+  if look(b) == "local":
+    return g("ok", "landed in %s here, %s is not pushed" % (proof["base"], proof["base"]))
+  return g("proving", "checking whether it has landed") if look(b) == "proving" else None
+
+
 def about(s, r, b, w):
   """Footer for one item: (title, colour, lines)."""
   g, dim = s.g, {"fg": "fg_mute"}
@@ -272,7 +325,9 @@ def about(s, r, b, w):
     return b["name"], "orange", [[(human(b["size"]), {"fg": "orange", "bold": True}), ("ignored by git, so only on this disk", dim)],
                                  [(home(os.path.join(os.path.dirname(r["path"]), b["name"])), {"fg": "fg_mute", "italic": True})]]
   if b["kind"] == "stash":
-    return b["name"], "purple", [[(b["subject"], {})], [("%s old" % ago(b["ts"], s.now), dim), ("shared by every worktree", {"fg": "fg_mute", "italic": True})]]
+    said = checked(g, b)
+    return b["name"], tone(b), [[(b["subject"], {})], [("%s old" % ago(b["ts"], s.now), dim), ("shared by every worktree", {"fg": "fg_mute", "italic": True})],
+                                said and [(said, dim if look(b) == "proving" else {"fg": "green", "bold": True})]]
   state = []
   for n, icon, text, style in ((b["commit"], "commit", "%d on no remote", {"fg": "red", "bold": True}),
                                (b["edit"], "edit", "%d edited", {"fg": "yellow", "bold": True}),
@@ -290,12 +345,20 @@ def about(s, r, b, w):
       state.append((g("broom", "merged"), {"fg": "fg_mute"}))
   elif b["merged"]:
     state.append((g("broom", "merged in #%d" % b["merged"]["number"]), {"fg": "fg_mute" if b["held"] or b["keeps"] else "green", "bold": True, "link": b["merged"]["url"]}))
+  elif look(b) == "landed":
+    state.append((checked(g, b), {"fg": "green" if b["clear"] else "fg_mute", "bold": True}))
   elif b["clear"]:
     state.append((g("broom", "nothing on it that is not merged"), {"fg": "green", "bold": True}))
   p = b["pr"]
   if p and p["state"] == "merged" and not b["merged"]:  # not into a trunk, so its commits still count
     state.append((g("merged", "merged into %s in #%d" % (p["base"], p["number"])), {"fg": "purple", "bold": True, "link": p["url"]}))
-  lines = [state or (None if b["held"] else [(g("ok", "in sync"), {"fg": "green"})])] + (keeping(r, b, w) if b["letter"] == "T" else saving(r, b, w) or standing(b, w))
+  here = []
+  if look(b) == "local":
+    here = [[(checked(g, b), {"fg": "green", "bold": True})]]
+  elif look(b) == "proving":
+    here = [[(checked(g, b), {"fg": "red_soft"})]]
+  lines = [state or (None if b["held"] else [(g("ok", "in sync"), {"fg": "green"})])] + here
+  lines += keeping(r, b, w) if b["letter"] == "T" else saving(r, b, w) or standing(b, w)
   if b["doing"]:
     lines += stopped(g, b, w)
   if b["subject"]:
@@ -321,6 +384,12 @@ def about(s, r, b, w):
   if at:
     links.append((g("tree", home(at)), {"fg": "fg_mute", "italic": True}))
   lines.append(links)
+  if look(b) == "proving":
+    for parts in filter(None, lines):
+      for _, style in parts:
+        if style.get("fg") == "red":
+          style["fg"] = "red_soft"
+    return b["name"], "red_soft", lines
   return b["name"], tone(b) or "fg", lines
 
 
@@ -332,9 +401,12 @@ def about_repo(s, r):
   g, dim = s.g, {"fg": "fg_mute"}
   if r["error"]:
     return r["name"], "red", [[(g("bad", r["error"]), {"fg": "red", "bold": True})], [(home(r["path"]), {"fg": "fg_mute", "italic": True})]]
+  looking, left = all_proving(r), len(repos.stashes(r))
+  landed = len(r["stashes"]) - left
   state = [(g(icon, text), dict(fg=colour, bold=True)) for n, icon, text, colour in (
-    (r["commit"], "commit", many(r["commit"], "commit"), "red"), (r["edit"] + r["new"], "edit", many(r["edit"] + r["new"], "file"), "yellow"),
-    (r["stashes"], "stash", many(len(r["stashes"]), "stash", "stashes"), "purple")) if n]
+    (r["commit"], "proving" if looking else "commit", many(r["commit"], "commit") + (", being checked" if looking else ""),
+     "red_soft" if looking else "red"), (r["edit"] + r["new"], "edit", many(r["edit"] + r["new"], "file"), "yellow"),
+    (left, "stash", many(left, "stash", "stashes"), "purple"), (landed, "broom", many(landed, "stash", "stashes") + " landed", "green")) if n]
   state += [(g("half", said), {"fg": "orange", "bold": True}) for said in unfinished(r)]
   if not state:
     state = [(g("ok", "clean"), {"fg": "green"})]
@@ -391,8 +463,17 @@ def shortcut(r):
   return " " + r["key"].lower() if r["key"] else ""
 
 
+def weight(r):
+  """What the size of a tile goes by: its bricks."""
+  return max(len(r["bricks"]) + bool(r["stashes"]), 1)
+
+
 def on_wall(r):
-  return bool(r["n"] or r["error"] or r["mine"] or unfinished(r) or any(b["clear"] for b in r["branches"] + r["trees"]))
+  """Has it a tile? A proof that comes later neither takes one away nor brings one, see `App._done`."""
+  if r["wall"]:
+    return True
+  return bool(r["n"] or r["error"] or r["mine"] or unfinished(r) or stashes_landed(r)
+              or any(b["clear"] and (r["wall"] is None or b["merged"] or not b["landed"]) for b in r["branches"] + r["trees"]))
 
 
 def split(items, y, x, h, w):
@@ -416,7 +497,7 @@ def fit(risky, room, want, w):
   """(tiles, height), every tile tall enough to show a brick, or (None, 0)."""
   for power in (.8, .4, 0):
     for h in range(min(want, room), room + 1):
-      tiles = split([(r, max(len(r["bricks"]) + bool(r["stashes"]), 3) ** power) for r in risky], 0, 0, h, w)
+      tiles = split([(r, max(r["wall"] or weight(r), 3) ** power) for r in risky], 0, 0, h, w)
       if min(t[3] for t in tiles) >= 3:
         return tiles, h
   return None, 0
@@ -430,26 +511,37 @@ def detail(s, b):
   if p and p["checks"]:  # only an open one has them
     icon, n, _ = groups(s, p["checks"])[0]
     return icon + (str(n) if n < 10 else "+")
-  return " " + s.g[PULL[p["state"]][1]] if p else "  "
+  if p:
+    return " " + s.g[PULL[p["state"]][1]]
+  return " " + s.g["broom"] if b["clear"] and look(b) == "landed" else "  "
 
 
 def half_mark(s, b):
-  """The first cell of a brick and of a row's letter."""
-  return s.g["half"] if b["doing"] else " "
+  """The first cell of a brick and of a row's letter. An icon for being checked would crowd that of the branch."""
+  return s.g["half"] if b["doing"] else s.g["proving"] if look(b) == "proving" and s.g.tier == "plain" else " "
 
 
 def face(s, c, y, x, b, stashes=0, hot=False, act=None):
-  """The five cells of a brick, b None for that of the stashes. Gives its background."""
-  colour = "purple" if b is None else tone(b)
-  bg, fg = ("fg", "on_accent") if hot else (colour or "surface_2", "on_accent" if colour else "fg")
-  text = " %s%2s " % (s.g["stash"], stashes if stashes < 100 else "++") if b is None else "%s%s%s " % (half_mark(s, b), s.g[KINDS[b["letter"]]], detail(s, b))
+  """The five cells of a brick, b None for that of the stashes, of which none are left when all have landed.
+  Gives the backgrounds of its left three and its right two."""
+  colour = tone(b) if b else "purple" if stashes else "green"
+  bg, fg = ("fg", "on_accent") if hot else (colour or "surface_2", "on_accent" if colour and colour != "red_mute" else "fg")
+  here = b is not None and look(b) == "local"
+  if b is None:
+    text = " %s%2s " % (s.g["stash"], ("++" if stashes > 99 else stashes) if stashes else s.g["broom"])
+  else:
+    text = "%s%s%s " % (half_mark(s, b), s.g[KINDS[b["letter"]]], " " + s.g["ok"] if here else detail(s, b))
   c.put(y, x, text, fg, bg, bold=True, act=act)
+  tail = bg
+  if here and not hot:
+    tail = "green"
+    c.put(y, x + 3, text[-2:], "on_accent", tail, bold=True, act=act)
   if b and alone(b) and not b["edit"] + b["new"]:  # the number of others' commits, leaning
     c.put(y, x + 2, detail(s, b), fg, bg, bold=True, italic=True, act=act)
   p = b and b["pr"]
   if p and not colour and not hot and not (b["commit"] or b["edit"] + b["new"] or alone(b) or p["checks"]):
     c.put(y, x + 3, s.g[PULL[p["state"]][1]], PULL[p["state"]][2], bg, bold=True, act=act)  # a plain brick has room for its colour
-  return bg
+  return bg, tail
 
 
 def more(n):
@@ -457,9 +549,9 @@ def more(n):
   return " +%d " % n
 
 
-def working(b):
+def working(r, b):
   """Would hiding this brick hide work? b is None for the stashes."""
-  return b is None or bool(b["commit"] or b["edit"] + b["new"] + b["merge"] or b["doing"])
+  return bool(repos.stashes(r) if b is None else b["commit"] or b["edit"] + b["new"] + b["merge"] or b["doing"])
 
 
 def order(r, bricks, room):
@@ -474,7 +566,7 @@ def order(r, bricks, room):
     return {"M": 1, "D": 2}.get(b["letter"], 3) if b and kind == "branch" else 3
 
   pinned = sorted(bricks, key=rank)
-  return bricks if any(working(b) for _, _, b in pinned[room:]) else pinned
+  return bricks if any(working(r, b) for _, _, b in pinned[room:]) else pinned
 
 
 def tile(s, c, r, y, x, h, w):
@@ -493,16 +585,17 @@ def tile(s, c, r, y, x, h, w):
     return
   bricks = [ident(b) + (b,) for b in r["bricks"]]
   if r["stashes"]:  # after the bricks that hold work
-    bricks.insert(sum(map(working, r["bricks"])), ("stash", "", None))
+    bricks.insert(sum(working(r, b) for b in r["bricks"]), ("stash", "", None))
   per = max(1, (w - 3) // 6)
   tall = 2 if -(-len(bricks) // per) * 2 <= h - 1 else 1
   room = per * ((h - 2 + (tall == 2)) // tall)
   bricks = order(r, bricks, room)
   for n, (kind, name, b) in enumerate(bricks[:room]):
     by, bx, act = y + 1 + n // per * tall, x + 2 + n % per * 6, ("brick", r["path"], kind, name)
-    bg = face(s, c, by, bx, b, len(r["stashes"]), s.hot == act, act)
+    bg, tail = face(s, c, by, bx, b, len(repos.stashes(r)), s.hot == act, act)
     if tall == 2 and by + 1 < y + h - 1:
-      c.put(by + 1, bx, "\u2580" * 5, bg, act=act)
+      c.put(by + 1, bx, "\u2580" * 3, bg, act=act)
+      c.put(by + 1, bx + 3, "\u2580" * 2, tail, act=act)
   if len(bricks) > room:
     c.right(y + h - 1, x + w - 2, more(len(bricks) - room))
 
@@ -530,8 +623,9 @@ def ledger(s, c, y, h, risky):
     if r["error"]:
       c.right(y + i, c.w - 1, "unreadable", fg="red")
       continue
-    for x, n, icon, colour in ((c.w - 13, r["commit"], "commit", "red"), (c.w - 7, r["edit"] + r["new"], "edit", "yellow"),
-                               (c.w - 1, len(r["stashes"]), "stash", "purple")):
+    looking = all_proving(r)
+    for x, n, icon, colour in ((c.w - 13, r["commit"], "proving" if looking else "commit", "red_soft" if looking else "red"), (c.w - 7, r["edit"] + r["new"], "edit", "yellow"),
+                               (c.w - 1, len(repos.stashes(r)), "stash", "purple")):
       if n:
         c.right(y + i, x, "%s%d" % (s.g[icon] + (" " if s.g.tier == "nerd" else ""), n), fg=colour, bold=True)
 
@@ -594,8 +688,11 @@ def wall(s, w, h):
     r = s.repo_at(s.shown[0])
   if s.hot and s.hot[0] == "brick" and r["path"] == s.hot[1]:
     if s.hot[2] == "stash":
-      footer(s, c, fh, "%s  %s" % (r["name"], many(len(r["stashes"]), "stash", "stashes")), "purple",
-             [[(ago(b["ts"], s.now), {"fg": "fg_mute"}), (b["subject"], {})] for b in r["stashes"]])
+      left = repos.stashes(r)
+      landed = len(r["stashes"]) - len(left)
+      footer(s, c, fh, "%s  %s%s" % (r["name"], many(len(left or r["stashes"]), "stash", "stashes"), (", %d landed" % landed if left else ", landed") if landed else ""),
+             "purple" if left else "green",
+             [[(ago(b["ts"], s.now), {"fg": "fg_mute"}), ("" if b in left else checked(s.g, b), {"fg": "green"}), (b["subject"], {})] for b in left or r["stashes"]])
       return c
     b = next((b for b in r["bricks"] if ident(b) == s.hot[2:]), None)
     if b:
@@ -701,12 +798,19 @@ def tree(s, w, h):
       continue
     c.right(y, cols["age"], ago(b["ts"], s.now) if b["ts"] else "", fg="fg_mute")
     if b["kind"] == "stash":
-      c.put(y, 3, cut(b["subject"], w - 11), "fg" if on else "fg_mute")
+      sign = (g["broom"] if g.tier == "nerd" else "landed") if look(b) == "landed" else ""
+      c.put(y, 3, cut(b["subject"], w - 11 - (sign and cells(sign) + 1 or 0)), "green" if sign else "fg" if on else "fg_mute")
+      c.right(y, cols["pr"], sign, fg="green")
       continue
-    colour = tone(b)
-    c.put(y, 3, "%s%s " % (half_mark(s, b), s.g[KINDS[b["letter"]]]), "on_accent" if colour else "fg", colour or "surface_1", bold=True)
+    colour, here = tone(b), look(b) == "local"
+    mark = half_mark(s, b) + s.g[KINDS[b["letter"]]]
+    if here:
+      c.put(y, 3, mark, "fg", "surface_2", bold=True)
+      c.put(y, 5, s.g["ok"], "on_accent", "green", bold=True)
+    else:
+      c.put(y, 3, mark + " ", "on_accent" if colour and colour != "red_mute" else "fg", colour or "surface_1", bold=True)
     name = b["name"].split("/", 1)[-1] if b["letter"] not in ("T", "\u2022") else b["name"]
-    e = c.put(y, 7, cut(name, cols["commit"] - 11), bold=on or bool(colour))
+    e = c.put(y, 7, cut(name, cols["commit"] - 11), bold=on or bool(colour) or here)
     room = cols["commit"] - 5 - e
     if b["kind"] == "tree" and room > 6:
       c.put(y, e + 1, cut(b["branch"] or "detached", room), "fg_mute", italic=True)
@@ -714,7 +818,7 @@ def tree(s, w, h):
       c.put(y, e + 1, g["tree"], "fg_mute")
     if b["other"] and not b["commit"]:
       c.right(y, cols["commit"], b["other"], fg="fg_mute", italic=True)
-    for k, col in (("commit", "red"), ("edit", "yellow"), ("new", "sky")):
+    for k, col in (("commit", "red_soft" if look(b) == "proving" else "red"), ("edit", "yellow"), ("new", "sky")):
       if b[k]:
         c.right(y, cols[k], b[k], fg=col, bold=True)
     if b["pr"]:
@@ -725,7 +829,7 @@ def tree(s, w, h):
       for n, (text, hue) in enumerate(marks):
         x = c.put(y, x, text + " " * (n < len(marks) - 1), hue, link=b["pr"]["url"])
     elif b["clear"]:
-      c.right(y, cols["pr"], g["broom"] if g.tier == "nerd" else "merged", fg="green")
+      c.right(y, cols["pr"], g["broom"] if g.tier == "nerd" else "landed" if look(b) == "landed" and not b["merged"] else "merged", fg="green")
   scrollbar(c, vh, s.top, len(s.rows))
   b = s.current()
   footer(s, c, fh, *(about(s, r, b, w) if b else about_repo(s, r)))
@@ -803,15 +907,20 @@ def state_of(state, **checks):
 
 def help_colours(s, c, y, x, w):
   y = heading(c, y, x, w, "COLOURS")
+  proof = {"kind": "content", "commit": "", "base": "main", "local": False}
   for b, meaning, todo in ((sample(commit=3), "your commits on no remote", "push them"),
+                           (sample(commit=3, proving=True), "your commits, being checked", "wait"),
                            (sample(edit=2), "files or a merge not committed", "commit, then push"),
                            (None, "stashes", "open the repo to see them"),
                            (sample(clear=True, pr=state_of("merged")), "merged into a trunk, nothing left to lose",
                             "can go; if in a worktree, look at ignored files first"),
+                           (sample(clear=True, landed=proof), "landed in main another way", "can go, as above"),
+                           (sample(commit=3, landed=dict(proof, local=True)), "landed in main here, not pushed", "push main"),
                            (sample(), "nothing to do", "")):
     face(s, c, y, x, b, 4)
-    y = explain(c, y, x, w, meaning, todo) + 1
-  return prose(c, y, x, w, "The number counts those commits, files or stashes; ++ is 100 or more.", fg="fg_mute")
+    y = explain(c, y, x, w, meaning, todo) + (w < BESIDE)
+  y = prose(c, y + (w >= BESIDE), x, w, "The number counts those commits, files or stashes; ++ is 100 or more.", fg="fg_mute")
+  return prose(c, y, x, w, "%s being checked: the bar says checking 7 while 7 bricks are." % s.g["proving"], fg="fg_mute")
 
 
 def help_bricks(s, c, y, x, w):
@@ -859,8 +968,8 @@ def help_pulls(s, c, y, x, w):
 def help_green(s, c, y, x, w):
   y = heading(c, y, x, w, "WHAT A GREEN BAR MEANS")
   c.put(y, x, " %s " % s.g("ok", verdict([])[0]), "on_accent", "green", bold=True)
-  y = prose(c, y + 2, x, w, "Every repo found could be read. In them your commits are on a remote or merged into a trunk, and "
-            "nothing is uncommitted or stashed. Commits of others are not counted.") + 1
+  y = prose(c, y + 2, x, w, "Every repo found could be read. In them your commits are on a remote, merged into a trunk or landed "
+            "there, and nothing else is uncommitted or stashed. Commits of others are not counted.") + 1
   return prose(c, y, x, w, "Not checked: repos elsewhere, skipped or deeper than the setting depth; commits under an address of yours "
                "that git and the setting emails do not name; files git ignores; tag names a remote may lack; commits only the "
                "reflog holds; tool refs (notes, original, prefetch, replace, jj); merges without a conflict or solved by "

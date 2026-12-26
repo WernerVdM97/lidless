@@ -308,7 +308,7 @@ class Odd(World):
     b = next(b for b in r["branches"] if b["name"] == "feature/x")
     self.assertEqual((b["new"], sorted(n for _, n in b["files"]), b["merge"], b["doing"], b["held"], b["clear"]),
                      (2, ["one", "two"], 1, "merge", True, False))
-    github.apply(r, github._digest(r, answer(branches={[n for n, _ in github._branches(r)].index("feature/x"): [node(9, b["oid"])]})), (0, 0, {}))
+    github.apply(r, github._digest(r, answer(branches={[n for n, _ in github._branches(r)].index("feature/x"): [node(9, b["oid"])]})), (0, 0, [], {}))
     b = next(b for b in r["branches"] if b["name"] == "feature/x")
     self.assertEqual((views.tone(b), b["clear"]), ("yellow", False))
 

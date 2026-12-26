@@ -4,16 +4,18 @@ import os
 import pty
 import re
 import select
+import shutil
 import signal
 import struct
 import subprocess
 import sys
 import termios
+import threading
 import time
 import unittest
 from unittest import mock
 
-from lidless import config, github, repos, views
+from lidless import config, github, glyphs, landed, repos, views
 from lidless.app import KEYS, App
 
 from .fake import answer, branch, gh, pr, repo, tree
@@ -52,6 +54,32 @@ class Case(unittest.TestCase):
     """(x, y) of the first cell that does `act`."""
     y, x, *_ = next(h for h in self.app.draw(100, 36).hits if h[-1][:len(act)] == act)
     return x, y
+
+
+class Proving(Case):
+  """The screen moves by itself only while the sign turns."""
+
+  def test_as_often_as_the_scan_view_and_no_more(self):
+    self.s.view = "scan"
+    self.s.g = glyphs.Glyphs("nerd")
+    scan = self.app.patience()
+    self.load(repo("a", [branch("x", commit=1, proving=True)]))
+    self.assertEqual(self.app.patience(), scan)
+
+  def test_it_stops_when_nothing_is_left(self):
+    self.load(repo("a", [branch("x", commit=1, proving=True)]))
+    self.load(repo("a", [branch("x", commit=1)]))
+    self.assertGreater(self.app.patience(), 1)
+
+  def test_a_still_glyph_needs_no_frames(self):
+    self.app.s.tier = "plain"
+    self.load(repo("a", [branch("x", commit=1, proving=True)]))
+    self.assertGreater(self.app.patience(), 1)
+
+  def test_no_sign_no_frames(self):
+    self.load(repo("a", [branch("x", commit=1, proving=True)]))
+    self.key("A")
+    self.assertGreater(self.app.patience(), 1)
 
 
 class Refresh(Case):
@@ -100,7 +128,7 @@ class Cached(World):
   def setUp(self):
     super().setUp()
     for p in (mock.patch.dict(os.environ, XDG_CACHE_HOME=os.path.join(self.top, "cache"), LIDLESS_GH="/nowhere/gh"),
-              mock.patch.object(App, "_ask_github")):
+              mock.patch.object(App, "_ask_github"), mock.patch.object(App, "_prove")):
       p.start()
       self.addCleanup(p.stop)
     self.app = App([self.at], config.Settings(), "nerd")
@@ -147,7 +175,7 @@ class Cached(World):
     self.move()
     self.scan()
     commits, b = self.look()
-    self.assertEqual((commits, b["commit"], views.tone(b), b["merged"]), (2, 2, "red", None))
+    self.assertEqual((commits, b["commit"], views.tone(b), b["merged"]), (2, 2, "red_mute", None))  # git is asked next
 
   def test_checks_of_a_moved_branch_are_blank(self):
     self.remember(answer([pr(1, "feature/x"), pr(2, "gone", state="FAILURE")]))
@@ -215,10 +243,10 @@ class Cached(World):
       json.dump(cache, f)
     count = github.recount
 
-    def recount(r, data):
+    def recount(r, *answers):
       if r["name"] == "bad":
         raise repos.GitError("no")
-      return count(r, data)
+      return count(r, *answers)
 
     with mock.patch("lidless.github.recount", recount):
       self.scan()
@@ -240,6 +268,192 @@ class Cached(World):
       self.assertEqual(self.look()[0], 1)
 
 
+class Later:
+  """`threading` for app.py: its threads wait until the test runs them."""
+  Lock = staticmethod(threading.Lock)
+
+  def __init__(self):
+    self.waiting = {}
+
+  def Thread(self, target, args, daemon):
+    return mock.Mock(start=lambda: self.waiting.__setitem__(target.__name__, lambda: target(*args)))
+
+
+class Answers(World):
+  """GitHub knows that feature/x was merged, git finds that feature/y was squashed. Either may be first."""
+
+  def setUp(self):
+    super().setUp()
+    self.clone()
+    self.tip = self.branch("feature/x")
+    self.branch("feature/y")
+    self.git("app", "merge", "-q", "--squash", "feature/y")
+    self.git("app", "commit", "-q", "-m", "squashed")
+    self.publish("app", "main")
+    command, _ = gh(self.top, {"data": {"r0": answer(merged={0: (7, self.tip)})}})
+    self.later = Later()
+    for p in (mock.patch.dict(os.environ, XDG_CACHE_HOME=os.path.join(self.top, "cache"), LIDLESS_GH=command),
+              mock.patch("lidless.app.threading", self.later)):
+      p.start()
+      self.addCleanup(p.stop)
+    self.app = App([self.at], config.Settings(), "nerd")
+
+  def branch(self, name):
+    self.git("app", "checkout", "-q", "-b", name, "main")
+    oid = self.commit("app", name)
+    self.git("app", "checkout", "-q", "main")
+    return oid
+
+  def forget(self):
+    shutil.rmtree(os.path.join(self.top, "cache"), True)
+    landed._mem.clear()
+
+  def scan(self):
+    """Up to the first frame. Gives {name: what runs that thread}."""
+    self.app.start(fresh=True)
+    self.later.waiting.pop("_work")()
+    self.app.pump()
+    waiting, self.later.waiting = self.later.waiting, {}
+    return waiting
+
+  def run_it(self, thread):
+    thread()
+    self.app.pump()
+
+  def seen(self):
+    r = self.app.s.repos[0]
+    x, y = (next(b for b in r["branches"] if b["name"] == n) for n in ("feature/x", "feature/y"))
+    self.assertEqual(r["commit"], sum(b["commit"] for b in r["bricks"]))
+    self.assertEqual(r["n"], r["commit"])
+    return views.tone(x), views.tone(y), x["proving"] or y["proving"]
+
+  def test_either_may_be_first(self):
+    for order in (("_ask_github", "_prove"), ("_prove", "_ask_github")):
+      self.forget()
+      threads = self.scan()
+      self.assertEqual(self.seen(), ("red_mute", "red_mute", True))
+      self.run_it(threads[order[0]])
+      self.assertEqual(self.seen(), ("green", "red_mute", True) if order[0] == "_ask_github" else ("red", "green", False))
+      self.run_it(threads[order[1]])
+      self.assertEqual(self.seen(), ("green", "green", False), order)
+
+  def test_what_github_said_before_outlives_the_proofs(self):
+    self.run_it(self.scan()["_ask_github"])
+    threads = self.scan()
+    self.assertEqual(self.seen(), ("green", "red_mute", True))
+    self.run_it(threads["_prove"])
+    self.assertEqual(self.seen(), ("green", "green", False))
+
+  def test_checking_ends_for_a_stash_that_did_not_land(self):
+    self.write("app", "a", "only here\n")
+    self.git("app", "stash", "-q")
+    threads = self.scan()
+    self.assertEqual([b["proving"] for b in self.app.s.repos[0]["stashes"]], [True])
+    self.run_it(threads["_prove"])
+    self.assertEqual(([b["proving"] for b in self.app.s.repos[0]["stashes"]], views.proving(self.app.s.repos)), ([False], 0))
+
+  def test_what_was_proven_is_in_the_first_frame_and_checked_again(self):
+    self.run_it(self.scan()["_prove"])
+    self.assertTrue(os.path.exists(landed.cache_path()))
+    landed._mem.clear()  # another start of lidless
+    threads = self.scan()
+    self.assertEqual(self.seen(), ("red", "green", False))
+    with mock.patch("lidless.landed.look", return_value={}) as asked:  # the file may have been wrong
+      self.run_it(threads["_prove"])
+    self.assertTrue(asked.called)
+    self.assertEqual(self.seen(), ("red", "red", False))
+
+  def test_a_base_that_moved_is_muted_red_until_it_is_asked(self):
+    self.run_it(self.scan()["_prove"])
+    self.commit("app", "more")
+    self.publish("app", "main")
+    threads = self.scan()
+    self.assertEqual(self.seen(), ("red_mute", "red_mute", True))
+    self.run_it(threads["_prove"])
+    self.assertEqual(self.seen(), ("red", "green", False))
+
+  def test_a_later_answer_takes_an_earlier_one_back(self):
+    self.run_it(self.scan()["_prove"])
+    self.git("app", "update-ref", "refs/remotes/origin/main", "main~1")
+    self.run_it(self.scan()["_prove"])
+    self.assertEqual(self.seen()[1:], (None, False))  # on the local main only, so it counts again
+    self.git("app", "reset", "-q", "--hard", "main~1")
+    self.run_it(self.scan()["_prove"])
+    self.assertEqual(self.seen()[1:], ("red", False))
+
+  def test_whatever_goes_wrong_it_ends_in_plain_red(self):
+    for what, error in (("landed.prove", repos.GitError("no")), ("landed._bases", RuntimeError("bug")), ("landed.look", RuntimeError("bug")),
+                        ("github.recount", repos.GitError("no"))):
+      self.forget()
+      thread = self.scan()["_prove"]
+      with mock.patch("lidless." + what, side_effect=error):
+        self.run_it(thread)
+      self.assertEqual(self.seen(), ("red", "red", False), what)
+    thread = self.scan()["_prove"]
+    with mock.patch("lidless.repos.each", side_effect=RuntimeError("can't start new thread")):
+      self.run_it(thread)
+    self.assertEqual(self.seen(), ("red", "red", False))
+
+  def test_a_rescan_in_the_middle(self):
+    old = self.scan()["_prove"]
+    new = self.scan()["_prove"]
+    with mock.patch("lidless.landed.look") as asked:
+      self.run_it(old)  # nobody waits for its answer
+    self.assertFalse(asked.called)
+    self.assertEqual(self.seen(), ("red_mute", "red_mute", True))
+    self.run_it(new)
+    self.assertEqual(self.seen(), ("red", "green", False))
+
+  def test_github_that_fails_says_so_and_costs_no_proof(self):
+    threads = self.scan()
+    with mock.patch("lidless.github.fetch", side_effect=RuntimeError("bug")):
+      self.run_it(threads["_ask_github"])
+    self.assertEqual(self.app.s.message, "GitHub did not answer")
+    self.run_it(threads["_prove"])
+    self.assertEqual(self.seen(), ("red", "green", False))
+
+  def test_the_threads_read_nothing_that_is_drawn(self):
+    threads = self.scan()
+    r = self.app.s.repos[0]
+    r["branches"][:] = r["trees"][:] = []
+    self.run_it(threads["_prove"])
+    self.assertEqual(self.app.s.repos[0]["commit"], 1)
+
+
+class Still(Case):
+  """No tile moves when the answers come."""
+
+  def tiles(self):
+    self.s.hot = None
+    return [h[:4] + h[-1:] for h in self.app.draw(100, 36).hits if h[-1][0] == "repo"]
+
+  def proof(self, *names):
+    return {n: {"kind": "patch", "commit": "", "base": "origin/main", "local": False} for n in names}
+
+  def rs(self):
+    review = tree("w", other=3)
+    return (repo("a", [branch("main", commit=9)]), repo("b", [branch("x", commit=3)], [tree("t", commit=2, branch="x")] + [tree("u%d" % i) for i in range(4)]),
+            repo("c", [branch("x", commit=1)]), repo("theirs", trees=[review]), repo("clean"))
+
+  def test_no_tile_comes_goes_or_grows(self):
+    self.load(*self.rs())
+    was = self.tiles()
+    self.send("answer", "/code/a", None, (0, 0, [], {}), self.proof("main"))  # nothing left to do in it
+    self.send("answer", "/code/b", None, (0, 0, [], {"/code/x/t": (0, 0)}), self.proof("x"))  # a brick less
+    self.send("answer", "/code/theirs", None, (0, 0, [], {"/code/x/w": (0, 0)}), self.proof("w"))  # one to clear
+    self.assertEqual([r["n"] for r in self.s.repos], [0, 0, 1, 0, 0])
+    self.assertEqual(self.tiles(), was)
+
+  def test_the_next_look_lays_the_wall_out_again(self):
+    rs = self.rs()
+    self.send("found", [(r["path"], r["name"]) for r in rs])
+    for r in rs:
+      self.send("scanned", r)
+    self.send("done", {"/code/a": (None, (0, 0, [], {}), self.proof("main")), "/code/theirs": (None, (0, 0, [], {"/code/x/w": (0, 0)}), self.proof("w"))})
+    self.app.draw(100, 36)
+    self.assertEqual([r["name"] for r in self.s.repos if views.on_wall(r)], ["b", "c", "theirs"])
+
+
 class Order(Case):
   def test_the_answer_decides_the_order_and_wins_over_the_last_scan(self):
     def scan():
@@ -252,7 +466,7 @@ class Order(Case):
       self.send("scanned", r)
     merged = {"number": 7, "url": "https://example.com/7", "title": "A change", "state": "merged", "oid": "x", "base": "main", "fork": False, "checks": {}}
     data = {"checks": {"passed": 1}, "default": "main", "prs": 0, "open": [], "branches": {"x": [merged]}}
-    self.send("done", {"/code/a": (data, (0, 0, {}))})
+    self.send("done", {"/code/a": (data, (0, 0, [], {}))})
     self.assertEqual([(r["name"], r["commit"], r["ci"], r["fail"]) for r in self.s.repos], [("b", 1, {}, 0), ("a", 0, {"passed": 1}, 0)])
 
 

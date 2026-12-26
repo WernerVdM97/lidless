@@ -22,11 +22,11 @@ Prints one line, or nothing with `--quiet` (`-q`).
 
 | Exit status | Means |
 | --- | --- |
-| 0 | everything is on a remote |
+| 0 | everything is on a remote, or has landed there in another form |
 | 1 | work exists only on this machine, a merge that is not committed included |
 | 2 | it could not tell: a repo that cannot be read, no repos at all, or a wrong option |
 
-`check` and `ls` agree with the dashboard: a branch or detached worktree GitHub said was merged into a trunk (the default branch, or a trunk name that origin has), at any time in the last week, stays safe while it stands on the commit that was asked about, also without `gh`. Once GitHub says the repo is gone, that proof goes too.
+`check` and `ls` agree with the dashboard: what git can prove has landed on a trunk of the remote, squashed, rebased or cherry-picked, is safe, also without `gh` and with `--no-github`, and GitHub is asked only about repos that still hold commits. A branch or detached worktree GitHub said was merged into a trunk (the default branch, or a trunk name that origin has), at any time in the last week, stays safe while it stands on the commit that was asked about, also without `gh`. Once GitHub says the repo is gone, that proof goes too.
 
 ```sh
 lidless check -q ~/code || echo "not yet"
@@ -51,7 +51,7 @@ One line per repo that needs attention; `--all` adds the clean ones. After the n
 }
 ```
 
-`commit` counts your commits on no remote, `other` those that are not yours, `edit` changed files, `new` untracked ones, `merge` checkouts with a merge that is not committed. `doing` is `""`, `merge`, `rebase`, `am`, `cherry-pick`, `revert` or `bisect`. `fetched` is a Unix time, or `null` for never. `items` lists the branches, detached worktrees, tags and other refs that hold commits or files, or have something unfinished; `kind` is `branch`, `tree`, `tag` or `ref`. A tag or ref is only there for commits of yours that no remote, branch or worktree holds, each counted on one of them, the newest.
+`commit` counts your commits on no remote that have not landed there in another form, `stashes` the stashes that have not, `other` those that are not yours, `edit` changed files, `new` untracked ones, `merge` checkouts with a merge that is not committed. `doing` is `""`, `merge`, `rebase`, `am`, `cherry-pick`, `revert` or `bisect`. `fetched` is a Unix time, or `null` for never. `items` lists the branches, detached worktrees, tags and other refs that hold commits or files, or have something unfinished; `kind` is `branch`, `tree`, `tag` or `ref`. A tag or ref is only there for commits of yours that no remote, branch or worktree holds, each counted on one of them, the newest.
 
 ## Keys
 
@@ -87,18 +87,22 @@ A brick is a branch, a worktree without one, or a tag or other ref that alone ho
 | `F` `H` `B` `R` `L` `C` | feature, hotfix, bugfix, review, release, chore |
 | `M` `D` | main, master or trunk; develop or dev |
 | `W` | a worktree; on the wall one without a branch, or one whose detached rebase or bisect left commits behind |
-| `T` | a tag, or another ref such as `refs/keep/x` or a worktree's own `refs/worktree/x`, with commits that no remote, branch or worktree holds |
+| `T` | a tag, or another ref such as `refs/keep/x` or a worktree's own `refs/worktree/x`, with commits that no remote, branch or worktree holds, but for a branch or worktree that has landed |
 | `•` | any other name |
 
-Its second mark is the number of commits or files that are only here. Without any it is about the pull request: the checks of an open one, as the worst group and its count (`+` from ten on), else the state.
+Its second mark is the number of commits or files that are only here. Without any it is about the pull request: the checks of an open one, as the worst group and its count (`+` from ten on), else the state. A landed brick without a pull request has the mark of a merged one to clear (`✓`).
 
 | Colour | Means |
 | --- | --- |
 | red | commits on no remote; the number counts them. For a tag or ref, and for a worktree that is gone, the footer has the command that puts them on a branch, to be pushed as any other. Pushing the tag alone saves them too, but git does not record which tags a remote has, so the brick stays |
+| muted red, marked `~` without a Nerd Font | commits still being checked for having landed. They count as red until then |
 | yellow | files or a merge that are not committed |
-| purple | stashes |
-| green | merged into a trunk with nothing left to lose: can be deleted. Its worktree, if it has one, goes first and takes the ignored files in it along, so look at those |
+| purple | stashes; the number counts those that have not landed. When all have, the brick is green with the mark of one to clear. On the repo's page each landed stash is green, and its footer names the proof. To drop several, start with the highest number: dropping one renumbers those above it |
+| green | merged into a trunk, or landed there in another form, with nothing left to lose: can be deleted. Its worktree, if it has one, goes first and takes the ignored files in it along, so look at those. The footer names the proof of a landed one: `landed in origin/main as 3b8f21a`, or `landed in origin/main, in several commits` |
+| half grey, half green with `✓` | landed on your local main only. It is still work: it counts as commits on no remote until main is pushed, and the footer says `landed in main here, main is not pushed`. The totals count these as `landed here` |
 | grey | nothing to do |
+
+Files, a merge and anything unfinished come first: such a brick looks as it would without the above. While anything is being checked, the wall's bar has a loading sign and how many bricks are left, `checking 7` (on a narrow screen the sign and the number), and it never says it is safe. The tiles stay where they are when the answers come, until the next look. The sign turns with a Nerd Font and stands still in the plain set. A repo whose red is all being checked has its count muted too, in the list of repos and in the footer.
 
 On the wall a repo's bricks come in this order: the checked-out branch (in a bare repo that of the worktree `base`; a detached checkout's own brick), `main`, `develop`, then by urgency: commits, files or anything unfinished, merged and ready to go, newest. The stashes come after the bricks with any of the first two. When that order would push a brick with work (commits, files, a merge, stashes, anything unfinished) into `+N`, urgency alone decides. A repo's page always goes by urgency.
 

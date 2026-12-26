@@ -7,11 +7,11 @@ lidless answers one question: does this machine hold git work that exists nowher
 Counted as work, per clone:
 
 - your commits that no remote-tracking branch contains, on any branch, detached worktree or bare clone;
-- your commits that only a tag or another ref holds, such as `refs/keep/x` or a worktree's own `refs/worktree/x`, each counted once. Where a remote is set up only those by an address of yours count. When git knows no address, tags say nothing, since they come with a clone, but any other ref does, since it was made here;
+- your commits that only a tag or another ref holds, such as `refs/keep/x` or a worktree's own `refs/worktree/x`, each counted once. Where a remote is set up only those by an address of yours count. When git knows no address, tags say nothing, since they come with a clone, but for what a landed branch held until then. Any other ref does, since it was made here;
 - a merge only when it holds a resolution made by hand, since git can make the others again;
 - edited and new files in every worktree, also files marked `assume-unchanged` or `skip-worktree` that differ from the index, which `status` says nothing about; what a sparse checkout left out is no edit;
 - a merge that is not committed, one per checkout, on top of its files: solved so that nothing differs, it still exists nowhere else;
-- stashes, and the autostash of a rebase that has stopped;
+- stashes that have not landed, and the autostash of a rebase that has stopped;
 - the same inside submodules, also those without a checkout, and in clones that lie inside another repo.
 
 Some refs are left out: `refs/notes`, `original`, `prefetch`, `replace` and `jj` are backups and data of git and other tools, which would be red for good. Commits only the reflog holds stay out on purpose too: every amend and rebase leaves some, so nothing would ever be safe.
@@ -24,6 +24,8 @@ A branch whose tip is the head of a pull request that GitHub merged into a trunk
 
 A detached worktree whose commit no remote branch holds is asked about by that commit. It is safe when such a pull request has it as its tip. When the commits are all other people's, being one of its commits (GitHub lists the last 100) is enough. GitHub's association of a commit with a pull request proves nothing by itself. A proof for a branch counts for a detached worktree on the same commit and the other way round.
 
+`landed.py` proves from git alone that a branch, a detached worktree or a stash has reached a trunk in another form, squashed, rebased or cherry-picked. On a trunk of the remote that is as good as a merged pull request: the commits leave the count, and the branch or worktree is green under the same conditions. A stash then counts no more. On a local trunk only it changes the look and no count. Asked are the tips with commits on no remote and the stashes, never a local trunk against a local one, and nothing in a repo with an error. A landed tip is only no longer counted from: a branch, tag or other ref below it counts what it holds, since that may be what the tip dropped again, and one on top of it counts the commits below too. A tag on the landed tip itself has landed with it. An error in a proof is no proof. A base is a trunk of the remote, or a local one that holds more. The proofs: the tip is in the base; or the whole diff since the fork, line numbers aside, is that of one commit on the base since then, where every hunk's old side stands only once in its file and is the same block to git, not an equal one that took its place; or every file version the tip changed was on the base, at that path, since the fork. Work the base reverted later counts, an empty diff does not. A stash needs this for all it holds, and for the commit it was made on if no remote has that one. A shallow clone, more than one merge base, or anything that cannot be read is no proof. The answers are kept in `landed.json` in the cache folder, by tip or stash, base and commit of the base. A yes holds for later commits of that base, checked with one git call per base; a no only for the very commit. A stash is asked again when any remote ref changes, everything when a shallow clone's depth does. Errors are not kept, damaged entries are dropped, and what nobody asked for in 30 days goes. The first frame shows the kept answers, read without git; the proofs' thread then checks them against the base, and its answer wins.
+
 What cannot be read is an error, and an error is never "safe". So are a worktree that git leaves out of its list, that was moved by hand or whose folder is gone, and a checkout marked `core.bare=true`: their files were not read. What git keeps about such a worktree in `.git/worktrees/` is read and counted: its detached HEAD, the commits a rebase or bisect started from and its own refs; a submodule's clone in there is a repo of its own.
 
 ## How it fits
@@ -31,6 +33,7 @@ What cannot be read is an error, and an error is never "safe". So are a worktree
 ```
 repos.py   git, read only      -> one dict per clone
 github.py  gh api graphql      -> pull requests, checks, merged commits; cached 10 minutes, shown for a week
+landed.py  git, read only      -> what has reached a trunk in another form; kept in a cache, checked after every scan
 views.py   dicts               -> a grid of cells, with what each cell does when clicked
 app.py     threads and keys    -> cli.py runs it, or prints the same as text
 tabname.py the tmux tab name   -> reads `lidless`, not `python`, while the dashboard runs
@@ -38,11 +41,13 @@ tabname.py the tmux tab name   -> reads `lidless`, not `python`, while the dashb
 
 - Only `github.py` knows GitHub's names. Its answer is in lidless's own words (`open`, `draft`, `closed`, `merged` and six groups of checks), so that another git host can fill the same dict.
 - Threads read git and GitHub and post messages. One thread applies them and draws, so no frame shows a half-read repo.
+- The proofs run after the first frame, repos side by side, on copies of the dicts. They and GitHub come in any order: `Answers` in `app.py` keeps both and counts under a lock per repo, so the last message about a repo holds both. Every repo asked about gets an answer, also after an error, so no brick is shown as being checked for good. When the answers come the tiles stay where they are and keep their size; the next scan lays the wall out again. `check` and `ls` take the proofs first and ask GitHub only about repos that still hold commits.
 - The first frame after a scan already holds what GitHub said last time, up to a week old, so a slow or missing `gh` does not repaint the wall or grey it out. A branch that has moved since GitHub was asked keeps its open pull request but shows no checks, `main` and `dev` like any other, and the default branch shows none once its tip on origin has moved. A merged or closed pull request holds only while the branch's tip is its head. `check` and `ls` start from the same answers, so that they and the wall agree on what is safe when `gh` cannot be asked. Every answer starts again from what the scan found, so a later one can take a green back.
 - lazygit is the one program that gets the terminal: lidless leaves it, waits, and looks at the repos again. What lazygit does to a repo is its own doing.
 - git runs with `GIT_OPTIONAL_LOCKS=0`, so not even the index is refreshed, with no prompt and no network protocol allowed. `core.fsmonitor` is off. git still runs the clean filters a repo is configured with, as in any `git status`; a marked file whose size or times in the index already tell is not read.
 - Names, subjects and paths are other people's text: control characters, bidi marks and odd links are removed before they reach the terminal.
 - The palette is read again for every frame, which is why a theme change shows at once. Only changed rows are written, so it is light over SSH.
+- While bricks are being checked for having landed, the wall redraws ten times a second, as the scan view does, for the loading sign alone. The plain sign stands still, so nothing redraws for it.
 - The launcher is stdlib-only Python 3.9+ and resolves its own real path, so a symlink to `bin/lidless` finds `src/lidless/`.
 
 ## Files
@@ -52,6 +57,7 @@ tabname.py the tmux tab name   -> reads `lidless`, not `python`, while the dashb
 | `bin/lidless`, `src/lidless/` | launcher and package; `src/lidless/tests/` is `unittest`, stdlib only |
 | `~/.config/lidless/lidless.conf` | settings, `KEY=value`, parsed and never sourced |
 | `~/.cache/lidless/github.json` | the last answers from GitHub, `600` |
+| `~/.cache/lidless/landed.json` | what `landed.py` has proven or not, `600` |
 
 ## Tests
 
