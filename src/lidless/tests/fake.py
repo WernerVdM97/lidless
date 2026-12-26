@@ -27,8 +27,8 @@ def repo(name, branches=None, trees=(), stashes=0, error="", **k):
             "stashes": [stash(i) for i in range(stashes)]})
   r["commit"] = sum(b["commit"] for b in r["branches"])
   repos.tally(r)
-  r["edit"], r["new"] = (sum(b[n] for b in r["branches"]) or r[n] for n in ("edit", "new"))
-  r["n"] = r["commit"] + r["edit"] + r["new"] + len(r["stashes"])
+  r["edit"], r["new"], r["merge"] = (sum(b[n] for b in r["branches"]) or r[n] for n in ("edit", "new", "merge"))
+  r["n"] = r["commit"] + r["edit"] + r["new"] + r["merge"] + len(r["stashes"])
   r.update(k)
   repos.keep(r)
   return r

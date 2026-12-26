@@ -13,7 +13,7 @@ _ALL = {
   "down": ("\U000F0162", "\u2193"), "disk": ("\U000F02CA", ""), "clock": ("\U000F0150", ""), "broom": ("\U000F00E2", "\u2713"),
   "pr": ("\U000F04C2", "PR"), "branch": ("\U000F062C", ""), "tree": ("\U000F0645", ""), "back": ("\U000F0141", "<"),
   "link": ("\U000F03CC", ""), "ticket": ("\U000F0516", ""), "eye": ("\U000F0208", ""), "copy": ("\U000F018F", ""),
-  "quit": ("\u00d7", "\u00d7"), "git": ("\U000F02A2", ""),
+  "quit": ("\u00d7", "\u00d7"), "git": ("\U000F02A2", ""), "half": ("\U000F1238", "!"),
   # checks; "ok" and "bad" above are passed and failed
   "needs": ("\U000F0026", "?"), "running": ("\U000F040A", "\u25b8"), "waiting": ("\U000F0150", "\u2026"), "skipped": ("\U000F0374", "-"),
   # pull request states

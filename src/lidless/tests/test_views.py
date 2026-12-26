@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from lidless import views
+from lidless import repos, views
 from lidless.glyphs import TIERS
 
 from .fake import NOW, branch, repo, state, tree
@@ -321,6 +321,13 @@ class PullRequests(unittest.TestCase):
     self.assertIn("merged into feature/base in #7", text(s))
     self.assertNotIn("merged in #7", text(s))
 
+  def test_a_held_branch_says_merged_without_the_green(self):
+    for held, colour in ((False, "green"), (True, "fg_mute")):
+      s = self.work(opened(state="merged"), merged=opened(state="merged"), held=held, doing="bisect" if held else "")
+      c = views.draw(s, 110, 40)
+      y, line = next((y, line) for y, line in enumerate(c.text()) if "merged in #7" in line)
+      self.assertEqual(c.rows[y][line.index("merged in #7")][1], colour)
+
   def test_the_page_of_a_narrow_screen_keeps_names_and_headings(self):
     every = [opened(number=n, state=name, checks=checks) for n in (1234, 12345) for name, checks in
              (("draft", {"passed": 12}), ("open", {"failed": 1, "passed": 12}), ("open", None), ("closed", None))]
@@ -359,6 +366,19 @@ class PullRequests(unittest.TestCase):
     s = self.work(opened())
     s.zoom("/code/a")
     self.assertIn("#7", text(s))
+
+
+class Bricks(unittest.TestCase):
+  def test_the_stash_comes_after_every_brick_that_holds_work(self):
+    s = state([repo("a", [branch("idle"), branch("solved", merge=1, doing="merge")], stashes=1)], "plain")
+    c = views.draw(s, 110, 30)
+    self.assertEqual([h[-1][3] for h in sorted(c.hits) if h[-1][0] == "brick" and h[0] == min(x[0] for x in c.hits if x[-1][0] == "brick")],
+                     ["solved", "", "idle"])
+
+  def test_a_submodule_with_only_something_unfinished_stays(self):
+    r = repo("app/sub", [], [tree("t", doing="bisect")], nested=True)
+    self.assertEqual(views.unfinished(r), ["bisect running"])
+    self.assertEqual(repos.order([r, repo("app/idle", [], nested=True)]), [r])
 
 
 class Words(unittest.TestCase):

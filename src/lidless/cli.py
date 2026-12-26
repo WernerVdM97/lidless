@@ -92,9 +92,10 @@ def status(rs):
 
 def cmd_ls(rs, o, conf):
   if o["json"]:
-    keep = ("name", "path", "web", "commit", "edit", "new", "other", "behind", "fetched", "error")
-    item = ("kind", "name", "commit", "edit", "new", "other", "behind", "subject")
-    out = [dict({k: r[k] for k in keep}, stashes=len(r["stashes"]), items=[{k: b[k] for k in item} for b in r["bricks"] if b["commit"] + b["edit"] + b["new"]])
+    keep = ("name", "path", "web", "commit", "edit", "new", "merge", "other", "behind", "fetched", "error")
+    item = ("kind", "name", "commit", "edit", "new", "doing", "other", "behind", "subject")
+    out = [dict({k: r[k] for k in keep}, stashes=len(r["stashes"]),
+                items=[{k: b[k] for k in item} for b in r["bricks"] if b["commit"] + b["edit"] + b["new"] or b["doing"]])
            for r in rs]
     print(json.dumps({"safe": status(rs) == SAFE, "repos": out}, indent=2))
     return
@@ -104,7 +105,7 @@ def cmd_ls(rs, o, conf):
     h = colours.get(name)
     return "\033[%s38;2;%d;%d;%dm%s\033[0m" % ("1;" * bold, int(h[1:3], 16), int(h[3:5], 16), int(h[5:7], 16), s) if h else s
 
-  shown = [r for r in rs if o["all"] or r["n"] or r["error"]]
+  shown = [r for r in rs if o["all"] or r["n"] or r["error"] or views.unfinished(r)]
   names = [glyphs.clean(r["name"]) for r in shown]
   wide = max([glyphs.cells(n) for n in names] + [4])
   if shown:
@@ -116,7 +117,8 @@ def cmd_ls(rs, o, conf):
       continue
     for n, size, colour in ((r["commit"], 9, "red"), (r["edit"] + r["new"], 7, "yellow"), (len(r["stashes"]), 9, "purple")):
       line += paint("%*s" % (size, n or ""), colour, True)
-    print(line.rstrip())
+    half = views.unfinished(r)
+    print(line + "  " + paint(", ".join(half), "orange") if half else line.rstrip())
   text, safe = views.verdict(rs)
   print(("\n" if shown else "") + paint(text, "green" if safe else "red", True))
 

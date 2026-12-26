@@ -1,7 +1,8 @@
 """Draws the four views: scan, wall, tree and help. Each takes the State and a size and gives a Canvas.
 
-Colour carries one meaning everywhere: red commits on no remote, yellow uncommitted files, purple
-stashes, green merged and ready to go, grey nothing to do.
+Colour carries one meaning everywhere: red commits on no remote, yellow uncommitted files or merge,
+purple stashes, green merged and ready to go, grey nothing to do. Orange words and the mark `half`
+say that something was started and not finished.
 """
 import math
 import os
@@ -23,6 +24,13 @@ PULL = {"open": ("open", "open", "blue"), "draft": ("draft", "draft", "fg_mute")
 KINDS = {"F": "feature", "H": "hotfix", "B": "bugfix", "R": "review", "L": "release", "C": "chore", "M": "main", "D": "develop",
          "W": "worktree", "\u2022": "other"}
 MIN_W, MIN_H = 40, 14
+# what was started and not finished: (in few words, what ends it)
+HALF = {"merge": ("merge not committed", "git merge --continue or --abort"),
+        "rebase": ("rebase not finished", "git rebase --continue or --abort"),
+        "am": ("am not finished", "git am --continue or --abort"),
+        "cherry-pick": ("cherry-pick not finished", "git cherry-pick --continue or --abort"),
+        "revert": ("revert not finished", "git revert --continue or --abort"),
+        "bisect": ("bisect running", "git bisect reset")}
 
 
 # words -----------------------------------------------------------------
@@ -64,6 +72,12 @@ def verdict(rs):
   return "it is safe, sign off", True
 
 
+def unfinished(r):
+  """What a repo has started and not finished, each kind once."""
+  words = {t["doing"] for t in r["trees"]} | ({"merge"} if r["merge"] else set())
+  return [said for word, (said, _) in HALF.items() if word in words]
+
+
 def ident(b):
   """What tells an item from the others of its repo. Two worktrees may well have the same name."""
   return b["kind"], b.get("path") or b["name"]
@@ -75,7 +89,7 @@ def tone(b):
     return "purple"
   if b["commit"]:
     return "red"
-  if b["edit"] + b["new"]:
+  if b["edit"] + b["new"] + b["merge"]:
     return "yellow"
   return "green" if b["clear"] else None
 
@@ -125,6 +139,9 @@ def headline(s, c):
   broken = sum(1 for r in s.repos if r["error"])
   if broken and any(r["n"] for r in s.repos):
     notes.append(s.g("bad", "%d unreadable" % broken))
+  half = sum(1 for r in s.repos for t in r["trees"] if t["doing"])
+  if half:
+    notes.append(s.g("half", "%d half done" % half))
   old = sum(1 for r in s.repos if r["remote"] and (not r["fetched"] or s.now - r["fetched"] > s.stale * DAY))
   if old:
     notes.append(s.g("clock", "%d stale" % old))
@@ -138,6 +155,7 @@ def totals(s, c, y):
   t = lambda k: sum(r[k] for r in s.repos)
   clear = sum(b["clear"] for r in s.repos for b in r["branches"])
   parts = [("commit", t("commit"), "commit", "red"), ("edit", t("edit") + t("new"), "file", "yellow"),
+           ("half", t("merge"), "merge", "yellow"),
            ("stash", sum(len(r["stashes"]) for r in s.repos), "stash", "purple"), ("broom", clear, "to clear", "green"),
            ("bad", t("fail"), "failing", "red"), ("pr", sum(len(r["mine"]) for r in s.repos), "your PR", "blue"),
            ("commit", t("other"), "not yours", "fg_mute")]
@@ -166,7 +184,21 @@ def footer(s, c, h, title, colour, lines):
   c.right(c.h - 1, c.w - 2, " %s " % cut(hint, c.w - 6), fg="fg" if s.message else "fg_mute", act=None if s.message else ("help",))
 
 
-def about(s, r, b):
+def stopped(g, b, w):
+  """The footer lines of an item with something unfinished: what, and what ends it, which goes below
+  when the two do not fit on one."""
+  said, end = HALF[b["doing"]]
+  if b["merge"] and b["doing"] != "merge":
+    said = said + ", " + HALF["merge"][0]
+  if b["doing"] in ("rebase", "am") and b["step"]:
+    at = " stopped at " + b["step"]
+    of = " of " + cut(b["rebasing"], max(8, w - 4 - cells(g("half", b["doing"] + " of " + at)))) if b["rebasing"] else ""
+    said = b["doing"] + of + at + (", " + HALF["merge"][0] if b["merge"] else "")
+  what, how = (g("half", said), {"fg": "orange", "bold": True}), (end, {"fg": "fg_mute"})
+  return [[what, how]] if cells(what[0]) + 2 + cells(end) <= w - 4 else [[what], [how]]
+
+
+def about(s, r, b, w):
   """Footer for one item: (title, colour, lines)."""
   g, dim = s.g, {"fg": "fg_mute"}
   if b["kind"] == "ignored":
@@ -183,13 +215,15 @@ def about(s, r, b):
     if n:
       state.append((g(icon, text % n), style))
   if b["merged"]:
-    state.append((g("broom", "merged in #%d" % b["merged"]["number"]), {"fg": "green", "bold": True, "link": b["merged"]["url"]}))
+    state.append((g("broom", "merged in #%d" % b["merged"]["number"]), {"fg": "fg_mute" if b["held"] else "green", "bold": True, "link": b["merged"]["url"]}))
   elif b["clear"]:
     state.append((g("broom", "nothing on it that is not merged"), {"fg": "green", "bold": True}))
   p = b["pr"]
   if p and p["state"] == "merged" and not b["merged"]:  # not into a trunk, so its commits still count
     state.append((g("merged", "merged into %s in #%d" % (p["base"], p["number"])), {"fg": "purple", "bold": True, "link": p["url"]}))
-  lines = [state or [(g("ok", "in sync"), {"fg": "green"})]]
+  lines = [state or (None if b["held"] else [(g("ok", "in sync"), {"fg": "green"})])]
+  if b["doing"]:
+    lines += stopped(g, b, w)
   if b["subject"]:
     lines.append([(ago(b["ts"], s.now), dim), (b["subject"], {})])
   if p:
@@ -227,6 +261,7 @@ def about_repo(s, r):
   state = [(g(icon, text), dict(fg=colour, bold=True)) for n, icon, text, colour in (
     (r["commit"], "commit", many(r["commit"], "commit"), "red"), (r["edit"] + r["new"], "edit", many(r["edit"] + r["new"], "file"), "yellow"),
     (r["stashes"], "stash", many(len(r["stashes"]), "stash", "stashes"), "purple")) if n]
+  state += [(g("half", said), {"fg": "orange", "bold": True}) for said in unfinished(r)]
   if not state:
     state = [(g("ok", "clean"), {"fg": "green"})]
   if r["behind"]:
@@ -271,7 +306,8 @@ def scan(s, w, h):
       c.put(h - 1, 1, "+%d more" % (len(s.found) - n), "fg_mute", italic=True)
       break
     x = c.put(y, x, name, "surface_3" if r is None else "red" if r["error"] or r["commit"] else "yellow" if r["edit"] + r["new"] else
-              "purple" if r["stashes"] else "green", bold=bool(r and (r["n"] or r["error"]))) + 3
+              "purple" if r["stashes"] else "yellow" if r["merge"] else "orange" if unfinished(r) else "green",
+              bold=bool(r and (r["n"] or r["error"]))) + 3
   return c
 
 
@@ -282,7 +318,7 @@ def shortcut(r):
 
 
 def on_wall(r):
-  return bool(r["n"] or r["error"] or r["mine"] or any(b["clear"] for b in r["branches"]))
+  return bool(r["n"] or r["error"] or r["mine"] or unfinished(r) or any(b["clear"] for b in r["branches"]))
 
 
 def split(items, y, x, h, w):
@@ -323,6 +359,11 @@ def detail(s, b):
   return " " + s.g[PULL[p["state"]][1]] if p else "  "
 
 
+def half_mark(s, b):
+  """The first cell of a brick and of a row's letter."""
+  return s.g["half"] if b["doing"] else " "
+
+
 def tile(s, c, r, y, x, h, w):
   hot = s.hot and s.hot[0] == "repo" and s.hot[1] == r["path"]
   c.box(y, x, h, w, "fg" if hot else "red" if r["error"] else "surface_3")
@@ -339,7 +380,7 @@ def tile(s, c, r, y, x, h, w):
     return
   bricks = [ident(b) + (b,) for b in r["bricks"]]
   if r["stashes"]:  # after the bricks that hold work
-    bricks.insert(sum(1 for b in r["bricks"] if b["commit"] or b["edit"] + b["new"]), ("stash", "", None))
+    bricks.insert(sum(1 for b in r["bricks"] if b["commit"] or b["edit"] + b["new"] + b["merge"]), ("stash", "", None))
   per = max(1, (w - 3) // 6)
   tall = 2 if -(-len(bricks) // per) * 2 <= h - 1 else 1
   room = per * ((h - 2 + (tall == 2)) // tall)
@@ -348,7 +389,7 @@ def tile(s, c, r, y, x, h, w):
     colour = "purple" if kind == "stash" else tone(b)
     bg, fg = ("fg", "on_accent") if s.hot == act else (colour or "surface_2", "on_accent" if colour else "fg")
     k = len(r["stashes"])
-    text = " %s%2s " % (s.g["stash"], k if k < 100 else "++") if kind == "stash" else " %s%s " % (s.g[KINDS[b["letter"]]], detail(s, b))
+    text = " %s%2s " % (s.g["stash"], k if k < 100 else "++") if kind == "stash" else "%s%s%s " % (half_mark(s, b), s.g[KINDS[b["letter"]]], detail(s, b))
     c.put(by, bx, text, fg, bg, bold=True, act=act)
     p = b and b["pr"]
     if p and not colour and s.hot != act and not (b["commit"] or b["edit"] + b["new"] or p["checks"]):
@@ -370,8 +411,11 @@ def ledger(s, c, y, h, risky):
       c.fill(y + i, 0, c.w, "surface_2")
     c.area(y + i, 0, 1, c.w, ("repo", r["path"]))
     key = shortcut(r)
-    e = c.put(y + i, 1, cut(r["name"], c.w - 22 - len(key)), "red" if r["error"] else "fg", bold=True)
+    e = c.put(y + i, 1, cut(r["name"], c.w - 22 - len(key) - 2 * bool(unfinished(r))), "red" if r["error"] else "fg", bold=True)
     e = c.put(y + i, e, key, "fg_mute")
+    if unfinished(r):
+      c.put(y + i, e + 1, s.g["half"], "orange", bold=True)
+      e += 2
     if r["ci"] and not r["error"]:
       icon, n, colour = groups(s, r["ci"])[0]
       full = icon + str(n)
@@ -448,7 +492,7 @@ def wall(s, w, h):
       return c
     b = next((b for b in r["bricks"] if ident(b) == s.hot[2:]), None)
     if b:
-      footer(s, c, fh, *about(s, r, b))
+      footer(s, c, fh, *about(s, r, b, w))
       return c
   footer(s, c, fh, *about_repo(s, r))
   return c
@@ -542,7 +586,7 @@ def tree(s, w, h):
       c.put(y, 3, cut(b["subject"], w - 11), "fg" if on else "fg_mute")
       continue
     colour = tone(b)
-    c.put(y, 3, " %s " % s.g[KINDS[b["letter"]]], "on_accent" if colour else "fg", colour or "surface_1", bold=True)
+    c.put(y, 3, "%s%s " % (half_mark(s, b), s.g[KINDS[b["letter"]]]), "on_accent" if colour else "fg", colour or "surface_1", bold=True)
     name = b["name"].split("/", 1)[-1] if b["letter"] != "\u2022" else b["name"]
     e = c.put(y, 7, cut(name, cols["commit"] - 11), bold=on or bool(colour))
     room = cols["commit"] - 5 - e
@@ -568,7 +612,7 @@ def tree(s, w, h):
     for i in range(vh):
       c.put(i + 2, w - 1, "\u2588" if t <= i < t + k else "\u2502", "fg_mute" if t <= i < t + k else "surface_3")
   b = s.current()
-  footer(s, c, fh, *(about(s, r, b) if b else about_repo(s, r)))
+  footer(s, c, fh, *(about(s, r, b, w) if b else about_repo(s, r)))
   return c
 
 

@@ -9,12 +9,13 @@ Counted as work, per clone:
 - your commits that no remote-tracking branch contains, on any branch, detached worktree or bare clone;
 - a merge only when it holds a resolution made by hand, since git can make the others again;
 - edited and new files in every worktree;
+- a merge that is not committed, one per checkout, on top of its files: solved so that nothing differs, it still exists nowhere else;
 - stashes, and the autostash of a rebase that has stopped;
 - the same inside submodules, also those without a checkout, and in clones that lie inside another repo.
 
-Shown, never counted: commits by other people ("not yours"), and files that git ignores, with their size.
+Shown, never counted: commits by other people ("not yours"), files that git ignores, with their size, and a rebase, `am`, cherry-pick, revert or bisect that is not finished, whose commits and files are counted as any others, also the commits a rebase or bisect started from on a detached HEAD. A checkout with any of these, or with a merge to commit, is never green, nor is its branch, also the one a rebase or bisect will return to. This is read from the files git keeps in the checkout's git dir, so it costs no further git process.
 
-Not seen, so mind these: tags that were never pushed, a merge conflict solved by taking one side whole, clones in an ignored folder you may not read, files marked `assume-unchanged` or `skip-worktree`, and what somebody did to the remote since the last fetch. A remote is taken at its word, even when it is a folder on the same disk.
+Not seen, so mind these: tags that were never pushed, a committed merge whose conflict was solved by taking one side whole, clones in an ignored folder you may not read, files marked `assume-unchanged` or `skip-worktree`, and what somebody did to the remote since the last fetch. A remote is taken at its word, even when it is a folder on the same disk.
 
 A branch whose tip is the head of a pull request that GitHub merged into a trunk (the default branch, or `main`, `master`, `develop`, `dev` or `trunk` while origin has that branch) is safe, whatever git thinks: after a squash merge the commits themselves are nowhere on the remote. The tip must match exactly. A merge into any other branch is shown and proves nothing, since that branch may be thrown away with them.
 

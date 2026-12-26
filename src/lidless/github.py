@@ -268,5 +268,5 @@ def apply(r, data, counts):
     if b["oid"] in safe:
       b["merged"] = next((p for p in at if _proof(r, data, p)), safe[b["oid"]])
       b["commit"] = b["other"] = 0
-      b["clear"] = not b["files"] and name not in repos.TRUNK
+      b["clear"] = not b["files"] and not b["held"] and name not in repos.TRUNK
   repos.tally(r)

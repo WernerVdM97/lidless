@@ -23,7 +23,7 @@ Prints one line, or nothing with `--quiet` (`-q`).
 | Exit status | Means |
 | --- | --- |
 | 0 | everything is on a remote |
-| 1 | work exists only on this machine |
+| 1 | work exists only on this machine, a merge that is not committed included |
 | 2 | it could not tell: a repo that cannot be read, no repos at all, or a wrong option |
 
 `check` and `ls` agree with the dashboard: a branch GitHub said was merged into a trunk (the default branch, or a trunk name that origin has), at any time in the last week, stays safe while its tip is the one that was merged, also without `gh`. Once GitHub says the repo is gone, that proof goes too.
@@ -34,7 +34,7 @@ lidless check -q ~/code || echo "not yet"
 
 ## ls
 
-One line per repo that needs attention; `--all` adds the clean ones. `--json` prints every repo:
+One line per repo that needs attention; `--all` adds the clean ones. After the numbers a line says what was started and not finished: `merge not committed`, `rebase not finished`, `am not finished`, `cherry-pick not finished`, `revert not finished`, `bisect running`. `--json` prints every repo:
 
 ```json
 {
@@ -42,16 +42,16 @@ One line per repo that needs attention; `--all` adds the clean ones. `--json` pr
   "repos": [
     {
       "name": "po-tay-toes", "path": "/home/sam/code/po-tay-toes", "web": "https://github.com/fellowship/po-tay-toes",
-      "commit": 3, "edit": 0, "new": 0, "stashes": 0, "other": 0, "behind": 0, "fetched": 1766430000, "error": "",
+      "commit": 3, "edit": 0, "new": 0, "merge": 0, "stashes": 0, "other": 0, "behind": 0, "fetched": 1766430000, "error": "",
       "items": [
-        {"kind": "branch", "name": "feature/stew", "commit": 3, "edit": 0, "new": 0, "other": 0, "behind": 0, "subject": "Boil them"}
+        {"kind": "branch", "name": "feature/stew", "commit": 3, "edit": 0, "new": 0, "doing": "", "other": 0, "behind": 0, "subject": "Boil them"}
       ]
     }
   ]
 }
 ```
 
-`commit` counts your commits on no remote, `other` those that are not yours, `edit` changed files, `new` untracked ones. `fetched` is a Unix time, or `null` for never. `items` lists the branches and detached worktrees that hold commits or files.
+`commit` counts your commits on no remote, `other` those that are not yours, `edit` changed files, `new` untracked ones, `merge` checkouts with a merge that is not committed. `doing` is `""`, `merge`, `rebase`, `am`, `cherry-pick`, `revert` or `bisect`. `fetched` is a Unix time, or `null` for never. `items` lists the branches and detached worktrees that hold commits or files, or have something unfinished.
 
 ## Keys
 
@@ -83,7 +83,7 @@ A brick is a branch, or a worktree without one. Its first mark is the kind, take
 | --- | --- |
 | `F` `H` `B` `R` `L` `C` | feature, hotfix, bugfix, review, release, chore |
 | `M` `D` | main, master or trunk; develop or dev |
-| `W` | a worktree; on the wall one without a branch |
+| `W` | a worktree; on the wall one without a branch, or one whose detached rebase or bisect left commits behind |
 | `•` | any other name |
 
 Its second mark is the number of commits or files that are only here. Without any it is about the pull request: the checks of an open one, as the worst group and its count (`+` from ten on), else the state.
@@ -91,7 +91,7 @@ Its second mark is the number of commits or files that are only here. Without an
 | Colour | Means |
 | --- | --- |
 | red | commits on no remote; the number counts them |
-| yellow | files that are not committed |
+| yellow | files or a merge that are not committed |
 | purple | stashes |
 | green | merged into a trunk with nothing left to lose: can be deleted |
 | grey | nothing to do |
@@ -113,3 +113,5 @@ Its second mark is the number of commits or files that are only here. Without an
 | skipped | `-` | grey |
 
 An item's footer and its line on a repo's page show every group, such as `✗1 ✓4`; where there is no room, and beside a repo's name, only the worst. On a very narrow page a line drops that too when it would push out the branch names; the footer still has it.
+
+A `!` before the letter says that a merge, rebase, cherry-pick, revert or bisect is not finished in its checkout. The footer names it and what ends it.

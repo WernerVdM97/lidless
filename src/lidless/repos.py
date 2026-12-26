@@ -12,7 +12,8 @@ worktrees lie about. The dict `scan` fills:
   branches trees stashes              items, see `scan`
   remotes remote                      how many are set up, and whether one was ever heard from
   origin                              {branch: tip} of origin (or the first remote), as of the last fetch
-  commit edit new n                   what is only on this machine; n adds the stashes
+  commit edit new merge n             what is only on this machine, merge counts the checkouts with a merge
+                                      not committed; n adds those and the stashes
   other                               commits on no remote by somebody else, or merges git made alone
   behind fetched                      as of the last fetch, which lidless never does itself
   ignored                             [(bytes, path)], None until `sizes` has run
@@ -38,6 +39,7 @@ _LOCAL = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_O
 _ALWAYS = ("-c", "core.fsmonitor=false", "-c", "log.showSignature=false", "-c", "log.mailmap=false")
 SKIP = {"node_modules", ".git", ".cache", ".Trash"}
 TRUNK = {"main", "master", "develop", "dev", "trunk"}
+_OID = re.compile(r"[0-9a-f]{40}([0-9a-f]{24})?")
 LETTER = {"feature": "F", "feat": "F", "hotfix": "H", "bugfix": "B", "fix": "B", "review": "R",
           "release": "L", "chore": "C"}
 
@@ -247,16 +249,110 @@ def unpushed(r, *revs):
 
 def new_repo(path, error="", name="", nested=False):
   return {"path": path, "name": name or os.path.basename(path), "nested": nested, "key": "", "owner": "", "repo": "", "host": "", "web": "",
-          "branches": [], "trees": [], "stashes": [], "bricks": [], "commit": 0, "edit": 0, "new": 0, "n": 0, "other": 0,
+          "branches": [], "trees": [], "stashes": [], "bricks": [], "commit": 0, "edit": 0, "new": 0, "merge": 0, "n": 0, "other": 0,
           "behind": 0, "fetched": None, "remotes": 0, "remote": False, "me": [], "ignored": None, "origin": {}, "ci": {}, "prs": 0, "mine": [],
           "fail": 0, "error": error}
 
 
 def _item(kind, name, **k):
   out = {"kind": kind, "name": name, "letter": "", "oid": "", "ts": 0, "subject": "", "commit": 0, "other": 0, "edit": 0, "new": 0,
-         "files": [], "behind": 0, "up": False, "tree": "", "path": "", "branch": "", "clear": False, "pr": None, "merged": None}
+         "files": [], "behind": 0, "up": False, "tree": "", "path": "", "branch": "", "clear": False, "pr": None, "merged": None,
+         # not finished: the word, a merge to commit, what a rebase is about, and whether that bars it from going
+         # came: the ids a rebase or bisect started from
+         "doing": "", "merge": 0, "rebasing": "", "step": "", "held": False, "came": []}
   out.update(k)
   return out
+
+
+# not finished ----------------------------------------------------------
+def _there(path):
+  try:
+    os.lstat(path)
+    return True
+  except (FileNotFoundError, NotADirectoryError):
+    return False
+  except OSError as e:
+    raise GitError("cannot read %s: %s" % (path, e.strerror))
+
+
+def _state(path):
+  """The start of one of git's state files, "" when there is none."""
+  try:
+    with open(path, encoding="utf-8", errors="surrogateescape") as f:
+      return f.read(4096).strip()
+  except (FileNotFoundError, NotADirectoryError):
+    return ""
+  except OSError as e:
+    raise GitError("cannot read %s: %s" % (path, e.strerror))
+
+
+def _gitdir(d):
+  """The git dir of a checkout; d itself when it is one."""
+  dot = os.path.join(d, ".git")
+  if os.path.isdir(dot):
+    return dot
+  text = _state(dot)
+  return os.path.join(d, text[len("gitdir:"):].strip()) if text.startswith("gitdir:") else d
+
+
+def _oid(path, text):
+  """An id as git writes it in a state file. Anything else may hide commits, so it is an error."""
+  if not _OID.fullmatch(text):
+    raise GitError("cannot make sense of %s" % path)
+  return text
+
+
+def _revs(oids):
+  """For rev-list, which would count nothing for an id that is not of a commit, and say nothing."""
+  return sorted({o + "^{commit}" for o in oids})
+
+
+def unfinished(gitdir, branches):
+  """(fields of the item, branches it holds, ids started from without a branch) for what was started
+  in this checkout and not finished. Of two at once the outer one gives the word, but a merge to
+  commit is counted all the same."""
+  at = lambda name: os.path.join(gitdir, name)
+  has = lambda name: _there(at(name))
+  doing, rebasing, step, held, came, loose = "", "", "", set(), [], []
+  merge = int(has("MERGE_HEAD"))
+  for folder, now, end in (("rebase-merge", "msgnum", "end"), ("rebase-apply", "next", "last")):
+    if has(folder):
+      doing = "am" if has(folder + "/applying") else "rebase"
+      name = _state(at(folder + "/head-name"))
+      rebasing = name[len("refs/heads/"):] if name.startswith("refs/heads/") else ""
+      n, of = _state(at(folder + "/" + now)), _state(at(folder + "/" + end))
+      step = "%s of %s" % (n, of) if n.isdigit() and of.isdigit() else ""
+      held.add(rebasing)
+      orig = _state(at(folder + "/orig-head"))
+      if orig or doing == "rebase" and not rebasing:  # am writes none
+        came.append(_oid(at(folder + "/orig-head"), orig))
+        loose += [] if rebasing else came
+      break
+  if has("BISECT_LOG"):
+    doing = doing or "bisect"
+    start = _state(at("BISECT_START"))
+    if start in branches:
+      held.add(start)
+    else:  # started from a detached HEAD, which only this file may still name
+      loose.append(_oid(at("BISECT_START"), start))
+      came.append(loose[-1])
+  if not doing:
+    doing = "merge" if merge else "cherry-pick" if has("CHERRY_PICK_HEAD") else "revert" if has("REVERT_HEAD") else ""
+  if not doing:  # between two picks of a series only this is left
+    todo = _state(at("sequencer/todo")).split()
+    doing = ("revert" if todo[0] == "revert" else "cherry-pick") if todo else ""
+  return {"doing": doing, "merge": merge, "rebasing": rebasing, "step": step, "held": bool(doing), "came": came}, held - {""}, loose
+
+
+def _join(b, t, state):
+  """A branch takes what its checkouts hold: `worktree add --force` can give it two."""
+  for k in ("files", "edit", "new"):
+    b[k] = b[k] + t[k]
+  b["merge"] += state["merge"]
+  if not b["doing"]:
+    b.update((k, state[k]) for k in ("doing", "rebasing", "step"))
+  b["held"], b["came"] = b["held"] or state["held"], b["came"] + state["came"]
+  b["clear"] = b["clear"] and not t["files"]
 
 
 def scan(found, emails=()):
@@ -312,14 +408,24 @@ def _scan(r, emails):
                                # checked out means in use, or only just made
                                clear=ref in merged and name not in TRUNK and not own + other and (not tree or bare and tree == p)))
 
+  held = set()  # branches a rebase or bisect will return to, while their checkout is detached
+  names = {b["name"] for b in r["branches"]}
   for i, block in enumerate(git(p, "worktree", "list", "--porcelain").strip().split("\n\n")):
     kv = dict((line.split(" ", 1) + [""])[:2] for line in block.split("\n"))
     d = p if i == 0 else kv.get("worktree", "")
     if "bare" in kv or i == 0 and _module(p):  # no checkout, but its HEAD may stand on a commit of its own
-      oid = "" if maybe(p, "symbolic-ref", "--quiet", "HEAD") else maybe(p, "rev-parse", "--verify", "--quiet", "HEAD")
-      if oid:
-        own, other = unpushed(r, oid)
-        r["trees"].append(_item("tree", "HEAD", letter="W", oid=oid, commit=own, other=other))
+      ref = maybe(p, "symbolic-ref", "--quiet", "HEAD")
+      oid = "" if ref else maybe(p, "rev-parse", "--verify", "--quiet", "HEAD")
+      # a submodule keeps what it had started when its checkout goes
+      state, hold, loose = unfinished(p, names) if "bare" not in kv else ({}, set(), [])
+      held |= hold
+      if oid or state.get("doing"):
+        own, other = unpushed(r, *_revs(loose + ([oid] if oid else [])))
+        branch = ref[len("refs/heads/"):]
+        r["trees"].append(_item("tree", "HEAD", letter="W", oid=oid, branch=branch, commit=own, other=other, **state))
+        for b in r["branches"]:
+          if b["name"] == branch:
+            b.update(state)
       continue
     if i and not os.path.exists(os.path.join(d, ".git")):
       # moved by hand, so its files are somewhere unseen; its commits are still here to count
@@ -328,18 +434,27 @@ def _scan(r, emails):
       continue
     files, branch = changes(d), kv.get("branch", "")[len("refs/heads/"):]
     oid = kv.get("HEAD", "").strip("0") and kv["HEAD"]
+    state, hold, loose = unfinished(_gitdir(d), names)
+    held |= hold
     ts, _, subject = maybe(d, "log", "-1", "--format=%ct%x00%s").partition("\0")
-    own, other = unpushed(r, oid) if oid and not branch else (0, 0)
+    revs = _revs(loose + ([oid] if oid and not branch else []))
+    if branch and loose and oid:  # what the branch holds is on its own brick
+      revs.append("^" + oid)
+    own, other = unpushed(r, *revs)
     t = _item("tree", os.path.basename(d), letter="W", path=d, branch=branch, oid=oid, ts=int(ts or 0), subject=subject, files=files,
-              edit=sum(k == "edit" for k, _ in files), new=sum(k == "new" for k, _ in files), commit=own, other=other)
+              edit=sum(k == "edit" for k, _ in files), new=sum(k == "new" for k, _ in files), commit=own, other=other, **state)
     r["trees"].append(t)
     for b in r["branches"]:
       if b["name"] == branch:
-        b.update(edit=t["edit"], new=t["new"], files=files, clear=b["clear"] and not files)
+        _join(b, t, state)
         break
     else:
       if branch:  # checked out but without a commit yet
-        r["branches"].append(_item("branch", branch, letter=letter(branch), tree=d, files=files, edit=t["edit"], new=t["new"]))
+        r["branches"].append(_item("branch", branch, letter=letter(branch), tree=d, files=files, edit=t["edit"], new=t["new"], **state))
+
+  for b in r["branches"]:
+    if b["name"] in held or b["held"]:
+      b.update(held=True, clear=False)
 
   # `git stash list` wants a work tree and fails in a bare clone, the reflog does not
   if git(p, "for-each-ref", "refs/stash"):
@@ -377,7 +492,9 @@ def _fetched(common, dirs):
 
 def count(r, safe=()):
   """Commits on no remote over the whole clone. One held by a branch and three worktrees is one commit."""
-  return unpushed(r, *sorted({i["oid"] for i in r["branches"] + r["trees"] if i["oid"] and i["oid"] not in safe}))
+  items = r["branches"] + r["trees"]
+  tips = {i["oid"] for i in items if i["oid"]}.union(*(i["came"] for i in items))
+  return unpushed(r, *_revs(tips - set(safe)))
 
 
 def keep(r):
@@ -389,15 +506,16 @@ def keep(r):
 
 def tally(r):
   """The sums and the order that follow from the items. Runs again when GitHub has answered."""
-  r["edit"], r["new"] = (sum(t[k] for t in r["trees"]) for k in ("edit", "new"))
-  r["n"] = r["commit"] + r["edit"] + r["new"] + len(r["stashes"])
+  r["edit"], r["new"], r["merge"] = (sum(t[k] for t in r["trees"]) for k in ("edit", "new", "merge"))
+  r["n"] = r["commit"] + r["edit"] + r["new"] + r["merge"] + len(r["stashes"])
   # new lists: another thread may be reading these, and a list is empty while it is sorted in place
   r["branches"], r["trees"] = sorted(r["branches"], key=urgency), sorted(r["trees"], key=urgency)
-  r["bricks"] = sorted(r["branches"] + [t for t in r["trees"] if not t["branch"]], key=urgency)
+  # a checkout with a branch holds commits of its own only when a detached start left them behind
+  r["bricks"] = sorted(r["branches"] + [t for t in r["trees"] if not t["branch"] or t["commit"]], key=urgency)
 
 
 def urgency(b):
-  return -bool(b["commit"]), -bool(b["edit"] + b["new"]), -b["clear"], -b["ts"]
+  return -bool(b["commit"]), -bool(b["edit"] + b["new"] + b["merge"]), -b["clear"], -b["ts"]
 
 
 # ignored files ---------------------------------------------------------
@@ -459,7 +577,8 @@ def each(fn, items, workers=12):
 
 def order(rs):
   """Work first. A submodule only counts when there is something to see."""
-  return sorted((r for r in rs if r["n"] or r["error"] or not r["nested"]), key=lambda r: (-bool(r["error"]), -r["n"], r["name"].lower()))
+  return sorted((r for r in rs if r["n"] or r["error"] or not r["nested"] or any(t["doing"] for t in r["trees"])),
+                key=lambda r: (-bool(r["error"]), -r["n"], r["name"].lower()))
 
 
 def load(roots, depth=4, emails=(), skip=()):
