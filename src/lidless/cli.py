@@ -75,7 +75,9 @@ def look(where, conf, use_github):
   rs = repos.load(where, conf.number("depth"), conf.items("emails"), conf.items("skip"))
   doubt = [r for r in rs if r["commit"]]
   if use_github and conf.flag("github") and doubt:
-    for path, data in github.fetch(doubt).items():
+    said = github.known(doubt)  # as on the wall: an old answer proves a merge as well as a new one
+    said.update(github.fetch(doubt))
+    for path, data in said.items():
       r = next(r for r in doubt if r["path"] == path)
       try:
         github.apply(r, data, github.recount(r, data))

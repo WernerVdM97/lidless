@@ -12,7 +12,7 @@ Without `DIR` it takes the `roots` [setting](configuration.md), else the current
 | Option | Does |
 | --- | --- |
 | `--depth N` | how many folders deep to look, 4 by default |
-| `--no-github` | do not ask GitHub |
+| `--no-github` | do not ask GitHub, nor use what it said before |
 | `--tier nerd\|plain` | glyphs; by default plain under 63 columns |
 | `--version`, `--help` | |
 
@@ -25,6 +25,8 @@ Prints one line, or nothing with `--quiet` (`-q`).
 | 0 | everything is on a remote |
 | 1 | work exists only on this machine |
 | 2 | it could not tell: a repo that cannot be read, no repos at all, or a wrong option |
+
+`check` and `ls` agree with the dashboard: a branch GitHub said was merged, at any time in the last week, stays safe while its tip is the one that was merged, also without `gh`. Once GitHub says the repo is gone, that proof goes too.
 
 ```sh
 lidless check -q ~/code || echo "not yet"

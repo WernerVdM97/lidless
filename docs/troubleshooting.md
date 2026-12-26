@@ -6,7 +6,7 @@ Start with `lidless doctor`.
 - `unsafe repository` or `dubious ownership`: git refuses folders that belong to somebody else. Run the `git config --global --add safe.directory` line it suggests, if you trust the folder.
 - "worktree is gone or moved": you moved a worktree by hand. `git worktree repair <new path>` in the repo reconnects it; if it is really gone, `git worktree prune`.
 - Pushed work still shows red: the clone does not know yet. `git fetch`, then <kbd>Ctrl</kbd> <kbd>r</kbd>.
-- A merged branch still shows red: its tip is not the commit that was merged, so something on it was not. Without `gh` every squash-merged branch whose remote is gone looks like this; check `lidless doctor`.
+- A merged branch still shows red: its tip is not the commit that was merged, so something on it was not. Without `gh`, and with no answer from GitHub in the last week, every squash-merged branch whose remote is gone looks like this; check `lidless doctor`.
 - Somebody else's commits show as mine, or mine as "not yours": set `emails` to the other addresses you commit with.
 - Boxes or question marks instead of icons: no Nerd Font in this terminal. `--tier plain`, or `tier=plain` in the settings.
 - Links do not click: the terminal must support OSC 8. Inside tmux 3.4 or later add `set -as terminal-features ",*:hyperlinks"` to `tmux.conf`. <kbd>Enter</kbd> works everywhere.

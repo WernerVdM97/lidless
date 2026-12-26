@@ -30,6 +30,7 @@ def repo(name, branches=None, trees=(), stashes=0, error="", **k):
   r["edit"], r["new"] = (sum(b[n] for b in r["branches"]) or r[n] for n in ("edit", "new"))
   r["n"] = r["commit"] + r["edit"] + r["new"] + len(r["stashes"])
   r.update(k)
+  repos.keep(r)
   return r
 
 

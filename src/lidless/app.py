@@ -93,7 +93,7 @@ class App:
       for _, r in repos.each(lambda f: repos.scan(f, emails), found):
         rs.append(r)
         post("scanned", r)
-      post("done")
+      post("done", self._known(rs) if self.use_github else {})
       if self.use_github:
         threading.Thread(target=self._ask_github, args=(post, rs, fresh), daemon=True).start()
       for r, got in repos.each(repos.sizes, rs, 4):
@@ -102,12 +102,28 @@ class App:
       post("failed", "%s: %s" % (type(e).__name__, e))
 
   @staticmethod
+  def _known(rs):
+    """{path: (data, counts)} of what GitHub said before, so that the first frame has it."""
+    try:
+      said = github.known(rs)
+
+      def count(r):
+        try:
+          return said[r["path"]], github.recount(r, said[r["path"]])
+        except Exception:  # this repo shows without
+          return None
+
+      return {r["path"]: got for r, got in repos.each(count, [r for r in rs if r["path"] in said]) if got}
+    except Exception:  # an odd cache must not stop the wall
+      return {}
+
+  @staticmethod
   def _ask_github(post, rs, fresh):
     try:
-      for got in (github.known(rs), github.fetch(rs, fresh)):  # what was known shows at once
-        for r in rs:
-          if r["path"] in got:
-            post("github", r["path"], got[r["path"]], github.recount(r, got[r["path"]]))
+      got = github.fetch(rs, fresh)
+      for r in rs:
+        if r["path"] in got:
+          post("github", r["path"], got[r["path"]], github.recount(r, got[r["path"]]))
     except Exception:
       post("note", "GitHub did not answer")
 
@@ -128,9 +144,16 @@ class App:
     self.s.partial[r["path"]] = r
     self.s.scanned += 1
 
-  def _done(self):
+  def _done(self, known=None):
     s = self.s
     old = {r["path"]: r for r in s.repos}
+    for path, r in s.partial.items():
+      was = old.get(path)
+      if was:  # what GitHub said stands until it speaks again
+        for k in ("ci", "prs", "mine", "fail"):
+          r[k] = was[k]
+      if known and path in known:
+        github.apply(r, *known[path])  # before the order, which follows the counts
     s.repos = repos.order(s.partial.values())
     taken = {old[r["path"]]["key"] for r in s.repos if r["path"] in old}
     free = [k for k in KEYS if k not in taken]
@@ -138,8 +161,6 @@ class App:
       was = old.get(r["path"])
       if was:  # a repo keeps its letter, and shows the old sizes until the new ones are in
         r["key"], r["ignored"] = was["key"], was["ignored"]
-        for k in ("ci", "prs", "mine", "fail"):
-          r[k] = was[k]
       if not r["key"] and free:
         r["key"] = free.pop(0)
     s.busy, s.seen, s.partial = False, s.now, {}

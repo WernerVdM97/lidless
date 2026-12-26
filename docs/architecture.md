@@ -24,12 +24,13 @@ What cannot be read is an error, and an error is never "safe".
 
 ```
 repos.py   git, read only      -> one dict per clone
-github.py  gh api graphql      -> pull requests, checks, merged tips; cached 10 minutes
+github.py  gh api graphql      -> pull requests, checks, merged tips; cached 10 minutes, shown for a week
 views.py   dicts               -> a grid of cells, with what each cell does when clicked
 app.py     threads and keys    -> cli.py runs it, or prints the same as text
 ```
 
 - Threads read git and GitHub and post messages. One thread applies them and draws, so no frame shows a half-read repo.
+- The first frame after a scan already holds what GitHub said last time, up to a week old, so a slow or missing `gh` does not repaint the wall or grey it out. A branch that has moved since GitHub was asked keeps its pull request but shows no checks, `main` and `dev` like any other, and a merged one counts only while its tip is the one that was merged. `check` and `ls` start from the same answers, so that they and the wall agree on what is safe when `gh` cannot be asked. Every answer starts again from what the scan found, so a later one can take a green back.
 - git runs with `GIT_OPTIONAL_LOCKS=0`, so not even the index is refreshed, with no prompt and no network protocol allowed. `core.fsmonitor` is off. git still runs the clean filters a repo is configured with, as in any `git status`.
 - Names, subjects and paths are other people's text: control characters, bidi marks and odd links are removed before they reach the terminal.
 - The palette is read again for every frame, which is why a theme change shows at once. Only changed rows are written, so it is light over SSH.

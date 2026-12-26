@@ -9,7 +9,7 @@ import unittest
 from unittest import mock
 
 import lidless
-from lidless import cli, repos
+from lidless import cli, github, repos
 
 from .fake import answer, gh
 from .world import World
@@ -87,6 +87,26 @@ class Check(Case):
       self.assertEqual(self.run_cli("check", "--no-github", self.at)[0], 1)
       self.assertFalse(os.path.exists(log))
       self.assertEqual(self.run_cli("check", self.at)[0], 0)
+
+  def test_an_old_answer_proves_a_merge_without_gh(self):
+    self.clone("app")
+    self.git("app", "checkout", "-q", "-b", "done")
+    oid = self.commit("app")
+    command, _ = gh(self.top, {"data": {"r0": answer(merged={0: (7, oid)})}})
+    with mock.patch.dict(os.environ, LIDLESS_GH=command, XDG_CACHE_HOME=os.path.join(self.top, "cache")):
+      self.run_cli("check", self.at)
+      with open(github.cache_path()) as f:
+        cache = json.load(f)
+      for c in cache["repos"].values():
+        c["at"] -= 3600
+      with open(github.cache_path(), "w") as f:
+        json.dump(cache, f)
+      os.environ["LIDLESS_GH"] = "/nowhere/gh"
+      self.assertEqual(self.run_cli("check", self.at)[0], 0)
+      self.assertTrue(json.loads(self.run_cli("ls", "--json", self.at)[1])["safe"])
+      self.assertEqual(self.run_cli("check", "--no-github", self.at)[0], 1)
+      self.commit("app", "b")
+      self.assertEqual(self.run_cli("check", self.at)[0], 1)
 
 
 class List(Case):

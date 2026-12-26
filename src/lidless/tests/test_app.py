@@ -1,4 +1,5 @@
 import fcntl
+import json
 import os
 import pty
 import re
@@ -12,10 +13,10 @@ import time
 import unittest
 from unittest import mock
 
-from lidless import config, views
+from lidless import config, github, repos, views
 from lidless.app import KEYS, App
 
-from .fake import answer, branch, gh, repo, tree
+from .fake import answer, branch, gh, pr, repo, tree
 from .world import World
 
 BIN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "bin", "lidless")
@@ -91,6 +92,167 @@ class Refresh(Case):
       self.app._work(1, False)
     with self.assertRaisesRegex(RuntimeError, "bug"):
       self.app.pump()
+
+
+class Cached(World):
+  """What GitHub said last time is on the first frame, with no `github` message handled."""
+
+  def setUp(self):
+    super().setUp()
+    for p in (mock.patch.dict(os.environ, XDG_CACHE_HOME=os.path.join(self.top, "cache"), LIDLESS_GH="/nowhere/gh"),
+              mock.patch.object(App, "_ask_github")):
+      p.start()
+      self.addCleanup(p.stop)
+    self.app = App([self.at], config.Settings(), "nerd")
+    self.tip = self.work("app")
+
+  def work(self, name):
+    self.clone(name)
+    self.git(name, "checkout", "-q", "-b", "feature/x")
+    oid = self.commit(name)
+    self.git(name, "checkout", "-q", "main")
+    return oid
+
+  def remember(self, *answers):
+    """Ask once, so that the cache holds these answers, one per repo in name order."""
+    command, _ = gh(self.top, {"data": {"r%d" % i: a for i, a in enumerate(answers)}})
+    with mock.patch.dict(os.environ, LIDLESS_GH=command):
+      github.fetch(repos.load([self.at]), fresh=True)
+
+  def scan(self, app=None):
+    app = app or self.app
+    app.run_id += 1
+    app._work(app.run_id, True)
+    app.pump()
+
+  def look(self, name="app"):
+    """(commits of the repo, the branch)"""
+    r = next(r for r in self.app.s.repos if r["name"] == name)
+    return r["commit"], next(b for b in r["branches"] if b["name"] == "feature/x")
+
+  def move(self, name="app"):
+    self.git(name, "checkout", "-q", "feature/x")
+    self.commit(name, "b")
+    self.git(name, "checkout", "-q", "main")
+
+  def test_the_first_frame_has_it_and_so_does_the_one_after_ctrl_r(self):
+    self.remember(answer(merged={0: (7, self.tip)}))
+    for _ in range(2):
+      self.scan()
+      commits, b = self.look()
+      self.assertEqual((commits, views.tone(b), b["merged"]["number"]), (0, "green", 7))
+
+  def test_a_branch_that_moved_after_its_merge_is_not_green(self):
+    self.remember(answer(merged={0: (7, self.tip)}))
+    self.move()
+    self.scan()
+    commits, b = self.look()
+    self.assertEqual((commits, b["commit"], views.tone(b), b["merged"]), (2, 2, "red", None))
+
+  def test_checks_of_a_moved_branch_are_blank(self):
+    self.remember(answer([pr(1, "feature/x"), pr(2, "gone", state="FAILURE")]))
+    self.scan()
+    self.assertEqual(self.look()[1]["pr"]["ci"], "SUCCESS")
+    self.move()
+    self.scan()
+    r = self.app.s.repos[0]
+    self.assertEqual((self.look()[1]["pr"]["number"], self.look()[1]["pr"]["ci"]), (1, ""))
+    self.assertEqual((len(r["mine"]), r["fail"]), (2, 1))
+
+  def pr_from_dev(self, state):
+    """GitHub answered once about a pull request from dev, and `gh` fails from then on."""
+    self.git("app", "branch", "dev")
+    self.remember(answer([pr(1, "dev", state=state)]))
+
+  def dev(self):
+    """(check of the pull request from dev, checks that failed)"""
+    self.scan()
+    r = self.app.s.repos[0]
+    return next(b for b in r["branches"] if b["name"] == "dev")["pr"]["ci"], r["fail"]
+
+  def move_dev(self):
+    self.git("app", "checkout", "-q", "dev")
+    self.commit("app", "b")
+    self.git("app", "checkout", "-q", "main")
+
+  def test_a_failing_check_from_a_trunk_name_stays(self):
+    self.pr_from_dev("FAILURE")
+    for _ in range(2):
+      self.assertEqual(self.dev(), ("FAILURE", 1))
+
+  def test_a_passing_check_goes_once_the_trunk_name_has_moved(self):
+    self.pr_from_dev("SUCCESS")
+    self.assertEqual(self.dev(), ("SUCCESS", 0))
+    self.move_dev()
+    self.assertEqual(self.dev(), ("", 0))
+
+  def test_an_entry_without_the_tips_counts_trunk_as_moved(self):
+    self.pr_from_dev("SUCCESS")
+    with open(github.cache_path()) as f:
+      cache = json.load(f)
+    for c in cache["repos"].values():
+      c.pop("tips", None)
+    with open(github.cache_path(), "w") as f:
+      json.dump(cache, f)
+    self.assertEqual(self.dev(), ("", 0))
+    self.assertEqual(self.look()[0], 1)  # the rest of the entry is used
+
+  def test_a_failure_on_a_moved_branch_is_not_counted(self):
+    self.remember(answer([pr(1, "feature/x", state="FAILURE")]))
+    self.move()
+    self.scan()
+    self.assertEqual((len(self.app.s.repos[0]["mine"]), self.app.s.repos[0]["fail"]), (1, 0))
+
+  def test_an_odd_entry_or_a_failing_count_only_costs_that_repo(self):
+    tips = {n: self.work(n) for n in ("bad", "odd")}
+    tips["app"] = self.tip
+    self.remember(*(answer(merged={0: (7, tips[n])}) for n in ("app", "bad", "odd")))
+    with open(github.cache_path()) as f:
+      cache = json.load(f)
+    next(c for p, c in cache["repos"].items() if p.endswith("odd"))["data"] = {"ci": "NEW", "merged": []}
+    cache["repos"]["/code/junk"] = 5
+    with open(github.cache_path(), "w") as f:
+      json.dump(cache, f)
+    count = github.recount
+
+    def recount(r, data):
+      if r["name"] == "bad":
+        raise repos.GitError("no")
+      return count(r, data)
+
+    with mock.patch("lidless.github.recount", recount):
+      self.scan()
+    self.assertEqual({n: self.look(n)[0] for n in tips}, {"app": 0, "bad": 1, "odd": 1})
+
+  def test_a_damaged_cache_file_shows_the_scan(self):
+    self.remember(answer(merged={0: (7, self.tip)}))
+    for text in ("", "[]", "{" * 100000, '{"shape": 1, "repos": []}'):
+      with open(github.cache_path(), "w") as f:
+        f.write(text)
+      self.scan()
+      self.assertEqual(self.look()[0], 1, text[:20])
+
+  def test_without_github_the_cache_is_not_used(self):
+    self.remember(answer(merged={0: (7, self.tip)}))
+    for app in (App([self.at], config.Settings(), "nerd", False), App([self.at], config.Settings({"github": "0"}), "nerd")):
+      self.app = app
+      self.scan()
+      self.assertEqual(self.look()[0], 1)
+
+
+class Order(Case):
+  def test_the_answer_decides_the_order_and_wins_over_the_last_scan(self):
+    def scan():
+      return repo("a", [branch("x", commit=3)]), repo("b", [branch("x", commit=1)])
+
+    self.load(*scan())
+    self.s.repos[0].update(ci="FAILURE", fail=1)
+    rs = scan()
+    for r in rs:
+      self.send("scanned", r)
+    data = {"ci": "SUCCESS", "prs": 0, "open": [], "merged": {"x": {"number": 7, "url": "https://example.com/7", "oid": "x"}}}
+    self.send("done", {"/code/a": (data, (0, 0))})
+    self.assertEqual([(r["name"], r["commit"], r["ci"], r["fail"]) for r in self.s.repos], [("b", 1, "", 0), ("a", 0, "SUCCESS", 0)])
 
 
 class Input(Case):

@@ -16,6 +16,7 @@ worktrees lie about. The dict `scan` fills:
   behind fetched                      as of the last fetch, which lidless never does itself
   ignored                             [(bytes, path)], None until `sizes` has run
   ci prs mine fail                    from github.py
+  scanned                             what `keep` saved, of the repo and of each branch
   error                               why it could not be read, or ""
 """
 import glob
@@ -265,6 +266,7 @@ def scan(found, emails=()):
       _scan(r, emails)
     except Exception as e:  # whatever it was, this repo has not been read
       r["error"] = str(e) if isinstance(e, GitError) else "%s: %s" % (type(e).__name__, e)
+  keep(r)
   tally(r)
   return r
 
@@ -371,6 +373,13 @@ def _fetched(common, dirs):
 def count(r, safe=()):
   """Commits on no remote over the whole clone. One held by a branch and three worktrees is one commit."""
   return unpushed(r, *sorted({i["oid"] for i in r["branches"] + r["trees"] if i["oid"] and i["oid"] not in safe}))
+
+
+def keep(r):
+  """Save what the scan found: every answer from GitHub starts from it, so a later one can take it back."""
+  r["scanned"] = r["commit"], r["other"]
+  for b in r["branches"]:
+    b["scanned"] = b["commit"], b["other"], b["clear"]
 
 
 def tally(r):
