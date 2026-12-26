@@ -110,8 +110,8 @@ def look(b):
 
 
 def sprout(b):
-  """Is it shown as a brand new branch? What GitHub knows of it wins."""
-  return bool(b.get("fresh")) and not (b["merged"] or b["pr"])
+  """Is it shown as a brand new branch? What GitHub knows of it wins, and so do commits that only it counts."""
+  return bool(b.get("fresh")) and not (b["merged"] or b["pr"] or b["commit"] or b["other"])
 
 
 def all_proving(r):

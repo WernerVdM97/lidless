@@ -8,7 +8,7 @@ from lidless import config, repos, views
 from lidless.app import App
 
 from .fake import NOW, branch, repo, state
-from .test_counting import settle
+from .test_counting import said, settle
 from .test_repos import Case
 from .world import sh
 
@@ -155,6 +155,33 @@ class Fresh(Case):
     self.git("app", "reset", "-q", "--hard", "main")
     self.assertFalse(self.fresh())
 
+  def test_a_reflog_that_misses_the_last_move(self):
+    self.git("app", "switch", "-q", "-c", "x")
+    self.commit("app", "b", msg="mine")
+    self.git("app", "reflog", "delete", "x@{0}")
+    self.git("app", "switch", "-q", "main")
+    self.git("app", "merge", "-q", "--ff-only", "x")
+    self.publish("app", "main")
+    self.assertFalse(self.fresh())
+
+  def test_put_back_by_id_after_its_merge(self):
+    self.git("app", "switch", "-q", "-c", "x")
+    tip = self.commit("app", "b", msg="mine")
+    self.git("app", "switch", "-q", "main")
+    self.git("app", "merge", "-q", "--no-ff", "-m", "merge", "x")
+    self.publish("app", "main")
+    for start in (tip, tip[:9]):
+      self.git("app", "branch", "-D", "x")
+      self.git("app", "branch", "x", start)
+      self.assertFalse(self.fresh())
+    self.git("app", "branch", "y", self.git("app", "rev-parse", "main"))  # as a script does
+    self.assertTrue(self.fresh("y"))
+
+  def test_the_remote_has_that_name_elsewhere(self):
+    self.git("app", "branch", "x")
+    self.git("app", "update-ref", "refs/remotes/origin/x", self.aside())  # and nothing says that x follows it
+    self.assertFalse(self.fresh())
+
   def test_from_a_tag(self):
     self.git("app", "tag", "v1", "main~1")
     self.git("app", "branch", "x", "v1")
@@ -242,6 +269,77 @@ def brick(s, w=110):
   return c.text()[y][x:x + 5], [cell[1:3] for cell in c.rows[y][x:x + 5]]
 
 
+class Below(Case):
+  """A new branch on commits of a trunk that is not pushed. The trunk counts them, until it has landed itself."""
+
+  def setUp(self):
+    super().setUp()
+    self.clone()
+
+  def work(self, drop):
+    self.commit("app", "keep", msg="A")
+    self.git("app", "branch", "x")
+    if drop:
+      self.git("app", "rm", "-q", "keep")
+    self.commit("app", "b", msg="B")
+    self.commit("app", "c", msg="C")
+
+  def land(self):
+    """origin/main gets all of main as one commit."""
+    tip = self.git("app", "rev-parse", "main")
+    self.git("app", "update-ref", "refs/remotes/origin/main", self.git("app", "commit-tree", tip + "^{tree}", "-p", "origin/main", "-m", "all"))
+
+  def look(self, data=None):
+    r = self.scan()
+    settle(r, data)
+    return r, {b["name"]: b for b in r["branches"]}
+
+  def said(self, r, b):
+    return str(views.about(state([r]), r, b, 148))
+
+  def test_what_the_trunk_dropped_counts_once_the_trunk_has_landed(self):
+    self.work(drop=True)
+    r, b = self.look()
+    self.assertEqual((r["commit"], b["main"]["commit"], b["x"]["commit"], views.sprout(b["x"])), (3, 3, 0, True))
+    self.land()
+    r, b = self.look()
+    self.assertEqual((r["commit"], b["main"]["commit"], b["x"]["commit"], views.look(b["x"])), (1, 0, 1, "local"))
+    self.assertNotIn("nothing committed", self.said(r, b["x"]))
+    self.assertIn("1 on no remote", self.said(r, b["x"]))
+    self.assertFalse(views.verdict([r])[1])
+
+  def test_so_it_does_when_github_merged_the_trunk(self):
+    self.work(drop=True)
+    r, b = self.look(said("main", self.git("app", "rev-parse", "main")))
+    self.assertEqual((r["commit"], b["main"]["commit"], b["x"]["commit"], views.look(b["x"])), (1, 0, 1, "local"))
+
+  def test_what_the_trunk_kept_has_landed_with_it(self):
+    self.work(drop=False)
+    self.land()
+    r, b = self.look()
+    self.assertEqual((r["commit"], b["x"]["commit"], views.verdict([r])[1]), (0, 0, True))
+    self.assertEqual((b["x"]["clear"], views.tone(b["x"]), views.sprout(b["x"])), (False, None, True))
+
+  def test_on_the_tip_of_what_was_merged_it_is_still_new(self):
+    self.work(drop=False)
+    self.git("app", "branch", "y")
+    self.used("app", "feature/login")
+    data = said("feature/login", self.git("app", "rev-parse", "main"))
+    r, b = self.look(data)
+    self.assertEqual((b["y"]["commit"], b["y"]["clear"], b["y"]["merged"], views.sprout(b["y"])), (0, False, None, True))
+    r, b = self.look(said("y", self.git("app", "rev-parse", "main")))  # its own pull request
+    self.assertEqual((b["y"]["commit"], b["y"]["clear"], b["y"]["merged"]["number"], views.sprout(b["y"])), (0, True, 7, False))
+
+  def test_only_a_trunk_that_has_it(self):
+    self.work(drop=True)
+    self.git("app", "branch", "develop", "origin/main")
+    self.git("app", "worktree", "add", "-q", "../wt", "develop")
+    self.commit("wt", "d", msg="D")
+    self.land()
+    r, b = self.look()
+    self.assertEqual((b["develop"]["commit"], b["x"]["commit"], r["commit"]), (1, 1, 2))
+
+
 class Look(Case):
   def work(self, tier="nerd", **k):
     s = state([repo("a", [made(**k), branch("bugfix/x", commit=1)])], tier)
@@ -279,6 +377,8 @@ class Look(Case):
   def test_github_knows_better(self):
     s = self.work(merged={"number": 3, "url": "https://example.com/3"}, clear=True)
     self.assertNotIn("nothing committed", self.said(s))
+    for k in ({"merged": {"number": 3}}, {"pr": {"number": 3}}, {"commit": 1}, {"other": 1}):
+      self.assertFalse(views.sprout(made(**k)), k)
 
   def test_the_help(self):
     s = self.work()
@@ -345,6 +445,13 @@ class Fork(Case):
     self.git("copy", "switch", "-q", "-c", "y")
     r = self.scan("copy")
     self.assertEqual(repos.bases(r, next(b for b in r["branches"] if b["name"] == "y")), [])
+
+  def test_no_other_base_when_git_fails_on_one(self):
+    self.git("app", "update-ref", "refs/remotes/origin/develop", "main")
+    git = repos.git
+    with mock.patch("lidless.repos.git", side_effect=lambda d, *a, **k: git(d, *(a if a[:2] != ("merge-base", self.git("app", "rev-parse", "origin/main")) else ("cat-file", "-p", "gone")), **k)):
+      self.move()
+      self.assertIsNone(self.found())
 
   def test_no_line_when_git_fails(self):
     self.assertIsNone(repos.fork(os.path.join(self.at, "gone"), "1" * 40, 0, [("main", "2" * 40)]))
@@ -429,6 +536,13 @@ class Footer(Case):
       go.set()
       self.wait(app, lambda: ("/code/a", "feature/b") in app.s.bases)
     self.assertNotIn(("/code/a", "feature/a"), app.s.bases)
+
+  def test_it_goes_on_after_a_fault(self):
+    app = self.work()
+    with mock.patch("lidless.repos.fork", side_effect=RuntimeError), mock.patch("threading.excepthook"):
+      self.text(app)
+      self.wait(app, lambda: ("/code/a", "feature/a") in app.s.bases)
+    self.assertFalse(app.asking)
 
   def test_a_new_scan_forgets(self):
     app = self.work()

@@ -218,22 +218,23 @@ def _digest(r, raw):
   return out
 
 
-def _gh(query):
+def _gh(query, seconds=30):
   # on stdin, because a repo with hundreds of branches is too long for an argument
-  p = subprocess.run([command(), "api", "graphql", "--hostname", "github.com", "--input", "-"], timeout=30,
+  p = subprocess.run([command(), "api", "graphql", "--hostname", "github.com", "--input", "-"], timeout=seconds,
                      input=json.dumps({"query": query}).encode(), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
   return json.loads(p.stdout.decode("utf-8", "replace"))
 
 
 def _follow(batch, out):
-  """Add to the digests what the stacks in them went into, a question per level and none without a stack. What stays
-  unanswered is missing, which proves nothing, and `fetch` asks again."""
+  """Add to the digests what the stacks in them went into, a question per level and none without a stack, half a minute for
+  all of them. What stays unanswered is missing, which proves nothing, and `fetch` asks again."""
+  until = time.monotonic() + 30
   try:
     for _ in range(DEPTH):
       wanted = [sorted(_wanted(r, out[r["path"]])) if r["path"] in out else [] for r in batch]
       if not any(wanted):
         return
-      data = _gh(_above(batch, wanted)).get("data") or {}
+      data = _gh(_above(batch, wanted), max(.1, until - time.monotonic())).get("data") or {}
       for i, r in enumerate(batch):
         got = data.get("r%d" % i) or {}
         for j, name in enumerate(wanted[i]):
@@ -493,12 +494,14 @@ def apply(r, data, counts, proofs=None):
     b["landed"] = proofs.get(b["oid"])
     if b["landed"] and b["landed"]["local"] and repos.trunk(r, name):  # it is that base, or the proof of another branch
       b["landed"] = None
-    if b["oid"] in safe:
+    # just made on something that was merged is not merged
+    new = b["fresh"] and not any(_proof(r, data, p) for p in at)
+    if b["oid"] in safe and not new:
       b["merged"] = next((p for p in at if _proof(r, data, p)), safe[b["oid"]])
-    if b["merged"] or repos.on_remote(b["landed"]):
+    if b["oid"] in safe or repos.on_remote(b["landed"]):
       b["commit"] = b["other"] = 0
-      b["clear"] = not b["files"] and not b["held"] and not b["keeps"] and not repos.trunk(r, name)
-    b["stacked"] = None if b["merged"] or b["clear"] else upper(b, name)
+      b["clear"] = not new and not b["files"] and not b["held"] and not b["keeps"] and not repos.trunk(r, name)
+    b["stacked"] = None if b["oid"] in safe or b["clear"] else upper(b, name)
     if b["oid"] in stacks:
       b["commit"] = b["other"] = 0
   for t in r["trees"]:

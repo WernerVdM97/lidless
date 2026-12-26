@@ -364,6 +364,34 @@ class Grey(Case):
     self.git("app", "update-ref", "refs/remotes/origin/main", self.merge)
     self.is_("green", r=self.later())
 
+  def test_what_git_has_proven_wins(self):
+    """With files it cannot go, so it is not green, but it is in main."""
+    self.git("app", "checkout", "-q", "feature/b")
+    self.write("app", "new")
+    r = self.ask()
+    self.assertIn("not in main yet", self.foot(r)[1])
+    data = github.known([r])[r["path"]]
+    proof = {self.rev("feature/b"): {"kind": "patch", "base": "origin/main", "commit": self.merge, "local": False}}
+    github.apply(r, data, github.recount(r, data, proof), proof)
+    self.assertNotIn("yet", str(self.foot(r)))
+
+  def test_a_green_of_the_same_commit_stays(self):
+    """Two branches on one commit, one went into main by way of a, the other into z."""
+    tip = self.rev("feature/b")
+    for name in ("feature/0", "feature/c"):  # before and after it in the list
+      self.git("app", "branch", name, tip)
+      self.live[name] = tip
+    self.put("feature/z", self.rev("main"))
+    n = 7
+    for name in ("feature/0", "feature/c"):
+      n += 1
+      self.squash(n, name, "feature/z")
+    self.git("app", "update-ref", "refs/remotes/origin/main", self.rev("main"))
+    self.squash(1, "feature/a", "main")
+    for name in ("feature/0", "feature/b", "feature/c"):
+      b = self.item(self.ask(), name)
+      self.assertEqual((b["clear"], views.tone(b)), (True, "green"), name)
+
   def test_a_fetch_asks_again(self):
     self.git("app", "update-ref", "refs/remotes/origin/feature/a", self.rev("feature/a"))
     self.is_("red")

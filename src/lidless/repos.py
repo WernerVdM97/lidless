@@ -58,7 +58,7 @@ LETTER = {"feature": "F", "feat": "F", "hotfix": "H", "bugfix": "B", "fix": "B",
 
 
 class GitError(Exception):
-  pass
+  silent = False
 
 
 # nested: a submodule, which is only worth showing when it holds work
@@ -79,7 +79,9 @@ def git(d, *args, lax=False, input=None):
     raise GitError("git did not start: %s" % e)
   said = os.fsdecode(p.stderr).strip().splitlines()
   if p.returncode:
-    raise GitError(said[0] if said else "git %s failed" % args[0])
+    error = GitError(said[0] if said else "git %s failed" % args[0])
+    error.silent = p.returncode == 1 and not said  # how merge-base says there is none
+    raise error
   for line in () if lax else said:
     if any(a in line for a in _ALARMS):
       raise GitError(line)
@@ -391,8 +393,8 @@ def new_repo(path, error="", name="", nested=False):
 
 def _item(kind, name, **k):
   out = {"kind": kind, "name": name, "letter": "", "oid": "", "ts": 0, "subject": "", "commit": 0, "other": 0, "edit": 0, "new": 0,
-         "files": [], "behind": 0, "up": False, "fresh": False, "tree": "", "path": "", "branch": "", "clear": False, "pr": None, "merged": None,
-         # fresh: a branch that was just made and holds nothing yet, a matter of looks, see `_fresh`
+         "files": [], "behind": 0, "up": False, "fresh": False, "under": [], "tree": "", "path": "", "branch": "", "clear": False, "pr": None, "merged": None,
+         # fresh: a branch that was just made and holds nothing yet, see `_fresh`. under: the local trunks that have its commits
          # not finished: the word, a merge to commit, what a rebase is about, and whether that bars it from going
          # came: the ids a rebase or bisect started from
          "doing": "", "merge": 0, "rebasing": "", "step": "", "held": False, "came": [],
@@ -647,9 +649,9 @@ def _twins(p, trees):
     t["twin"] = min(found)[1] if found else ""
 
 
-def _reflog(common, name):
-  """How a branch that has not moved since was made, in the words of its reflog. None when there is no reflog to
-  go by, False when it holds more than that, or cannot be read."""
+def _reflog(common, name, oid):
+  """How a branch at oid that has not moved since was made, in the words of its reflog. None when there is no reflog to
+  go by, or one that may well put an old branch back. False when it holds more than that, or cannot be read."""
   try:
     with open(os.path.join(common, "logs", "refs", "heads", name), encoding="utf-8", errors="surrogateescape") as f:
       first = f.readline()
@@ -664,17 +666,20 @@ def _reflog(common, name):
   if not first:
     return None
   ids, _, said = first.rstrip("\n").partition("\t")
-  if ids.split(" ")[0].strip("0"):  # its creation has expired
+  if ids.split(" ")[0].strip("0") or ids.split(" ")[1:2] != [oid]:  # its creation has expired, or it moved without a word
     return False
   if said.startswith("clone:"):
     return None
-  return said[len(_MADE):] if said.startswith(_MADE) else False
+  if not said.startswith(_MADE):
+    return False
+  start = said[len(_MADE):]
+  return None if start == "FETCH_HEAD" or re.fullmatch("[0-9a-f]{7,64}", start) else start
 
 
 def _fresh(r, common, remotes, had):
   """Mark the branches that were just made and hold nothing yet: not moved since, and on a base. Without a reflog
   only on the first-parent line of one, since what was merged is off it. had: names whose upstream of the same name
-  is gone or further. When in doubt a branch is not new. What is on it is on the base, so the base's brick counts it."""
+  is gone or further. When in doubt a branch is not new."""
   if _there(os.path.join(common, "reftable")):  # the reflogs are in there, not in files
     return
   bases = {oid for name, oid in r["origin"].items() if trunk(r, name)}
@@ -684,7 +689,7 @@ def _fresh(r, common, remotes, had):
     name = b["name"]
     if not b["oid"] or trunk(r, name) or name in had or r["origin"].get(name, b["oid"]) != b["oid"]:
       continue
-    start = _reflog(common, name)
+    start = _reflog(common, name, b["oid"])
     if start is None:
       unsaid.append(b)
     # made from what a remote has under this name, so it is not new here
@@ -697,8 +702,15 @@ def _fresh(r, common, remotes, had):
     since = "--max-age=%d" % min(b["ts"] for b in unsaid)
     line = set(git(r["path"], "rev-list", "--first-parent", since, *bases).split())
     unsaid = [b for b in unsaid if b["oid"] in line]
-  for b in unsaid + [b for b in made if b["oid"] not in off]:
-    b.update(fresh=True, clear=False, commit=0, other=0)
+  new = unsaid + [b for b in made if b["oid"] not in off]
+  for b in new:
+    b.update(fresh=True, clear=False)
+  new = [b for b in new if b["commit"] + b["other"]]
+  for t in r["branches"] if new else []:
+    if trunk(r, t["name"]) and t["commit"] + t["other"]:
+      off = set(git(r["path"], "rev-list", *{b["oid"] for b in new}, "--not", t["oid"]).split())
+      for b in new:
+        b["under"] += [t["name"]] if b["oid"] not in off else []
 
 
 def author(p, oid):
@@ -1028,6 +1040,11 @@ def stashes(r):
 
 def tally(r):
   """The sums and the order that follow from the items. Runs again with every answer."""
+  # a new branch has nothing of its own, as long as the trunk it was made from still counts what is on it
+  counting = {b["name"] for b in r["branches"] if b["commit"] + b["other"] and trunk(r, b["name"])}
+  for b in r["branches"]:
+    if counting.intersection(b["under"]):
+      b["commit"] = b["other"] = 0
   r["edit"], r["new"], r["merge"] = (sum(t[k] for t in r["trees"]) for k in ("edit", "new", "merge"))
   r["n"] = r["commit"] + r["edit"] + r["new"] + r["merge"] + len(stashes(r))
   # new lists: another thread may be reading these, and a list is empty while it is sorted in place
@@ -1062,7 +1079,9 @@ def fork(path, oid, ts, bases):
     for name, tip in bases:
       try:
         start = git(path, "merge-base", tip, oid).strip()
-      except GitError:
+      except GitError as e:
+        if not e.silent:
+          return None
         continue
       behind, ahead = map(int, git(path, "rev-list", "--left-right", "--count", tip + "..." + oid).split())
       if best is None or ahead < best[0]:
