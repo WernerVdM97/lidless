@@ -6,7 +6,7 @@ import tempfile
 
 ROOT = os.path.realpath(tempfile.mkdtemp(prefix="lidless-test"))
 atexit.register(shutil.rmtree, ROOT, True)
-for _k in [k for k in os.environ if k.startswith(("LIDLESS_", "GIT_", "SSH_"))]:
+for _k in [k for k in os.environ if k.startswith(("LIDLESS_", "GIT_", "SSH_", "TMUX"))]:
   del os.environ[_k]
 os.environ["HOME"] = os.path.join(ROOT, "home")
 os.makedirs(os.environ["HOME"])

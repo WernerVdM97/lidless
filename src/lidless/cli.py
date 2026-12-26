@@ -203,8 +203,9 @@ def main(args=None):
       return cmd_doctor(conf)
     where = roots(dirs, conf)
     if not command and sys.stdin.isatty() and sys.stdout.isatty():
-      from . import app
-      got = app.run(app.App(where, conf, o["tier"] or conf.text("tier"), o["github"]))
+      from . import app, tabname
+      with tabname.named():
+        got = app.run(app.App(where, conf, o["tier"] or conf.text("tier"), o["github"]))
       if got is not None:
         return got
       rs = []

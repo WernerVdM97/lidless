@@ -27,6 +27,7 @@ repos.py   git, read only      -> one dict per clone
 github.py  gh api graphql      -> pull requests, checks, merged tips; cached 10 minutes, shown for a week
 views.py   dicts               -> a grid of cells, with what each cell does when clicked
 app.py     threads and keys    -> cli.py runs it, or prints the same as text
+tabname.py the tmux tab name   -> reads `lidless`, not `python`, while the dashboard runs
 ```
 
 - Threads read git and GitHub and post messages. One thread applies them and draws, so no frame shows a half-read repo.

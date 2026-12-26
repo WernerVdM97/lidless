@@ -11,4 +11,5 @@ Start with `lidless doctor`.
 - Boxes or question marks instead of icons: no Nerd Font in this terminal. `--tier plain`, or `tier=plain` in the settings.
 - Links do not click: the terminal must support OSC 8. Inside tmux 3.4 or later add `set -as terminal-features ",*:hyperlinks"` to `tmux.conf`. <kbd>Enter</kbd> works everywhere.
 - <kbd>y</kbd> copies nothing: the terminal must allow OSC 52. Inside tmux, `set -s set-clipboard on`.
+- In tmux the tab reads `lidless` while the dashboard runs, where tmux would have shown `python`. That takes a window tmux names itself, after the command in it: a window you named keeps its name, and a format of yours that shows something else, such as the folder, stays as it was. If a killed lidless left options behind, the next one that starts removes them.
 - It is slow: the time goes to `git status` in the largest checkouts. `lidless` on fewer folders, or `skip`, helps; so does `git config core.untrackedCache true` in the large ones.
