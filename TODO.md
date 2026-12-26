@@ -1,7 +1,23 @@
 # Ideas
 
-- Say when a rebase, merge or bisect is half done.
-- Tags that no remote has.
-- Files marked `assume-unchanged` or `skip-worktree` that differ.
-- GitLab and Forgejo, through their own command line tools.
-- A tmux tile: `lidless check` on a timer, red or green.
+- [ ] add exit button
+- [ ] Say when a rebase, merge or bisect (what is bisect?) is half done.
+- [ ] Tags that no remote has.
+- [ ] Files marked `assume-unchanged` or `skip-worktree` that differ.
+- [ ] GitLab and Forgejo, through their own command line tools.
+- [ ] branches and worktrees with their work on the base branch should be marked merged. but challenge is often that repos use squash and merge.
+  - different scenarios, one could be that the worktree or branch was never pushed to remote, which would be flageed red but it could be that it was also locally already merged and therefore isnt actually red but due for cleaning. two is that the the branch was pushed to remote and mergeds successfully, then is also ready for cleaning.
+- [ ] integrate with swarmdeck, if also installed, copy the agent glyphs per repo in the title
+- [ ] add closed pull request icon to bricks
+- [ ] always put main/master and dev/develop in the first two slots
+- [ ] show the number of actions, not just a pass/fail
+- [ ] show the shortcut letter next to the repo name in lowercase
+- [ ] when running in tmux, tabname shows python. rename
+- [ ] create glyph icon mappign for the feature, hotfix review, etc labels instad of caps letters. caps letters can be used in fallback on moblie
+- [ ] fetch all button? any down sides to fetching? autofetch toggle button?
+- [ ] there is a weird thing were after the app is loaded, a few seconds later the grid is rerendered with more repos, as if they werent loaded successfully the first time
+- [ ] there is a lot of unused real estate at the bottom that the footer could fill into on desktop layout to look less cramped?
+  - but at the same time the footer is a bit useless, cause it cannot be clicked, one the mouse hovers away from the repo, then the focus shifts and the footer rerenders. same with the detailed list view after zooming in on a repo. maybe the first click should focus on the selected repo and only clicking again loads that repo's detailed page. for detailed pages, clicking can focus a line item
+- [ ] could stashes also be evaluated somehow like merges? i.e. if they are stale and the work already in? or 
+- [ ] then if we want to enable autocleaning, it is VERY important that we never have false positives for checking if work is actually merged and there is no temp ignored files that should be kept, when it becomes uncertain, then stop and report to user. auto cleaning should only be for simple asnd certain scenarios. but at the same time it could be quite cpu intensive or slow so it should show a very cool popup loading icon, maybe like a ring burning in lava while the eye looks, unless thats a bit too high res... always with a are you sure too. similar to the huemax popup when picking themes
+- [ ] favour slightly wider and rectangle block so that titles render before being cut off for the smaller block repos

@@ -124,10 +124,7 @@ In the dashboard: <kbd>A</kbd> to <kbd>Z</kbd> open a repo, <kbd>↑</kbd> <kbd>
 
 | | |
 | --- | --- |
-| 👾 [swarmdeck](https://github.com/WernerVdM97/swarmdeck) | the dashboard for your agents; lidless shows what they left behind |
 | 🎨 [hue-maxxing](https://github.com/WernerVdM97/hue-maxxing) | one theme for all of it; `huemax set nord` and lidless follows on its next frame |
-| 💍 [tmux-onebar](https://github.com/WernerVdM97/tmux-onebar) | the tmux bar, in the same colours |
-| 🧢 [nocap](https://github.com/WernerVdM97/nocap) | the Claude Code statusline, in the same colours |
 
 ## Docs
 
