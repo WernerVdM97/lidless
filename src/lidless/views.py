@@ -816,7 +816,7 @@ def help_colours(s, c, y, x, w):
 
 def help_bricks(s, c, y, x, w):
   y = heading(c, y, x, w, "BRICKS")
-  y = prose(c, y, x, w, "A brick is a branch, a worktree without a branch, or the stashes. First comes its kind:")
+  y = prose(c, y, x, w, "A brick is a branch, a worktree without one, the stashes, or a tag or ref that alone holds commits. First comes its kind:")
   per = max(1, w // 12)
   for i, word in enumerate(KINDS.values()):
     c.put(y + i // per, x + i % per * 12, s.g[word], bold=True)
@@ -862,8 +862,8 @@ def help_green(s, c, y, x, w):
   y = prose(c, y + 2, x, w, "Every repo found could be read. In them your commits are on a remote or merged into a trunk, and "
             "nothing is uncommitted or stashed. Commits of others are not counted.") + 1
   return prose(c, y, x, w, "Not checked: repos elsewhere, skipped or deeper than the setting depth; commits under an address of yours "
-               "that git and the setting emails do not name; files git ignores or that are marked assume-unchanged or "
-               "skip-worktree; tags never pushed; commits only a tag or the reflog holds; merges without a conflict or solved by "
+               "that git and the setting emails do not name; files git ignores; tag names a remote may lack; commits only the "
+               "reflog holds; tool refs (notes, original, prefetch, replace, jj); merges without a conflict or solved by "
                "taking one side whole; clones in ignored folders you may not read; whether a remote is on this disk; remotes "
                "since the last fetch.", fg="fg_mute")
 

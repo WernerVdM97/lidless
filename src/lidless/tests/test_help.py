@@ -72,8 +72,15 @@ class Rows(unittest.TestCase):
 
   def test_the_green_bar_says_what_it_does_not_cover(self):
     for _, at, (said, _) in self.every():
-      for word in ("depth", "emails", "ignores", "tags", "assume-unchanged", "skip-worktree", "reflog", "disk", "fetch"):
+      for word in ("depth", "emails", "ignores", "tag", "reflog", "notes", "original", "prefetch", "replace", "jj", "disk", "fetch"):
         self.assertIn(word, said, at)
+      for word in ("assume-unchanged", "skip-worktree"):  # both are checked
+        self.assertNotIn(word, said, at)
+
+  def test_a_tag_or_ref_is_named_as_a_brick(self):
+    said = " ".join(" ".join(line[:49] for line in whole(50, 39, "plain")[0].split("\n")).split())
+    self.assertIn("or a tag or ref that alone holds commits.", said)
+    self.assertIn("tag names a remote may lack;", said)
 
   def test_ignored_files_are_looked_at_before_the_worktree_goes(self):
     said = whole(148, 39, "nerd")[0]
