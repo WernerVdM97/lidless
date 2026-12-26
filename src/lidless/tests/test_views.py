@@ -391,6 +391,12 @@ class Bricks(unittest.TestCase):
           s = state([repo("a", [branch("x", commit=1)], [tree("t", other=n, pr=opened(state=state_))])], tier)
           self.assertEqual(brick(s, "/code/x/t", w)[0][2:], "%2d " % n, (tier, w, state_))
 
+  def test_a_hundred_stashes_and_a_selected_brick(self):
+    s = state([repo("a", [branch("x", pr=opened(state="closed"))], stashes=100)], "plain")
+    s.hot = ("brick", "/code/a", "branch", "x")
+    self.assertEqual(brick(s, "")[0], " \u2261++ ")
+    self.assertEqual(brick(s, "x")[1], "on_accent")  # its own colour cannot be read on the light one
+
   def test_a_submodule_with_only_something_unfinished_stays(self):
     r = repo("app/sub", [], [tree("t", doing="bisect")], nested=True)
     self.assertEqual(views.unfinished(r), ["bisect running"])

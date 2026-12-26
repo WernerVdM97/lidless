@@ -58,22 +58,25 @@ One line per repo that needs attention; `--all` adds the clean ones. After the n
 | Key | On the wall | In a repo |
 | --- | --- | --- |
 | <kbd>A</kbd> to <kbd>Z</kbd> | open that repo | |
-| arrows, wheel | next, previous repo | next, previous line; <kbd>j</kbd> <kbd>k</kbd> too |
-| <kbd>PgUp</kbd> <kbd>PgDn</kbd> <kbd>g</kbd> <kbd>G</kbd> | | a page, the top, the end |
-| <kbd>Enter</kbd> | open the selected repo | open its web page: the pull request, else the branch, else the repo |
-| <kbd>Tab</kbd> | next repo | next repo with work |
+| arrows, wheel | next, previous repo | <kbd>↓</kbd> <kbd>↑</kbd> next, previous line, <kbd>j</kbd> <kbd>k</kbd> too |
+| <kbd>PgUp</kbd> <kbd>PgDn</kbd> | | a page |
+| <kbd>Home</kbd> <kbd>End</kbd> <kbd>g</kbd> <kbd>G</kbd> | | the top, the end |
+| <kbd>Enter</kbd> | open the selected repo | open its web page: the pull request, else the branch, else the repo; <kbd>o</kbd> too |
+| <kbd>Tab</kbd> <kbd>Shift</kbd> <kbd>Tab</kbd> | next, previous repo | next, previous repo with work |
 | <kbd>y</kbd> | | copy the path |
 | <kbd>Ctrl</kbd> <kbd>r</kbd> | look again | look again |
 | <kbd>Ctrl</kbd> <kbd>g</kbd> | open lazygit for the selected repo or brick | open lazygit for the selected line |
-| <kbd>Esc</kbd> | quit | back to the wall |
+| <kbd>Esc</kbd> | quit | back to the wall; <kbd>←</kbd> <kbd>h</kbd> <kbd>Backspace</kbd> too |
 | <kbd>?</kbd> | help | help |
-| <kbd>q</kbd> | quit | quit |
+| <kbd>q</kbd> <kbd>Ctrl</kbd> <kbd>c</kbd> | quit | quit |
+
+Where the help screen does not fit, arrows, <kbd>j</kbd> <kbd>k</kbd>, <kbd>PgUp</kbd> <kbd>PgDn</kbd>, <kbd>Home</kbd>, <kbd>End</kbd>, <kbd>g</kbd> <kbd>G</kbd> and the wheel (a swipe on a phone) scroll it. Any other key closes it, and <kbd>q</kbd> quits.
 
 The letter that opens a repo follows its name, lowercase and dim. <kbd>Q</kbd> quits, so no repo gets that letter; from the 26th repo on, use the arrows or the mouse. Hover selects and a click opens. Over SSH a web page is copied to your clipboard instead of opened. The cross in the top right corner quits from every view.
 
 ## lazygit
 
-With [lazygit](https://github.com/jesseduffield/lazygit) installed, <kbd>Ctrl</kbd> <kbd>g</kbd>, or the button at the top of a repo's page, opens it in the checkout of the selected item, else in the main checkout (in a bare repo the one named `base`, else the first). The dashboard looks again when it closes. lazygit is its own program: it can change the repo, and it fetches by itself unless its own setting `git.autoFetch` is off.
+With [lazygit](https://github.com/jesseduffield/lazygit) installed, <kbd>Ctrl</kbd> <kbd>g</kbd>, or the button at the top of a repo's page, opens it in the checkout of the selected item, else in the main checkout (in a bare repo the one named `base`, else the first). The dashboard looks again when it closes. lazygit is its own program: it can change the repo, and it fetches by itself unless its own setting `git.autoFetch` is off. `lidless doctor` says whether it is found.
 
 ## Bricks
 
@@ -93,10 +96,10 @@ Its second mark is the number of commits or files that are only here. Without an
 | red | commits on no remote; the number counts them |
 | yellow | files or a merge that are not committed |
 | purple | stashes |
-| green | merged into a trunk with nothing left to lose: can be deleted |
+| green | merged into a trunk with nothing left to lose: can be deleted. Its worktree, if it has one, goes first and takes the ignored files in it along, so look at those |
 | grey | nothing to do |
 
-On the wall a repo's bricks come in this order: the checked-out branch (in a bare repo that of the worktree `base`; a detached checkout's own brick), `main`, `develop`, then by urgency: commits, files, merged and ready to go, newest. The stashes come after the bricks with commits or files. When that order would push a brick with work (commits, files, a merge, stashes, anything unfinished) into `+N`, urgency alone decides. A repo's page always goes by urgency.
+On the wall a repo's bricks come in this order: the checked-out branch (in a bare repo that of the worktree `base`; a detached checkout's own brick), `main`, `develop`, then by urgency: commits, files or anything unfinished, merged and ready to go, newest. The stashes come after the bricks with any of the first two. When that order would push a brick with work (commits, files, a merge, stashes, anything unfinished) into `+N`, urgency alone decides. A repo's page always goes by urgency.
 
 | Pull request | Plain | Means |
 | --- | --- | --- |

@@ -6,6 +6,7 @@ say that something was started and not finished.
 """
 import math
 import os
+import textwrap
 import time
 from urllib.parse import quote
 
@@ -404,6 +405,25 @@ def half_mark(s, b):
   return s.g["half"] if b["doing"] else " "
 
 
+def face(s, c, y, x, b, stashes=0, hot=False, act=None):
+  """The five cells of a brick, b None for that of the stashes. Gives its background."""
+  colour = "purple" if b is None else tone(b)
+  bg, fg = ("fg", "on_accent") if hot else (colour or "surface_2", "on_accent" if colour else "fg")
+  text = " %s%2s " % (s.g["stash"], stashes if stashes < 100 else "++") if b is None else "%s%s%s " % (half_mark(s, b), s.g[KINDS[b["letter"]]], detail(s, b))
+  c.put(y, x, text, fg, bg, bold=True, act=act)
+  if b and alone(b) and not b["edit"] + b["new"]:  # the number of others' commits, leaning
+    c.put(y, x + 2, detail(s, b), fg, bg, bold=True, italic=True, act=act)
+  p = b and b["pr"]
+  if p and not colour and not hot and not (b["commit"] or b["edit"] + b["new"] or alone(b) or p["checks"]):
+    c.put(y, x + 3, s.g[PULL[p["state"]][1]], PULL[p["state"]][2], bg, bold=True, act=act)  # a plain brick has room for its colour
+  return bg
+
+
+def more(n):
+  """The mark for the bricks a tile has no room for."""
+  return " +%d " % n
+
+
 def working(b):
   """Would hiding this brick hide work? b is None for the stashes."""
   return b is None or bool(b["commit"] or b["edit"] + b["new"] + b["merge"] or b["doing"])
@@ -447,20 +467,11 @@ def tile(s, c, r, y, x, h, w):
   bricks = order(r, bricks, room)
   for n, (kind, name, b) in enumerate(bricks[:room]):
     by, bx, act = y + 1 + n // per * tall, x + 2 + n % per * 6, ("brick", r["path"], kind, name)
-    colour = "purple" if kind == "stash" else tone(b)
-    bg, fg = ("fg", "on_accent") if s.hot == act else (colour or "surface_2", "on_accent" if colour else "fg")
-    k = len(r["stashes"])
-    text = " %s%2s " % (s.g["stash"], k if k < 100 else "++") if kind == "stash" else "%s%s%s " % (half_mark(s, b), s.g[KINDS[b["letter"]]], detail(s, b))
-    c.put(by, bx, text, fg, bg, bold=True, act=act)
-    if b and alone(b) and not b["edit"] + b["new"]:  # the number of others' commits, leaning
-      c.put(by, bx + 2, detail(s, b), fg, bg, bold=True, italic=True, act=act)
-    p = b and b["pr"]
-    if p and not colour and s.hot != act and not (b["commit"] or b["edit"] + b["new"] or alone(b) or p["checks"]):
-      c.put(by, bx + 3, s.g[PULL[p["state"]][1]], PULL[p["state"]][2], bg, bold=True, act=act)  # a plain brick has room for its colour
+    bg = face(s, c, by, bx, b, len(r["stashes"]), s.hot == act, act)
     if tall == 2 and by + 1 < y + h - 1:
       c.put(by + 1, bx, "\u2580" * 5, bg, act=act)
   if len(bricks) > room:
-    c.right(y + h - 1, x + w - 2, " +%d " % (len(bricks) - room))
+    c.right(y + h - 1, x + w - 2, more(len(bricks) - room))
 
 
 def ledger(s, c, y, h, risky):
@@ -588,6 +599,15 @@ def rows(r):
   return out
 
 
+def scrollbar(c, vh, top, total):
+  """Down the right edge of the vh lines from the third on, where they do not show it all."""
+  if total > vh:
+    k = max(1, vh * vh // total)
+    t = round(top / (total - vh) * (vh - k))
+    for i in range(vh):
+      c.put(i + 2, c.w - 1, "\u2588" if t <= i < t + k else "\u2502", "fg_mute" if t <= i < t + k else "surface_3")
+
+
 def tree(s, w, h):
   c, r, g = Canvas(w, h), s.repo_at(s.open), s.g
   c.fill(0, 0, w, "surface_1")
@@ -671,42 +691,196 @@ def tree(s, w, h):
         x = c.put(y, x, text + " " * (n < len(marks) - 1), hue, link=b["pr"]["url"])
     elif b["clear"]:
       c.right(y, cols["pr"], g["broom"] if g.tier == "nerd" else "merged", fg="green")
-  if len(s.rows) > vh:
-    k = max(1, vh * vh // len(s.rows))
-    t = round(s.top / (len(s.rows) - vh) * (vh - k))
-    for i in range(vh):
-      c.put(i + 2, w - 1, "\u2588" if t <= i < t + k else "\u2502", "fg_mute" if t <= i < t + k else "surface_3")
+  scrollbar(c, vh, s.top, len(s.rows))
   b = s.current()
   footer(s, c, fh, *(about(s, r, b, w) if b else about_repo(s, r)))
   return c
 
 
 # help ------------------------------------------------------------------
-def help(s, w, h):
-  c, g = Canvas(w, h), s.g
-  c.fill(0, 0, w, "surface_1")
-  c.put(0, 1, g["back"] + " ", "fg_mute", act=("back",))
-  c.put(0, 3, cut("a brick is a branch, or a worktree without one", w - 6), bold=True, act=("back",))
-  exit_button(s, c)
-  y = 2
-  for colour, text in (("red", "commits on no remote"), ("yellow", "files not committed"), ("purple", "stashes"),
-                       ("green", "merged, can be deleted"), ("surface_2", "nothing to do")):
-    c.put(y, 1, "     ", bg=colour)
-    c.put(y, 8, text)
+WIDE = 100  # from here two columns
+SAMPLE = 8  # a brick and the gap after it
+BESIDE = 62  # from here what to do stands beside the meaning, else below it
+# the one list of keys: (as App names them, what they do, where: "" is the wall and a repo's page)
+KEYMAP = (("a-z", "open that repo", "wall"),
+          ("down up right left wheel", "next, previous", "wall"),
+          ("tab btab", "next, previous", "wall"),
+          ("enter click", "open that repo", "wall"),
+          ("esc", "quit", "wall"),
+          ("down up j k wheel", "line down, up", "repo"),
+          ("pgup pgdn", "a page", "repo"),
+          ("home end g G", "top, end", "repo"),
+          ("enter o", "open its web page", "repo"),
+          ("tab btab", "next with work", "repo"),
+          ("y", "copy the path", "repo"),
+          ("esc left h backspace", "back to the wall", "repo"),
+          ("ctrl-r", "look again", ""),
+          ("ctrl-g", "open lazygit", ""),
+          ("?", "help", ""),
+          ("q ctrl-c", "quit", ""),
+          ("down up j k pgup pgdn home end g G wheel", "scroll; others close", "help"))
+WHERE = {"wall": "on the wall", "repo": "in a repo", "": "on both", "help": "in the help"}
+SHOWN = {"a-z": "a to z", "up": "\u2191", "down": "\u2193", "left": "\u2190", "right": "\u2192", "enter": "Enter", "tab": "Tab",
+         "btab": "Shift-Tab", "backspace": "Bksp", "esc": "Esc", "pgup": "PgUp", "pgdn": "PgDn", "home": "Home", "end": "End"}
+
+
+def prose(c, y, x, w, text, **style):
+  """Wrapped, never cut. Gives the line after it, as every piece of the help does."""
+  for line in textwrap.wrap(text, w, break_on_hyphens=False):
+    c.put(y, x, line, **style)
     y += 1
-  y += 1
+  return y
+
+
+def heading(c, y, x, w, text):
+  return prose(c, y, x, w, text, fg="fg_mute", bold=True)
+
+
+def flow(c, y, x, w, items):
+  """(glyph, word, colour) side by side."""
+  at = x
+  for glyph, word, colour in items:
+    size = cells(glyph) + 1 + cells(word)
+    if at > x and at + size > x + w:
+      y, at = y + 1, x
+    c.put(y, at, glyph, colour, bold=True)
+    c.put(y, at + cells(glyph) + 1, word, "fg_mute")
+    at += size + 3
+  return y + 1
+
+
+def explain(c, y, x, w, meaning, todo=""):
+  """What the sample left of it means, and what to do: beside that where there is room, else below."""
+  beside, x, w = w >= BESIDE, x + SAMPLE, w - SAMPLE
+  if beside:
+    return max(prose(c, y, x, 34, meaning), prose(c, y, x + 36, w - 36, todo, fg="fg_mute"), y + 1)
+  return prose(c, prose(c, y, x, w, meaning), x, w, todo, fg="fg_mute")
+
+
+def sample(kind="branch", letter="F", **k):
+  """An item to draw a brick of."""
+  return repos._item(kind, "", letter=letter, **k)
+
+
+def state_of(state, **checks):
+  return {"state": state, "checks": checks}
+
+
+def help_colours(s, c, y, x, w):
+  y = heading(c, y, x, w, "COLOURS")
+  for b, meaning, todo in ((sample(commit=3), "your commits on no remote", "push them"),
+                           (sample(edit=2), "files or a merge not committed", "commit, then push"),
+                           (None, "stashes", "open the repo to see them"),
+                           (sample(clear=True, pr=state_of("merged")), "merged into a trunk, nothing left to lose",
+                            "can go; if in a worktree, look at ignored files first"),
+                           (sample(), "nothing to do", "")):
+    face(s, c, y, x, b, 4)
+    y = explain(c, y, x, w, meaning, todo) + 1
+  return prose(c, y, x, w, "The number counts those commits, files or stashes; ++ is 100 or more.", fg="fg_mute")
+
+
+def help_bricks(s, c, y, x, w):
+  y = heading(c, y, x, w, "BRICKS")
+  y = prose(c, y, x, w, "A brick is a branch, a worktree without a branch, or the stashes. First comes its kind:")
+  per = max(1, w // 12)
   for i, word in enumerate(KINDS.values()):
-    x = 1 + i % 4 * 14
-    if x + 12 <= w:
-      c.put(y + i // 4, x, g[word], bold=True)
-      c.put(y + i // 4, x + 2, word, "fg_mute")
-  y += 4
-  for keys, text in (("A-Z", "open that repo"), ("arrows, wheel", "move"), ("Enter", "open the repo, or the web page of a line"),
-                     ("Tab", "next repo with work"), ("y", "copy the path"), ("ctrl-r", "look again"), ("ctrl-g", "open lazygit"), ("Esc", "back"), ("q", "quit")):
-    if y < h:
-      c.put(y, 1, keys, bold=True)
-      c.put(y, 16, cut(text, w - 17), "fg_mute")
-      y += 1
+    c.put(y + i // per, x + i % per * 12, s.g[word], bold=True)
+    c.put(y + i // per, x + i % per * 12 + 2, word, "fg_mute")
+  y += -(-len(KINDS) // per) + 1
+  tree = dict(kind="tree", letter="W", path="w", oid="w")
+  marks = list(HALF)
+  for b, meaning, todo in ((sample(**tree), "worktree without a branch", "usual for a review"),
+                           (sample(clear=True, pr=state_of("merged"), **tree), "merged, so it can be removed", "look at ignored files first"),
+                           (sample(commit=1, **tree), "your commits, on no branch", "git switch -c <name>"),
+                           (sample(other=16, **tree), "not yours, only here (in italics)", "removing can lose them"),
+                           (sample(edit=2, doing=marks[0]), "%s or %s not finished" % (", ".join(marks[:-1]), marks[-1]),
+                            "the footer says how")):
+    face(s, c, y, x, b)
+    y = explain(c, y, x, w, meaning, todo) + (w < BESIDE)
+  c.put(y, x, more(4))
+  y = explain(c, y, x, w, "more bricks than fit", "open the repo") + 1
+  return prose(c, y, x, w, "First the checked-out branch, main and develop, then what is most urgent. "
+               "When that would hide a brick with work, the urgent ones go first.", fg="fg_mute")
+
+
+def help_marks(s, c, y, x, w):
+  y = heading(c, y, x, w, "OTHER MARKS")
+  y = flow(c, y, x, w, [(s.g[glyph], word, colour) for glyph, word, colour in (
+    ("commit", "commits", "red"), ("edit", "edited", "yellow"), ("new", "new", "sky"), ("down", "behind", "teal"), ("broom", "merged", "green"),
+    ("tree", "checked out", "fg_mute")) if s.g[glyph]])
+  return prose(c, y, x, w, "After a repo's name: its letter, then the checks of its default branch.")
+
+
+def help_pulls(s, c, y, x, w):
+  y = heading(c, y, x, w, "PULL REQUESTS AND CHECKS")
+  y = prose(c, y, x, w, "No number on a brick: its pull request's worst checks, else its state.")
+  for table in (PULL, CHECKS):
+    y = flow(c, y, x, w, [(s.g[glyph], word, colour) for word, glyph, colour in table.values()])
+  y = prose(c, y, x, w, "Merged on grey: usually into a branch that is no trunk, so no proof.") + 1
+  face(s, c, y, x, sample(pr=state_of("open", failed=1)))
+  return explain(c, y, x, w, "1 check failed; + is 10 or more", "Enter on its line opens it")
+
+
+def help_green(s, c, y, x, w):
+  y = heading(c, y, x, w, "WHAT A GREEN BAR MEANS")
+  c.put(y, x, " %s " % s.g("ok", verdict([])[0]), "on_accent", "green", bold=True)
+  y = prose(c, y + 2, x, w, "Every repo found could be read. In them your commits are on a remote or merged into a trunk, and "
+            "nothing is uncommitted or stashed. Commits of others are not counted.") + 1
+  return prose(c, y, x, w, "Not checked: repos elsewhere, skipped or deeper than the setting depth; commits under an address of yours "
+               "that git and the setting emails do not name; files git ignores or that are marked assume-unchanged or "
+               "skip-worktree; tags never pushed; commits only a tag or the reflog holds; merges without a conflict or solved by "
+               "taking one side whole; clones in ignored folders you may not read; whether a remote is on this disk; remotes "
+               "since the last fetch.", fg="fg_mute")
+
+
+def help_keys(s, c, y, x, w):
+  label = 14
+
+  def group(y, x, w, where):
+    y = prose(c, y, x, w, WHERE[where], fg="fg_mute", italic=True)
+    for names, words, at in KEYMAP:
+      if at == where:
+        keys = " ".join(SHOWN.get(n, n) for n in names.split())
+        if label + 16 > w:  # no room beside it
+          y = prose(c, prose(c, y, x, w, keys, bold=True), x + 16, w - 16, words, fg="fg_mute")
+          continue
+        y = max(prose(c, y, x, label, keys, bold=True), prose(c, y, x + label + 2, w - label - 2, words, fg="fg_mute"))
+    return y
+
+  y = heading(c, y, x, w, "KEYS")
+  if w < 68:
+    for where in WHERE:
+      y = group(y, x, w, where) + 1
+    return y - 1
+  half = (w - 2) // 2
+  return max(group(group(y, x, half, "wall") + 1, x, half, ""), group(group(y, x + half + 2, half, "repo") + 1, x + half + 2, half, "help"))
+
+
+def help(s, w, h):
+  # drawn whole on a canvas of its own, of which the screen shows what fits
+  body, c = Canvas(w, max(400, h)), Canvas(w, h)
+
+  def column(x, width, *sections):
+    y = 0
+    for section in sections:
+      y = section(s, body, y, x, width) + 1
+    return y - 1
+
+  if w >= WIDE:
+    half = (w - 5) // 2
+    total = max(column(1, half, help_colours, help_pulls, help_green), column(half + 4, half, help_bricks, help_marks, help_keys))
+  else:
+    total = column(1, w - 3, help_colours, help_bricks, help_pulls, help_marks, help_green, help_keys)
+  vh = h - 2
+  s.help_page, s.help_max = max(1, vh - 1), max(0, total - vh)
+  s.help_top = min(s.help_top, s.help_max)
+  c.rows[2:] = [body.rows[y] for y in range(s.help_top, s.help_top + vh)]
+  c.over += body.over
+  c.fill(0, 0, w, "surface_1")
+  c.put(0, 1, s.g["back"] + " ", "fg_mute", act=("back",))
+  c.put(0, 3, cut("what the wall shows", w - 6), bold=True, act=("back",))
+  exit_button(s, c)
+  scrollbar(c, vh, s.help_top, total)
   return c
 
 

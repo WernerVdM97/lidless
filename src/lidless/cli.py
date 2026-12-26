@@ -150,6 +150,13 @@ def cmd_doctor(conf):
   else:
     ok, _ = ran(github.command(), "auth", "status", "--hostname", "github.com")
     rows.append(("github", "ok" if ok else "warn", "gh is logged in" if ok else "run: gh auth login"))
+  from .app import lazygit_command
+  if shutil.which(lazygit_command() or ""):
+    rows.append(("lazygit", "ok", "ctrl-g opens it"))
+  elif lazygit_command():  # only the setting can be wrong
+    rows.append(("lazygit", "warn", "LIDLESS_LAZYGIT is no command: " + lazygit_command()))
+  else:
+    rows.append(("lazygit", "off", "install lazygit to open it with ctrl-g: https://github.com/jesseduffield/lazygit"))
   p = config.path()
   site = conf.text("jira_url")
   if site:

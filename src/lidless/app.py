@@ -72,6 +72,7 @@ class State:
     self.pointed = None  # what lies under the pointer
     self.lazygit = None  # the command, where there is one
     self.rows, self.row, self.top, self.height = [], 0, 0, 10
+    self.help_top, self.help_max, self.help_page = 0, 0, 1  # the last two are of the frame drawn
     self.busy, self.found, self.partial, self.total, self.scanned = False, [], {}, 0, 0
     self.now = self.seen = time.time()
     self.message = ""
@@ -106,6 +107,9 @@ class State:
     first = next((i for i, b in enumerate(self.rows) if isinstance(b, dict)), 0)
     self.top = max(self.top, self.row - self.height + 1)
     self.top = min(self.top, 0 if self.row == first else self.row, max(0, len(self.rows) - self.height))
+
+  def scroll_help(self, by):
+    self.help_top = min(max(self.help_top + by, 0), self.help_max)
 
   def step(self, by):
     """Next or previous repo on the wall."""
@@ -270,6 +274,8 @@ class App:
       s.move(3 * ev[1])
     elif ev[0] == "wheel" and s.view == "wall":
       s.step(ev[1])
+    elif ev[0] == "wheel" and s.view == "help":
+      s.scroll_help(3 * ev[1])
     elif ev[0] == "key":
       s.message = ""
       return self._key(ev[1])
@@ -288,7 +294,7 @@ class App:
     elif act[0] == "lazygit":
       self.open_lazygit()
     elif act[0] == "help":
-      s.view, s.under = "help", s.view
+      s.view, s.under, s.help_top = "help", s.view, 0
     elif act[0] == "back":
       s.view = s.under if s.view == "help" else "wall"
 
@@ -298,7 +304,11 @@ class App:
       return False
     if s.view == "scan":
       return k != "esc"
-    if k == "?" or s.view == "help":
+    scrolls = {"up": -1, "k": -1, "down": 1, "j": 1, "pgup": -s.help_page, "pgdn": s.help_page,
+               "home": -10 ** 6, "g": -10 ** 6, "end": 10 ** 6, "G": 10 ** 6}
+    if s.view == "help" and k in scrolls:
+      s.scroll_help(scrolls[k])
+    elif k == "?" or s.view == "help":
       self._click(("back",) if s.view == "help" else ("help",))
     elif k == "ctrl-r":
       if not s.busy:

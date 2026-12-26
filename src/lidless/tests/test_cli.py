@@ -160,6 +160,15 @@ class Rest(Case):
       self.assertEqual(code, 0)
       self.assertRegex(out, "(?m)^%s$" % line)
 
+  def test_doctor_says_whether_lazygit_is_found(self):
+    for command, line in (("/bin/sh", r"lazygit +ok +ctrl-g opens it"),
+                          ("/nowhere/lazygit", r"lazygit +warn +LIDLESS_LAZYGIT is no command: /nowhere/lazygit"),
+                          ("", r"lazygit +off +install lazygit to open it with ctrl-g: https://github\.com/jesseduffield/lazygit")):
+      with mock.patch.dict(os.environ, LIDLESS_LAZYGIT=command), mock.patch("lidless.app.shutil.which", lambda c, w=shutil.which: w(c) if c != "lazygit" else None):
+        code, out, _ = self.run_cli("doctor")
+      self.assertEqual(code, 0)
+      self.assertRegex(out, "(?m)^%s$" % line)
+
   def test_doctor_names_what_is_wrong(self):
     conf = self.write(".", "l.conf", "roots=/nowhere\npalette=/nope\ncolour=1\n")
     with mock.patch.dict(os.environ, LIDLESS_CONFIG=conf):
