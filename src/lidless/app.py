@@ -18,6 +18,7 @@ import time
 from . import deck, github, glyphs, landed, palette, repos, term, views
 
 KEYS = "ABCDEFGHIJKLMNOPRSTUVWXYZ"  # without Q, which quits
+REST = .15  # seconds a selection has to hold still before git is asked about it
 
 
 def lazygit_command():
@@ -77,6 +78,8 @@ class State:
     self.busy, self.found, self.partial, self.total, self.scanned = False, [], {}, 0, 0
     self.now = self.seen = time.time()
     self.message = ""
+    # want: what the footer drawn needs, (key, ts, bases) of `repos.fork`. bases: {key: its answer}, of this scan
+    self.want, self.bases = None, {}
 
   def repo_at(self, path):
     return next((r for r in self.repos if r["path"] == path), None)
@@ -155,6 +158,8 @@ class App:
     self.s.lazygit = lazygit_command()
     self.agents = []  # as swarmdeck last told
     self.deck = deck.Deck(lambda got: self._post(None, "agents", got))  # of no run: a rescan keeps it
+    # the look the bases belong to, whether git is being asked, and since when what has been wanted
+    self.looks, self.asking, self.resting = 0, False, (None, 0)
 
   # threads
   def start(self, fresh=False):
@@ -186,6 +191,23 @@ class App:
         post("sized", r["path"], got)
     except Exception as e:  # a bug here must not look like a clean machine
       post("failed", "%s: %s" % (type(e).__name__, e))
+
+  def _wonder(self):
+    """Ask where the selected branch forked, once the selection rests, and never two at a time."""
+    want = self.s.want
+    key = want and want[0]
+    if key != self.resting[0]:
+      self.resting = key, time.monotonic()
+    if key and not self.asking and key not in self.s.bases and time.monotonic() - self.resting[1] >= REST:
+      self.asking = True
+      threading.Thread(target=self._ask_base, args=(self.looks,) + want, daemon=True).start()
+
+  def _ask_base(self, looks, key, ts, bases):
+    found = None
+    try:
+      found = repos.fork(key[0], key[1], ts, bases)
+    finally:  # also then, or nothing would be asked again
+      self._post(None, "base", looks, key, found)
 
   @staticmethod
   def _known(rs):
@@ -231,7 +253,7 @@ class App:
         run_id, kind, *rest = self.inbox.get_nowait()
       except queue.Empty:
         return
-      if run_id in (None, self.run_id):
+      if run_id in (None, self.run_id):  # None: whoever asked sorts it out
         getattr(self, "_" + kind)(*rest)
 
   # messages
@@ -269,6 +291,7 @@ class App:
         r["key"] = free.pop(0)
     s.busy, s.seen, s.partial = False, s.now, {}
     deck.assign(s.repos, self.agents)
+    s.bases, self.looks = {}, self.looks + 1
     if s.view == "scan":
       s.view = "wall"
     if s.hot and not s.repo_at(s.hot[1]):
@@ -301,6 +324,11 @@ class App:
   def _agents(self, agents):
     self.agents = agents
     deck.assign(self.s.repos, agents)
+
+  def _base(self, looks, key, found):
+    self.asking = False
+    if looks == self.looks:
+      self.s.bases[key] = found
 
   def _note(self, text):
     self.s.message = text
@@ -457,6 +485,7 @@ class App:
     self.s.now = time.time()
     self.s.g = glyphs.Glyphs(glyphs.tier(self.s.tier, w))
     self.frame = views.draw(self.s, w, h)
+    self._wonder()
     return self.frame
 
   def patience(self):
@@ -469,6 +498,9 @@ class App:
       if time.time() - s.seen >= every:
         self.start()
       again = min(again, every)
+    key, since = self.resting
+    if key and not self.asking and key not in s.bases:
+      again = min(again, max(.01, since + REST - time.monotonic()))
     # the loading sign turns on the wall as often as the scan view's eye, and only while it has something to say
     return .1 if s.view == "wall" and s.g.tier == "nerd" and views.proving(s.repos) else again
 

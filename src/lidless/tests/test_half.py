@@ -175,7 +175,7 @@ class Words(unittest.TestCase):
     self.assertNotIn("\u2713 1 clean", text(state([r], "plain")))
 
   def test_the_one_line_per_repo_shows_it(self):
-    rs = [repo("repo%d" % i, [branch("x", commit=1)]) for i in range(30)]
+    rs = [repo("repo%d" % i, [branch("x", commit=1)]) for i in range(29)]
     rs.append(repo("zz", [branch("x", merge=1, doing="merge")], [tree("t", branch="x", merge=1, doing="merge")]))
     s = state(rs, "plain")
     line = next(line for line in text(s, 50, 40).split("\n") if " zz " in line)

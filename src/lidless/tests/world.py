@@ -39,6 +39,11 @@ class World(unittest.TestCase):
     self.git(d, "commit", "-q", "-m", msg, "--author", author)
     return self.git(d, "rev-parse", "HEAD")
 
+  def used(self, d, name, at="main"):
+    """A branch at a commit that was elsewhere before, so not a brand new one."""
+    self.git(d, "branch", name, self.git(d, "commit-tree", "-m", "elsewhere", at + "^{tree}"))
+    self.git(d, "branch", "-f", name, at)
+
   def clone(self, name="app", url="https://github.com/acme/%s.git"):
     """A clone in sync with its remote, one commit on main and one on develop."""
     up = os.path.join(self.top, "remotes", name + ".git")

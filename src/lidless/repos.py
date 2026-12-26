@@ -19,6 +19,7 @@ worktrees lie about. The dict `scan` fills:
                                       not committed; n adds those and the stashes that have not landed
   other                               commits on no remote by somebody else, or merges git made alone
   behind fetched                      as of the last fetch, which lidless never does itself
+  shallow                             history is cut off, so nothing is said of where a branch forked
   ignored                             [(bytes, path)], None until `sizes` has run
   ci prs mine fail                    from github.py
   scanned                             what `keep` saved, of the repo, each branch and each worktree
@@ -45,6 +46,7 @@ _LOCAL = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_O
           "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_PREFIX", "GIT_CEILING_DIRECTORIES")
 # status may not refresh the index, nothing may start a daemon, ask for a password or print signatures
 _ALWAYS = ("-c", "core.fsmonitor=false", "-c", "log.showSignature=false", "-c", "log.mailmap=false")
+_MADE = "branch: Created from "  # the reflog's words
 SKIP = {"node_modules", ".git", ".cache", ".Trash"}
 TRUNK = {"main", "master", "develop", "dev", "trunk"}
 _OID = re.compile(r"[0-9a-f]{40}([0-9a-f]{24})?")
@@ -383,13 +385,14 @@ def _yours(r, revs):
 def new_repo(path, error="", name="", nested=False):
   return {"path": path, "name": name or os.path.basename(path), "nested": nested, "key": "", "owner": "", "repo": "", "host": "", "web": "",
           "branches": [], "trees": [], "tags": [], "stashes": [], "bricks": [], "commit": 0, "edit": 0, "new": 0, "merge": 0, "n": 0, "other": 0,
-          "behind": 0, "fetched": None, "remotes": 0, "remote": False, "me": [], "ignored": None, "origin": {}, "ci": {}, "prs": 0, "mine": [],
+          "behind": 0, "fetched": None, "shallow": False, "remotes": 0, "remote": False, "me": [], "ignored": None, "origin": {}, "ci": {}, "prs": 0, "mine": [],
           "home": "", "default": "", "keepers": [], "fail": 0, "wall": None, "face": None, "error": error}
 
 
 def _item(kind, name, **k):
   out = {"kind": kind, "name": name, "letter": "", "oid": "", "ts": 0, "subject": "", "commit": 0, "other": 0, "edit": 0, "new": 0,
-         "files": [], "behind": 0, "up": False, "tree": "", "path": "", "branch": "", "clear": False, "pr": None, "merged": None,
+         "files": [], "behind": 0, "up": False, "fresh": False, "tree": "", "path": "", "branch": "", "clear": False, "pr": None, "merged": None,
+         # fresh: a branch that was just made and holds nothing yet, a matter of looks, see `_fresh`
          # not finished: the word, a merge to commit, what a rebase is about, and whether that bars it from going
          # came: the ids a rebase or bisect started from
          "doing": "", "merge": 0, "rebasing": "", "step": "", "held": False, "came": [],
@@ -644,6 +647,60 @@ def _twins(p, trees):
     t["twin"] = min(found)[1] if found else ""
 
 
+def _reflog(common, name):
+  """How a branch that has not moved since was made, in the words of its reflog. None when there is no reflog to
+  go by, False when it holds more than that, or cannot be read."""
+  try:
+    with open(os.path.join(common, "logs", "refs", "heads", name), encoding="utf-8", errors="surrogateescape") as f:
+      first = f.readline()
+      for line in f:
+        old, new = line.split(" ", 2)[:2]
+        if old != new:  # a rename writes a line too, and moves nothing
+          return False
+  except (FileNotFoundError, NotADirectoryError):
+    return None
+  except (OSError, ValueError):
+    return False
+  if not first:
+    return None
+  ids, _, said = first.rstrip("\n").partition("\t")
+  if ids.split(" ")[0].strip("0"):  # its creation has expired
+    return False
+  if said.startswith("clone:"):
+    return None
+  return said[len(_MADE):] if said.startswith(_MADE) else False
+
+
+def _fresh(r, common, remotes, had):
+  """Mark the branches that were just made and hold nothing yet: not moved since, and on a base. Without a reflog
+  only on the first-parent line of one, since what was merged is off it. had: names whose upstream of the same name
+  is gone or further. When in doubt a branch is not new. What is on it is on the base, so the base's brick counts it."""
+  if _there(os.path.join(common, "reftable")):  # the reflogs are in there, not in files
+    return
+  bases = {oid for name, oid in r["origin"].items() if trunk(r, name)}
+  bases |= {b["oid"] for b in r["branches"] if trunk(r, b["name"]) and b["oid"]}
+  made, unsaid = [], []
+  for b in r["branches"] if bases else []:
+    name = b["name"]
+    if not b["oid"] or trunk(r, name) or name in had or r["origin"].get(name, b["oid"]) != b["oid"]:
+      continue
+    start = _reflog(common, name)
+    if start is None:
+      unsaid.append(b)
+    # made from what a remote has under this name, so it is not new here
+    elif start is not False and not any(start in (m + "/" + name, "refs/remotes/%s/%s" % (m, name)) for m in remotes):
+      made.append(b)
+  tips = {b["oid"] for b in made + unsaid} - bases
+  off = set(git(r["path"], "rev-list", *tips, "--not", *bases).split()) if tips else set()
+  unsaid = [b for b in unsaid if b["oid"] not in off]
+  if unsaid:  # no older than the oldest of them, or a long history is walked to its end
+    since = "--max-age=%d" % min(b["ts"] for b in unsaid)
+    line = set(git(r["path"], "rev-list", "--first-parent", since, *bases).split())
+    unsaid = [b for b in unsaid if b["oid"] in line]
+  for b in unsaid + [b for b in made if b["oid"] not in off]:
+    b.update(fresh=True, clear=False, commit=0, other=0)
+
+
 def author(p, oid):
   """Who wrote most of the commits on no remote."""
   names = Counter(git(p, "log", "--format=%an", oid, "--not", "--remotes", "--").rstrip("\n").split("\n")).most_common()
@@ -691,11 +748,14 @@ def _scan(r, emails):
     if maybe(p, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/" + base):
       merged |= set(git(p, "for-each-ref", "refs/heads", "--merged", "refs/remotes/origin/" + base, "--format=%(refname)").split())
   fmt = "%00".join("%%(%s)" % f for f in ("refname", "objectname", "upstream", "upstream:track", "committerdate:unix", "worktreepath", "contents:subject"))
+  had = set()  # branches whose remote has, or had, more than they do
   for line in git(p, "for-each-ref", "refs/heads", "--format=" + fmt).split("\n"):
     if not line:
       continue
     ref, oid, up, track, ts, tree, subject = line.split("\0")
     name = ref[len("refs/heads/"):]
+    if up in ("refs/remotes/%s/%s" % (m, name) for m in remotes) and ("gone" in track or "behind" in track):
+      had.add(name)
     up = up.startswith("refs/remotes/") and "gone" not in track  # a branch may also track a local one
     own, other = (0, 0) if up and "ahead" not in track else unpushed(r, oid)
     behind = re.search(r"behind (\d+)", track)
@@ -790,6 +850,8 @@ def _scan(r, emails):
       _cannot(r, e)
 
   _twins(p, r["trees"])
+  r["shallow"] = _there(os.path.join(common, "shallow"))
+  _fresh(r, common, remotes, had)
   for b in r["branches"]:
     if b["name"] in held or b["held"]:
       b.update(held=True, clear=False)
@@ -977,6 +1039,40 @@ def tally(r):
 
 def urgency(b):
   return -bool(b["commit"]), -bool(b["edit"] + b["new"] + b["merge"] or b["doing"]), -b["clear"], -b["ts"]
+
+
+# the base of a branch --------------------------------------------------
+def bases(r, b):
+  """[(name, tip)] that a branch or detached worktree may have forked from, the default branch first: the trunks of
+  the remote, or without one the local ones. None for a trunk, and none in a shallow clone."""
+  if r["shallow"] or not b["oid"] or not (b["kind"] == "branch" and not trunk(r, b["name"]) or detached(b)):
+    return []
+  have = r["origin"].items() if r["remotes"] else [(x["name"], x["oid"]) for x in r["branches"]]
+  return sorted(((name, oid) for name, oid in have if oid and trunk(r, name)), key=lambda x: (x[0] != r["default"], x[0]))
+
+
+def fork(path, oid, ts, bases):
+  """(base, commits on it that oid does not have, date of the fork) for the base with the fewest commits on oid's
+  side since, the first one on a tie. ts: the date of oid. None when none has history in common, or git fails."""
+  name, tip = bases[0]
+  if tip == oid:  # the scan knows all of it
+    return name, 0, ts
+  best = None
+  try:
+    for name, tip in bases:
+      try:
+        start = git(path, "merge-base", tip, oid).strip()
+      except GitError:
+        continue
+      behind, ahead = map(int, git(path, "rev-list", "--left-right", "--count", tip + "..." + oid).split())
+      if best is None or ahead < best[0]:
+        best = ahead, name, behind, start
+    if best is None:
+      return None
+    _, name, behind, start = best
+    return name, behind, int(git(path, "log", "-1", "--format=%ct", start, "--"))
+  except (GitError, ValueError):
+    return None
 
 
 # ignored files ---------------------------------------------------------

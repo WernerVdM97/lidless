@@ -1059,7 +1059,8 @@ class Kept(unittest.TestCase):
     r.g("branch", "-D", "topic")
     self.assertEqual(self.look(r)[0], {})  # only a trunk stands there, which would be landed on itself
     for name in ("a", "topic"):  # listed before the trunk and after it
-      r.g("branch", "-f", name, "develop")
+      r.g("branch", "-f", name, "main")
+      r.g("branch", "-f", name, "develop")  # moved, so not a brand new one
       self.assertEqual(self.look(r)[0], {r.rev(name): self.yes(r, "ancestor", "develop", True, "develop")})
       r.g("branch", "-m", name, "topic")
     r.g("branch", "-D", "develop")

@@ -1,7 +1,8 @@
 """Draws the four views: scan, wall, tree and help. Each takes the State and a size and gives a Canvas.
 
 Colour carries one meaning everywhere: red commits on no remote, yellow uncommitted files or merge,
-purple stashes, green merged or landed and ready to go, stashes too, grey nothing to do. A muted red is red still
+purple stashes, green merged or landed and ready to go, stashes too, grey nothing to do, with a green sprout on a
+branch that was just made. A muted red is red still
 being checked for having landed, a brick half grey and half green has landed on the local base only.
 Orange words and the mark `half` say that something was started and not finished.
 """
@@ -65,6 +66,20 @@ def home(path):
   return path
 
 
+def since(t, now):
+  """`ago` in whole words: 3 weeks ago."""
+  short = ago(t or 1, now)
+  if short == "now":
+    return "just now"
+  return many(int(short[:-1]), {"w": "week", "d": "day", "h": "hour", "m": "minute"}[short[-1]]) + " ago"
+
+
+def forked(s, found):
+  """What `repos.fork` found, in words."""
+  name, behind, ts = found
+  return "%d behind %s, forked %s" % (behind, name, since(ts, s.now)) if behind else "up to date with " + name
+
+
 def verdict(rs):
   """(what to say, is it safe). The one place that decides."""
   risky, broken = sum(1 for r in rs if r["n"]), sum(1 for r in rs if r["error"])
@@ -91,6 +106,11 @@ def look(b):
   if b["landed"]:
     return ("local" if counts else "") if b["landed"]["local"] else "" if counts else "landed"
   return "proving" if b["proving"] and counts else ""
+
+
+def sprout(b):
+  """Is it shown as a brand new branch? What GitHub knows of it wins."""
+  return bool(b.get("fresh")) and not (b["merged"] or b["pr"])
 
 
 def all_proving(r):
@@ -356,6 +376,8 @@ def about(s, r, b, w):
       state.append((g("broom", "merged"), {"fg": "fg_mute"}))
   elif b["merged"]:
     state.append((g("broom", "merged in #%d" % b["merged"]["number"]), {"fg": "fg_mute" if b["held"] or b["keeps"] else "green", "bold": True, "link": b["merged"]["url"]}))
+  elif sprout(b):
+    state.append((g("sprout", "new, nothing committed yet"), {"fg": "green"}))
   elif look(b) == "landed":
     state.append((checked(g, b), {"fg": "green" if b["clear"] else "fg_mute", "bold": True}))
   elif b["clear"]:
@@ -374,6 +396,11 @@ def about(s, r, b, w):
     lines += stopped(g, b, w)
   if b["subject"]:
     lines.append([(ago(b["ts"], s.now), dim), (b["subject"], {})])
+  at = repos.bases(r, b)
+  if at:  # its line is there before the answer is, so that nothing moves when it comes
+    s.want = (r["path"], b["oid"]), b["ts"], at
+    found = s.bases.get(s.want[0])
+    lines.append([(forked(s, found) if found else "", {"fg": "fg_mute"})])
   if p:
     word, glyph, colour = PULL[p["state"]]
     number = "PR #%d" % p["number"] if g.tier == "plain" else g(glyph, "#%d" % p["number"])
@@ -524,6 +551,8 @@ def detail(s, b):
     return icon + (str(n) if n < 10 else "+")
   if p:
     return " " + s.g[PULL[p["state"]][1]]
+  if sprout(b):
+    return " " + s.g["sprout"]
   return " " + s.g["broom"] if b["clear"] and look(b) == "landed" else "  "
 
 
@@ -552,6 +581,8 @@ def face(s, c, y, x, b, stashes=0, hot=False, act=None):
   p = b and b["pr"]
   if p and not colour and not hot and not (b["commit"] or b["edit"] + b["new"] or alone(b) or p["checks"]):
     c.put(y, x + 3, s.g[PULL[p["state"]][1]], PULL[p["state"]][2], bg, bold=True, act=act)  # a plain brick has room for its colour
+  if b and sprout(b) and not (colour or hot or b["commit"] or b["edit"] + b["new"]):
+    c.put(y, x + 3, s.g["sprout"], "green", bg, bold=True, act=act)
   return bg, tail
 
 
@@ -652,7 +683,7 @@ def wall(s, w, h):
   totals(s, c, 2)
   risky, clean = [r for r in s.repos if on_wall(r)], [r for r in s.repos if not on_wall(r)]
   s.shown = [r["path"] for r in risky + clean]
-  fh = 5 if h >= 28 else 4
+  fh = 6 if h >= 28 else 4
   lines = []
   for r in clean:
     size = (2 if r["key"] else 0) + cells(cut(r["name"], w - 12)) + (len(str(r["behind"])) + 2 if r["behind"] else 0) + 3
@@ -785,7 +816,7 @@ def tree(s, w, h):
   exit_button(s, c)
   if r["error"]:
     c.put(1, 1, cut(g("bad", r["error"]), w - 2), "red", bold=True)
-  fh = 7 if h >= 24 else 5
+  fh = 8 if h >= 24 else 5
   s.height = vh = h - 2 - fh
   s.keep_in_view()
   # as much of a pull request as leaves the names room; the columns before it move over
@@ -849,6 +880,8 @@ def tree(s, w, h):
       x = cols["pr"] - marks_width(marks)
       for n, (text, hue) in enumerate(marks):
         x = c.put(y, x, text + " " * (n < len(marks) - 1), hue, link=b["pr"]["url"])
+    elif sprout(b):
+      c.right(y, cols["pr"], g["sprout"], fg="green")
     elif b["clear"]:
       c.right(y, cols["pr"], g["broom"] if g.tier == "nerd" else "landed" if look(b) == "landed" and not b["merged"] else "merged", fg="green")
   scrollbar(c, vh, s.top, len(s.rows))
@@ -937,7 +970,8 @@ def help_colours(s, c, y, x, w):
                             "can go; if in a worktree, look at ignored files first"),
                            (sample(clear=True, landed=proof), "landed in main another way", "can go, as above"),
                            (sample(commit=3, landed=dict(proof, local=True)), "landed in main here, not pushed", "push main"),
-                           (sample(), "nothing to do", "")):
+                           (sample(), "nothing to do", ""),
+                           (sample(fresh=True), "new branch, nothing committed yet", "")):
     face(s, c, y, x, b, 4)
     y = explain(c, y, x, w, meaning, todo) + (w < BESIDE)
   y = prose(c, y + (w >= BESIDE), x, w, "The number counts those commits, files or stashes; ++ is 100 or more.", fg="fg_mute")
@@ -1050,6 +1084,7 @@ def help(s, w, h):
 
 
 def draw(s, w, h):
+  s.want = None  # what the footer of this frame asks of git
   if w < MIN_W or h < MIN_H:
     c = Canvas(w, h)
     c.put(0, 0, cut("needs %dx%d" % (MIN_W, MIN_H), w), "fg_mute")

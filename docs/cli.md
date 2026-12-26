@@ -101,6 +101,7 @@ Its second mark is the number of commits or files that are only here. Without an
 | green | merged into a trunk, or landed there in another form, with nothing left to lose: can be deleted. Its worktree, if it has one, goes first and takes the ignored files in it along, so look at those. The footer names the proof of a landed one: `landed in origin/main as 3b8f21a`, or `landed in origin/main, in several commits` |
 | half grey, half green with `✓` | landed on your local main only. It is still work: it counts as commits on no remote until main is pushed, and the footer says `landed in main here, main is not pushed`. The totals count these as `landed here` |
 | grey | nothing to do |
+| grey with a green sprout (`*` without a Nerd Font) | a branch that was just made and holds nothing yet. The footer says `new, nothing committed yet`. It is not one of the totals' `to clear`. Made from a trunk that is not pushed yet, the trunk is red and the new branch is not |
 
 Files, a merge and anything unfinished come first: such a brick looks as it would without the above. While anything is being checked, the wall's bar has a loading sign and how many bricks are left, `checking 7` (on a narrow screen the sign and the number), and it never says it is safe. The tiles stay where they are when the answers come, until the next look. The sign turns with a Nerd Font and stands still in the plain set. A repo whose red is all being checked has its count muted too, in the list of repos and in the footer.
 
@@ -123,6 +124,10 @@ On the wall a repo's bricks come in this order: the checked-out branch (in a bar
 | skipped | `-` | grey |
 
 An item's footer and its line on a repo's page show every group, such as `✗1 ✓4`; where there is no room, and beside a repo's name, only the worst. On a very narrow page a line drops that too when it would push out the branch names; the footer still has it.
+
+A branch is new while its reflog holds nothing but its creation (a rename changes nothing) and its tip is on a trunk, of the remote or a local one. One that was fast-forwarded into a trunk has commits in its reflog, so it is merged. Without a reflog, as in a bare clone, the tip has to be on the first-parent line of a trunk, and then a branch that was fast-forwarded looks new too. When in doubt it is not new: a branch made from what the remote has under the same name, or one in a repo with reftables.
+
+The footer of a branch that is no trunk, and of a detached worktree, says where it stands against its base: `142 behind dev, forked 3 weeks ago`, or `up to date with dev`. The base is the trunk of the remote (without a remote a local one) that the branch has the fewest commits of its own against, the default branch on a tie. The age is that of the commit where they parted. git is asked once the selection rests, so the line comes a moment later, and stays empty in a shallow clone, without history in common or when git fails. Where the terminal is under 28 rows high the wall's footer has no room for it.
 
 ## Detached worktrees
 

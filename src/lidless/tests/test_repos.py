@@ -424,8 +424,10 @@ class Details(Case):
 
   def test_merged_branches_can_go_unless_checked_out(self):
     self.clone()
-    self.git("app", "branch", "feature/old")
-    self.git("app", "checkout", "-q", "-b", "feature/just-made")
+    self.used("app", "feature/old")
+    self.used("app", "feature/checked-out")
+    self.git("app", "checkout", "-q", "feature/checked-out")
+    self.git("app", "branch", "feature/just-made")
     self.assertEqual({b["name"] for b in self.scan()["branches"] if b["clear"]}, {"feature/old"})
 
   def test_behind(self):
