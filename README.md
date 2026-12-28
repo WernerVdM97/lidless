@@ -11,7 +11,7 @@ See what was never pushed before you close the lid.
 
 <img alt="Python 3.9 or later" src="https://img.shields.io/badge/python-3.9%2B-89b4fa?style=flat-square&labelColor=1e1e2e">
 <img alt="No dependencies" src="https://img.shields.io/badge/dependencies-none-a6e3a1?style=flat-square&labelColor=1e1e2e">
-<img alt="Writes only when asked" src="https://img.shields.io/badge/writes-only%20when%20asked-a6e3a1?style=flat-square&labelColor=1e1e2e">
+<img alt="Asks before it writes" src="https://img.shields.io/badge/your%20repos-asks%20before%20it%20writes-a6e3a1?style=flat-square&labelColor=1e1e2e">
 <img alt="Runs on macOS and Linux" src="https://img.shields.io/badge/runs%20on-macOS%20%C2%B7%20Linux-cba6f7?style=flat-square&labelColor=1e1e2e">
 <a href="LICENSE"><img alt="MIT licence" src="https://img.shields.io/badge/licence-MIT-fab387?style=flat-square&labelColor=1e1e2e"></a>
 
@@ -54,7 +54,7 @@ Press a letter or click a tile twice: branches, worktrees, stashes and the files
 
 ### 🧹 What can go
 
-Squash-merged branches, and worktrees left over from a review, turn green once git finds all of their work on a trunk of the remote, or GitHub says the very commit you hold was merged into one.
+Squash-merged branches, and worktrees left over from a review, turn green once git finds all of their work on a trunk of the remote, or GitHub says the very commit you hold was merged into one. Tick the branches and stashes among them, say yes, and they go, with a way back.
 
 </td>
 <td valign="top">
@@ -68,7 +68,7 @@ Open pull requests and their checks, on the branch they belong to. Every link cl
 
 ### 🙈 Hands off
 
-It fetches when you say yes, and never touches your branches or files. If it cannot read a repo, it will not call you safe.
+It writes only after your yes: to fetch, and to remove branches and stashes that have landed, each with a backup. It never touches your files. If it cannot read a repo, it will not call you safe.
 
 </td>
 </tr>
@@ -98,7 +98,7 @@ Reading the script first, the dev channel, uninstalling: [docs/install.md](docs/
 | `lidless ls` | the same as a list, or `--json` |
 | `lidless check` | one line and an exit status, for scripts |
 
-In the dashboard: <kbd>A</kbd> to <kbd>Z</kbd> open a repo, <kbd>↑</kbd> <kbd>↓</kbd> move, <kbd>Enter</kbd> the web page, <kbd>y</kbd> copy the path, <kbd>Ctrl</kbd> <kbd>r</kbd> look again, <kbd>Ctrl</kbd> <kbd>f</kbd> fetch all repos, <kbd>Ctrl</kbd> <kbd>g</kbd> lazygit, <kbd>?</kbd> help, <kbd>q</kbd> quit. The mouse works everywhere: a click pins an item in the footer, a second one opens it, and the footer has buttons for a phone.
+In the dashboard: <kbd>A</kbd> to <kbd>Z</kbd> open a repo, <kbd>↑</kbd> <kbd>↓</kbd> move, <kbd>Enter</kbd> the web page, <kbd>y</kbd> copy the path, <kbd>Ctrl</kbd> <kbd>r</kbd> look again, <kbd>Ctrl</kbd> <kbd>f</kbd> fetch all repos, <kbd>Ctrl</kbd> <kbd>x</kbd> clear what has landed, <kbd>Ctrl</kbd> <kbd>g</kbd> lazygit, <kbd>?</kbd> help, <kbd>q</kbd> quit. The mouse works everywhere: a click pins an item in the footer, a second one opens it, and the footer has buttons for a phone.
 
 <table>
 <tr>
@@ -118,7 +118,7 @@ In the dashboard: <kbd>A</kbd> to <kbd>Z</kbd> open a repo, <kbd>↑</kbd> <kbd>
 </p>
 
 > [!NOTE]
-> "Pushed" means as of the last fetch, and lidless fetches only when you ask it to: <kbd>Ctrl</kbd> <kbd>f</kbd>, then yes. Files that git ignores are listed with their size, but never count as work. More of what it can and cannot see: [docs/architecture.md](docs/architecture.md#what-counts).
+> "Pushed" means as of the last fetch, and lidless fetches only when you ask it to: <kbd>Ctrl</kbd> <kbd>f</kbd>, then yes. Files that git ignores are listed with their size, but never count as work. What it removes, what never, and the way back: [docs/cli.md](docs/cli.md#clear). More of what it can and cannot see: [docs/architecture.md](docs/architecture.md#what-counts).
 
 ## Works with
 

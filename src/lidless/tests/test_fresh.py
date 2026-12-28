@@ -584,7 +584,7 @@ class Footer(Case):
     with mock.patch("lidless.repos.fork", side_effect=RuntimeError), mock.patch("threading.excepthook"):
       self.text(app)
       self.wait(app, lambda: ("/code/a", "feature/a") in app.s.bases)
-    self.assertFalse(app.asking)
+    self.assertFalse(app.fork.busy)
 
   def test_a_new_scan_forgets(self):
     app = self.work()

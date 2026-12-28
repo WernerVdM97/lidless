@@ -249,7 +249,7 @@ class Keymap(Case):
   def setUp(self):
     super().setUp()
     self.done = []
-    for name in ("browse", "copy", "start", "open_lazygit", "ask_fetch"):
+    for name in ("browse", "copy", "start", "open_lazygit", "ask_fetch", "ask_clean", "put_back"):
       p = mock.patch.object(self.app, name, lambda *a, _n=name, **k: self.done.append(_n))
       p.start()
       self.addCleanup(p.stop)
@@ -285,6 +285,23 @@ class Keymap(Case):
         for n in names.split():
           out |= set(string.ascii_lowercase) if n == "a-z" else {n}
     return out
+
+  def test_the_page_that_clears(self):
+    """The table has what is its own. Moving is as in a repo, and so is the way back."""
+    for names, _, where in views.KEYMAP:
+      for key in names.split() if where == "clean" else ():
+        self.s.view = "wall"
+        self.app.open_page()
+        page = self.s.page
+        page.found = {"/code/r03": {"items": {("/code/r03", "branch", "x", "x"): {
+          "item": {"exact": True, "kind": "branch", "why": "merged"}, "key": ("/code/r03", "branch", "x", "x"), "name": "x", "letter": "F", "ts": 0, "at": "r03"}},
+          "barred": "", "trash": [], "errors": [], "trees": 0, "others": 0}}
+        page.due = set()
+        page.lay(self.s.repos)
+        with mock.patch.object(self.s, "find", lambda act: (self.s.repo_at("/code/r03"), None)):
+          self.done.clear()
+          self.app.handle(("key", key))
+        self.assertTrue(self.done or page.ticks, key)
 
   def test_every_key_in_the_table_does_something_and_none_is_missing(self):
     for view in ("wall", "repo", "help"):

@@ -67,6 +67,7 @@ One line per repo that needs attention; `--all` adds the clean ones. After the n
 | <kbd>y</kbd> | | copy the path |
 | <kbd>Ctrl</kbd> <kbd>r</kbd> | look again | look again |
 | <kbd>Ctrl</kbd> <kbd>f</kbd> | fetch all repos, after a question | fetch all repos, after a question |
+| <kbd>Ctrl</kbd> <kbd>x</kbd> | what can be cleared, of all repos | the same, of this repo |
 | <kbd>Ctrl</kbd> <kbd>g</kbd> | open lazygit for the repo or brick in the footer | open lazygit for the line in the footer |
 | <kbd>Esc</kbd> | drop the pin, without one quit | drop the pin, without one back to the wall; straight back: <kbd>←</kbd> <kbd>h</kbd> <kbd>Backspace</kbd> |
 | <kbd>?</kbd> | help | help |
@@ -99,6 +100,37 @@ In an old terminal that reports the mouse without SGR coordinates (mode 1006), c
 
 What the remotes said then counts from there on, also for `ls` and `check` and without a network. A tag that the remote has makes its commits safe, and so all that lie below it, for `stale_days`, since it may be deleted there; where a remote has more than 5,000 tags beside its branches, none of them does. A branch that is still listed here but is gone from the remote does not make anything safe any more, and the footer says `origin no longer has feature/x`; for one that was moved, only what the remote has now counts. That holds until the remote branch changes here or lidless fetches again, however long ago it was. A remote branch that changed here after that fetch, by a push of yours for one, counts as it is. Without such an answer every remote branch counts as git has it.
 
+## Clear
+
+<kbd>Ctrl</kbd> <kbd>x</kbd> on the wall, or a click on `to clear` in its totals, opens a page with the branches and stashes that have landed on a trunk of the remote, by repo; on a repo's page the key opens the same for that repo. You tick what may go, lidless asks, removes it with a backup, and lists what went.
+
+| Key | On this page |
+| --- | --- |
+| <kbd>Space</kbd>, click | tick a line, or take the tick back; on a backup younger than 30 days a click only selects |
+| <kbd>a</kbd>, `all` | tick all with an exact proof; with all of these ticked, none |
+| <kbd>Enter</kbd>, `remove` | ask about what is ticked |
+| <kbd>u</kbd>, `put back` | put back the removed branch or stash in the footer |
+| <kbd>↓</kbd> <kbd>↑</kbd> <kbd>j</kbd> <kbd>k</kbd> wheel, <kbd>PgUp</kbd> <kbd>PgDn</kbd>, <kbd>Home</kbd> <kbd>End</kbd> <kbd>g</kbd> <kbd>G</kbd> | move |
+| <kbd>Esc</kbd> <kbd>←</kbd> <kbd>h</kbd> <kbd>Backspace</kbd> | back, which drops the ticks |
+
+- What a line says: the name (of a stash its message), the proof and the age. `merged in #12`, `merged into origin/main` and `squashed into origin/main in 1a2b3c4` are exact. `weaker: every file reached origin/main` means that every version of its files was on the trunk at some time, but not the change as one: look at it first, <kbd>a</kbd> never ticks it. `nothing of its own, stands on origin/main` is a branch that was reset to the trunk.
+- Nothing is ticked beforehand. A tick belongs to the commit: when a branch moves, the tick goes.
+- The footer names the files that the branch added and dropped again and that no trunk ever had. No proof tells of those, and they go with the branch. The question names them again, and what rests on the weaker proof. Only <kbd>y</kbd> or a click on `(y)es` removes, and a <kbd>y</kbd> held down since before the question does not count.
+- Each item is checked again right before it goes. One that has moved, is checked out or is needed by a rebase, a worktree or another branch stays, and its line says why. In a repo where no fetch of the last 24 hours saw the trunk as it is here, nothing can go: its title says `fetch first`, and <kbd>Ctrl</kbd> <kbd>f</kbd> does that.
+- Never removed: worktrees (a line says how many are to clear too), branches with a checkout, trunks, new branches, anything with work that is not on the remote's trunk, and anything on the remote. Your files are not touched.
+- While it works, <kbd>Esc</kbd> stops after the item it is at. Quitting waits for that item too.
+- It works without `gh` and with `--no-github`, by what git can prove. `ls` and `check` never remove anything.
+
+The backup of each is a ref below `refs/lidless/trash/` in the repo itself, so the commits stay, also those that only the reflog of the branch held. Below `REMOVED` the page lists them, also after a restart. They stay until you remove them: those older than 30 days get a tick box of their own, and going from there is for good. By hand, in the repo:
+
+```sh
+git for-each-ref refs/lidless/trash                                       # what is there
+git branch feature/x refs/lidless/trash/20270115-080000/branch/feature/x  # a branch back
+git stash store -m "my message" <the commit of the stash>                 # a stash back, on top of the list
+```
+
+A branch that <kbd>u</kbd> puts back has its settings again (its upstream, for one). By hand it has not: they are in `lidless/trash/20270115-080000.json` in the git folder, as is the message of a stash. A clone that you delete takes its backups along, and `git push --mirror` would publish them.
+
 ## lazygit
 
 With [lazygit](https://github.com/jesseduffield/lazygit) installed, <kbd>Ctrl</kbd> <kbd>g</kbd>, or a button in the footer or at the top of a repo's page, opens it in the checkout of the item in the footer, else in the main checkout (in a bare repo the one named `base`, else the first). The dashboard looks again when it closes. lazygit is its own program: it can change the repo, and it fetches by itself unless its own setting `git.autoFetch` is off. `lidless doctor` says whether it is found.
@@ -123,7 +155,7 @@ Its second mark is the number of commits or files that are only here. Without an
 | muted red, marked `~` without a Nerd Font | commits still being checked for having landed. They count as red until then |
 | yellow | files or a merge that are not committed |
 | purple | stashes; the number counts those that have not landed. When all have, the brick is green with the mark of one to clear. On the repo's page each landed stash is green, and its footer names the proof. To drop several, start with the highest number: dropping one renumbers those above it |
-| green | merged into a trunk, itself or with the branch it was merged into, or landed there in another form, with nothing left to lose: can be deleted. Its worktree, if it has one, goes first and takes the ignored files in it along, so look at those. The footer names the proof of a landed one: `landed in origin/main as 3b8f21a`, or `landed in origin/main, in several commits` |
+| green | merged into a trunk, itself or with the branch it was merged into, or landed there in another form, with nothing left to lose: can be deleted, by hand or on [the page that clears](#clear). Its worktree, if it has one, goes first and takes the ignored files in it along, so look at those. The footer names the proof of a landed one: `landed in origin/main as 3b8f21a`, or `landed in origin/main, in several commits` |
 | half grey, half green with `✓` | landed on your local main only. It is still work: it counts as commits on no remote until main is pushed, and the footer says `landed in main here, main is not pushed`. The totals count these as `landed here` |
 | grey | nothing to do. With the mark of a merged pull request it is usually in another branch and not in main yet |
 | grey with a green sprout (`*` without a Nerd Font) | a branch that was just made and holds nothing yet. The footer says `new, nothing committed yet`. It is not one of the totals' `to clear`. Made from a trunk that is not pushed yet, the trunk is red and the new branch is not |

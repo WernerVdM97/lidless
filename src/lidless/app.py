@@ -15,12 +15,13 @@ import sys
 import threading
 import time
 
-from . import act, deck, github, glyphs, landed, palette, popup, remotes, report, repos, term, views
+from . import act, deck, github, glyphs, landed, palette, popup, remotes, report, repos, sweep, term, views
 
 KEYS = "ABCDEFGHIJKLMNOPRSTUVWXYZ"  # without Q, which quits
 # seconds in which a Tab after a click is the other half of a double tap, as a phone sends it, and a click after one that
 # changed the view the other half of a double click
 TWICE = .4
+HELD = 1  # a y this soon after one that answered nothing is the same key still held down
 UNREAD = .5  # seconds in which results that have just come up close on nothing: the key was meant for what was there before
 REST = .15  # seconds a selection has to hold still before git is asked about it
 
@@ -94,6 +95,7 @@ class State:
     # want: what the footer drawn needs, (key, ts, bases) of `repos.fork`. bases: {key: its answer}, of this scan
     self.want, self.bases = None, {}
     self.box = None  # over the view: a popup.Ask, Busy or Done, which gets every key and click
+    self.page = None  # the sweep.Page of the view "clean", also while the help lies over it
 
   def repo_at(self, path):
     return next((r for r in self.repos if r["path"] == path), None)
@@ -116,6 +118,11 @@ class State:
     r = self.repo_at(act[1])
     if not r or act[0] == "repo":
       return r and (r, None)
+    if act[0] == "item":  # of the page that clears: by its commit, and what is in the trash is none of the scan
+      if act[2] == "trash":
+        return (r, None) if self.page and act[1:] in self.page.lines else None
+      return next(((r, b) for b in r["stashes"] if b["oid"] == act[4]) if act[2] == "stash" else
+                  ((r, b) for b in r["branches"] if (b["name"], b["oid"]) == act[3:]), None)
     if act[0] == "brick" and act[2] == "stash":
       return (r, None) if r["stashes"] else None
     items = r["bricks"] if act[0] == "brick" else [b for b in views.rows(r) if isinstance(b, dict)]
@@ -126,6 +133,9 @@ class State:
     if self.view == "tree":
       b = self.current()
       return ("row", self.open) + views.ident(b) if b else ("repo", self.open)
+    if self.view == "clean":
+      at = self.page.at and ("item",) + self.page.at
+      return at if at and self.find(at) else ("repo", at[1] if at else self.page.only or self.repos[0]["path"])
     hot = self.hot if self.hot and self.repo_at(self.hot[1]) else self.shown and ("repo", self.shown[0])
     return hot and (hot if self.find(hot) else ("repo", hot[1])) or None
 
@@ -177,6 +187,21 @@ class State:
       self.hot = ("repo", self.shown[(at + by) % len(self.shown)])
 
 
+class Rest:
+  """When to ask git about what the footer shows: once it has rested on it, and never two at a time."""
+  def __init__(self):
+    self.key, self.since, self.busy = None, 0, False
+
+  def due(self, key, known):
+    if key != self.key:
+      self.key, self.since = key, time.monotonic()
+    return bool(key) and not self.busy and key not in known and time.monotonic() - self.since >= REST
+
+  def wait(self, known):
+    """Seconds until then, when there is something to ask."""
+    return max(.01, self.since + REST - time.monotonic()) if self.key and not self.busy and self.key not in known else 1e9
+
+
 class Answers:
   """What GitHub and the proofs say about the repos of one run, whichever comes first. Every count is made here with
   both, so the last message about a repo holds both. rs: copies, which only the threads read."""
@@ -216,10 +241,11 @@ class App:
     self.drawn = None  # (view, repo) of the frame
     self._tap = None  # the last click: (what it pinned or None, when), until a key follows
     self._turned = None  # the last click that changed the view or a box: (where, when), until a key follows
-    # the look the bases belong to, whether git is being asked, and since when what has been wanted
-    self.looks, self.asking, self.resting = 0, False, (None, 0)
-    # fetching: the act.job, its thread, what came of each repo, the names by path, and since when the box is there
-    self.job, self.fetcher, self.told, self.names, self.boxed = None, None, [], {}, None
+    self._early = float("-inf")  # when a y last answered nothing
+    # the look the bases belong to, and the questions about the item in the footer: its base, the files it dropped
+    self.looks, self.fork, self.files = 0, Rest(), Rest()
+    # the work after a yes: its job, its thread, what came of each, the words for what runs, and since when the box is there
+    self.job, self.worker, self.told, self.running, self.boxed = None, None, [], None, None
     self.stopped = float("-inf")  # when the hint was tapped; the clock may start at 0 with the process
 
   # threads
@@ -255,13 +281,14 @@ class App:
 
   def _wonder(self):
     """Ask where the branch in the footer forked, once the footer rests on it, and never two at a time."""
-    want = self.s.want
-    key = want and want[0]
-    if key != self.resting[0]:
-      self.resting = key, time.monotonic()
-    if key and not self.asking and key not in self.s.bases and time.monotonic() - self.resting[1] >= REST:
-      self.asking = True
+    want, page = self.s.want, self.s.page
+    if self.fork.due(want and want[0], self.s.bases):
+      self.fork.busy = True
       threading.Thread(target=self._ask_base, args=(self.looks,) + want, daemon=True).start()
+    key = page.want if page and self.s.view == "clean" else None
+    if self.files.due(key, page.files if page else ()):
+      self.files.busy = True
+      threading.Thread(target=self._ask_files, args=(self.looks, page.lines[key]), daemon=True).start()
 
   def _ask_base(self, looks, key, ts, bases):
     found = None
@@ -269,6 +296,9 @@ class App:
       found = repos.fork(key[0], key[1], ts, bases)
     finally:  # also then, or nothing would be asked again
       self._post(None, "base", looks, key, found)
+
+  def _ask_files(self, looks, line):
+    self._post(None, "dropped", looks, line["key"], sweep.dropped(line))
 
   @staticmethod
   def _known(rs):
@@ -316,13 +346,20 @@ class App:
     self._show(box)
     threading.Thread(target=self._plan, args=(box, [repos.snapshot(r) for r in s.repos]), daemon=True).start()
 
+  def _begin(self, job, running, box, work, *args):
+    """Work after a yes, under a box that says how far it is. running: gives the words for what runs."""
+    self.job, self.running, self.told = job, running, []
+    self._show(box)
+    self.worker = threading.Thread(target=work, args=(job,) + args, daemon=True)
+    self.worker.start()
+
   def _show(self, box):
     self.s.box, self.s.pointed, self.boxed = box, None, None  # when it was drawn first
 
   def _plan(self, box, rs):
     try:
       plans = act.plans(rs)
-      self._post(None, "planned", box, report.question(plans, [r for r, what in plans if not what["left_out"]]))
+      self._post(None, "planned", box, report.question(plans, lambda: self._fetch([r for r, what in plans if not what["left_out"]])))
     except Exception as e:
       self._post(None, "planned", box, popup.Done("nothing was fetched", ["%s: %s" % (type(e).__name__, e)]))
 
@@ -332,10 +369,8 @@ class App:
 
   def _fetch(self, rs):
     """After a yes, and only then."""
-    self.job, self.told, self.names = act.job(), [], {r["path"]: r["name"] for r in rs}
-    self._show(popup.Busy("fetching", len(rs)))
-    self.fetcher = threading.Thread(target=self._fetching, args=(self.job, rs), daemon=True)
-    self.fetcher.start()
+    job, names = act.job(), {r["path"]: r["name"] for r in rs}
+    self._begin(job, lambda: [names[p] for p in job.running()], popup.Busy("fetching", len(rs)), self._fetching, rs)
 
   def _fetching(self, job, rs):
     by, error = {r["path"]: r for r in rs}, ""
@@ -351,10 +386,10 @@ class App:
     finally:
       self._post(None, "fetched", error)
 
-  def _told(self, told):
+  def _told(self, told, failed=None):
     self.told.append(told)
     self.s.box.done += 1
-    self.s.box.failed += bool(told.failed or told.left_out)
+    self.s.box.failed += bool(told.failed or told.left_out) if failed is None else failed
 
   def _fetched(self, error):
     self._show(report.results(self.told, error))
@@ -362,18 +397,117 @@ class App:
     self.start()
 
   def _stop(self):
-    """The first time what waits is dropped, the second time what runs is ended too."""
+    """The first time what waits is dropped, the second time what runs is ended too, if the job can."""
     if not self.s.box.stopping:
       self.s.box.stopping = True
       self.job.stop.set()
-    else:  # it waits for git to go
+    elif self.job.end:  # it waits for git to go
       threading.Thread(target=self.job.end, daemon=True).start()
 
   def end(self):
     """For every way out: takes git with it, and gives the log a moment to say what was cut short."""
     act.end()
-    if self.fetcher:
-      self.fetcher.join(1)
+    if isinstance(self.job, sweep.Job):
+      self.job.stop.set()
+    if self.worker:
+      self.worker.join(1)
+
+  def finish(self):
+    """After the user has quit: the item that is being removed comes to its end first, and no other begins."""
+    if isinstance(self.job, sweep.Job):
+      self.job.stop.set()
+      self.worker.join()
+
+  # clearing
+  def open_page(self):
+    """The page that clears: for the open repo, or for all of the wall."""
+    s = self.s
+    s.page = sweep.Page(s.open if s.view == "tree" else "", s.view)
+    s.page.due = {r["path"] for r in s.page.scope(s.repos)}
+    s.view, s.pin, s.hover = "clean", None, None
+
+  def _look(self):
+    """Read what the page shows where that has changed, one look at a time."""
+    page = self.s.page
+    if page and page.due and not page.reading and not page.over:
+      rs = [repos.snapshot(r) for r in page.scope(self.s.repos) if r["path"] in page.due]
+      page.reading, page.due = True, set()
+      threading.Thread(target=self._looking, args=(page, page.turn, rs), daemon=True).start()
+
+  def _looking(self, page, turn, rs):
+    got = {}
+    try:
+      got.update((r["path"], found) for r, found in repos.each(sweep.look, rs, 4))
+    finally:
+      self._post(None, "looked", page, turn, got)
+
+  def _looked(self, page, turn, got):
+    page.reading = False
+    page.take(got, turn, self.s.repos)
+
+  def _dropped(self, looks, key, files):
+    self.files.busy = False
+    if looks == self.looks and self.s.page:
+      self.s.page.files[key] = files
+
+  def ask_clean(self):
+    """The question about what is ticked. Each is looked at once more before it is named, and until then there is no yes."""
+    s, page = self.s, self.s.page
+    lines = page.chosen()
+    if not lines:
+      s.message = "nothing is ticked"
+      return
+    box = popup.Ask("clear", sweep.ask(lines), ["looking once more whether it may go"], None, ready=False)
+    self._show(box)
+    threading.Thread(target=self._judge, args=(box, page, lines, dict(page.files)), daemon=True).start()
+
+  def _judge(self, box, page, lines, files):
+    olds = [line for line in lines if "entry" in line]
+    try:
+      items = [line for line in lines if "item" in line]
+      done = dict(repos.each(lambda i: sweep.judge(items[i], files.get(items[i]["key"])), range(len(items)), 4))
+      got = [(line, done[i]) for i, line in enumerate(items)]
+      self._post(None, "judged", box, page, got, sweep.question(got, olds, self._clean))
+    except Exception as e:
+      self._post(None, "judged", box, page, [], popup.Done("nothing was removed", ["%s: %s" % (type(e).__name__, e)]))
+
+  def _judged(self, box, page, got, question):
+    page.judged(got, self.s.repos)
+    self._planned(box, question)
+
+  def _clean(self, todo, title="removing"):
+    """After a yes, and only then, but for what is put back. todo: see `sweep.work`."""
+    job = sweep.Job()
+    self._begin(job, job.running, popup.Busy(title, len(todo), bad="not", hints=sweep.HINTS), self._cleaning, todo)
+
+  def _cleaning(self, job, todo):
+    error, trash = "", {}
+    try:
+      sweep.work(todo, job, lambda *one: self._post(None, "told", one, not one[2]["done"]))
+      for path, name in {line["key"][0]: line["at"] for _, line in todo}.items():
+        try:
+          trash[path] = sweep.removed(path, name)
+        except Exception:
+          pass  # the look after the scan says what is wrong
+    except Exception as e:
+      error = "%s: %s" % (type(e).__name__, e)
+    finally:
+      self._post(None, "cleaned", len(todo), trash, error)
+
+  def _cleaned(self, total, trash, error):
+    if self.s.page:
+      self.s.page.went(self.told, trash, self.s.repos)
+    self._show(sweep.results(self.told, total, error))
+    self.job = None
+    self.start()
+
+  def put_back(self, key):
+    """What was removed, back again. It only adds, so there is no question."""
+    line = self.s.page.lines.get(key)
+    if line and "entry" in line:
+      self._clean([("restore", line)], "putting back")
+    else:
+      self.s.message = "select one below REMOVED first"
 
   def pump(self):
     while True:
@@ -428,6 +562,11 @@ class App:
     if s.open and not s.repo_at(s.open):
       s.open, s.under = "", "wall"
       s.view = "wall" if s.view == "tree" else s.view
+    if s.page:
+      if not s.repos or s.page.only and not s.repo_at(s.page.only):
+        s.view, s.under, s.page = "wall" if s.view == "clean" else s.view, "wall", None
+      else:
+        s.page.scanned(s.repos)
     self._relist()
     if s.repos and not s.hot:
       s.hot = ("repo", next((r["path"] for r in s.repos if views.on_wall(r)), s.repos[0]["path"]))
@@ -450,13 +589,15 @@ class App:
     if r:
       github.apply(r, data, counts, proofs)
       self._relist()
+      if self.s.page and self.s.page.scope([r]):
+        self.s.page.due.add(path)
 
   def _agents(self, agents):
     self.agents = agents
     deck.assign(self.s.repos, agents)
 
   def _base(self, looks, key, found):
-    self.asking = False
+    self.fork.busy = False
     if looks == self.looks:
       self.s.bases[key] = found
 
@@ -474,10 +615,10 @@ class App:
       return self._answer_box(ev)
     if ev[0] in ("click", "hover"):
       # an earlier event may have opened another view, whose places nobody has seen yet
-      act = self.frame.at(ev[2], ev[1]) if self.drawn == (s.view, s.open) else None
+      act = self.frame.at(ev[2], ev[1]) if self.drawn == self._here() else None
       if ev[0] == "hover":
         s.pointed = act
-        if act and act[0] in ("repo", "brick", "row"):
+        if act and act[0] in ("repo", "brick", "row", "item"):
           s.hover = act
         elif s.pin:
           s.hover = None  # without a pin the footer keeps it, so that its buttons can be reached
@@ -489,11 +630,14 @@ class App:
       if act == ("quit",):
         return False
       elif act:
-        s.message, was = "", (s.view, s.open, s.box)
+        s.message, was = "", (self._here(), s.box)
         self._click(act)
-        self._turned = (ev[1:], now) if (s.view, s.open, s.box) != was else None
+        self._turned = (ev[1:], now) if (self._here(), s.box) != was else None
     elif ev[0] == "wheel" and s.view == "tree":
       s.move(3 * ev[1])
+    elif ev[0] == "wheel" and s.view == "clean":
+      s.hover = None
+      s.page.move(3 * ev[1])
     elif ev[0] == "wheel" and s.view == "wall":
       s.step(ev[1])
     elif ev[0] == "wheel" and s.view == "help":
@@ -511,6 +655,10 @@ class App:
   def _again(self, ev, now):
     """Is this the second half of a double click, whose first half did it all?"""
     return bool(self._turned) and self._turned[0] == ev[1:] and now - self._turned[1] < TWICE
+
+  def _here(self):
+    """What a click is meant for."""
+    return self.s.view, self.s.open, self.s.page and self.s.page.only
 
   def _answer_box(self, ev):
     """What is under a box gets nothing of this. False when it is time to quit."""
@@ -530,8 +678,10 @@ class App:
       self._turned = None
     if isinstance(box, popup.Ask):
       said = popup.answer(box, ev)
+      if ev in (("key", "y"), ("key", "Y")) and (not said or time.monotonic() - self._early < HELD):
+        self._early, said = time.monotonic(), None  # held down since before there was a question
       if said:
-        self._fetch(box.action)
+        box.action()
       elif said is False:
         self._show(None)
     elif isinstance(box, popup.Busy):
@@ -566,6 +716,21 @@ class App:
       self.open_lazygit(act[1] if len(act) > 1 else None)  # the one at the top of a page names none
     elif act[0] == "fetch-all":
       self.ask_fetch()
+    elif act[0] == "clear":
+      self.open_page()
+    elif act[0] == "item":
+      if act[1:] in s.page.lines:
+        s.page.at, s.page.still, s.hover = act[1:], True, None
+        if act[2] != "trash" or s.page.may(act[1:]):
+          s.message = s.page.tick(act[1:])
+    elif act[0] == "tick":
+      s.message = s.page.tick(act[1][1:])
+    elif act[0] == "tick-all":
+      s.page.tick_all()
+    elif act[0] == "ask-clean":
+      self.ask_clean()
+    elif act[0] == "put-back":
+      self.put_back(act[1][1:])
     elif act[0] == "help":
       s.view, s.under, s.help_top = "help", s.view, 0
     elif act[0] == "back":
@@ -575,15 +740,17 @@ class App:
         self._leave()
 
   def _leave(self):
-    """From a repo's page to the wall."""
-    self.s.view, self.s.pin, self.s.hover = "wall", None, None
+    """From a repo's page to the wall, and from the one that clears to where it was opened."""
+    s = self.s
+    s.view, s.page = s.page.under if s.view == "clean" and (s.page.under != "tree" or s.open) else "wall", None
+    s.pin = s.hover = None
 
   def _open(self, act):
     """What a second click does: from the wall the repo's page, there the web page of that very line."""
     s, found = self.s, self.s.find(act)
     if not found:
       return
-    if s.view != "tree":
+    if s.view == "wall":
       return s.zoom(*act[1:])
     r, b = found
     url = web_page(r, b) if b else r["web"]
@@ -618,6 +785,10 @@ class App:
         self.start(fresh=True)
     elif k == "ctrl-g":
       self.open_lazygit()
+    elif s.view == "clean":
+      self._clean_key(k)
+    elif k == "ctrl-x":
+      self.open_page()
     elif k == "esc" and s.pin:
       s.pin = None
     elif s.view == "tree":
@@ -636,10 +807,30 @@ class App:
         s.zoom(r["path"])
     return True
 
+  def _clean_key(self, k):
+    s, moves = self.s, self._moves(self.s.page.height)
+    act = s.shows()
+    if k in moves:
+      s.hover = None
+      s.page.move(moves[k])
+    elif k in ("esc", "left", "h", "backspace"):
+      self._leave()
+    elif k == "space" and act[0] == "item":
+      s.message = s.page.tick(act[1:])
+    elif k == "a":
+      s.page.tick_all()
+    elif k == "enter":
+      self.ask_clean()
+    elif k == "u":
+      self.put_back(act[1:])
+
+  @staticmethod
+  def _moves(height):
+    page = max(1, height - 1)
+    return {"up": -1, "k": -1, "down": 1, "j": 1, "pgup": -page, "pgdn": page, "home": -10 ** 6, "g": -10 ** 6, "end": 10 ** 6, "G": 10 ** 6}
+
   def _tree_key(self, k):
-    s = self.s
-    page = max(1, s.height - 1)
-    moves = {"up": -1, "k": -1, "down": 1, "j": 1, "pgup": -page, "pgdn": page, "home": -10 ** 6, "g": -10 ** 6, "end": 10 ** 6, "G": 10 ** 6}
+    s, moves = self.s, self._moves(self.s.height)
     if k in moves:
       s.move(moves[k])
     elif k in ("esc", "left", "h", "backspace"):
@@ -694,10 +885,11 @@ class App:
   def draw(self, w, h):
     self.s.now = time.time()
     self.s.g = glyphs.Glyphs(glyphs.tier(self.s.tier, w))
-    self.frame, self.drawn = views.draw(self.s, w, h), (self.s.view, self.s.open)
+    self.frame, self.drawn = views.draw(self.s, w, h), self._here()
     if self.s.box:
       self._draw_box(self.s.box)
     self._wonder()
+    self._look()
     return self.frame
 
   def _draw_box(self, box):
@@ -706,7 +898,7 @@ class App:
     if isinstance(box, popup.Ask):
       popup.draw_ask(self.frame, box, s.pointed)
     elif isinstance(box, popup.Busy):
-      box.running = [self.names[p] for p in self.job.running()]
+      box.running = self.running()
       popup.draw_busy(self.frame, box, s.now, s.g.tier)
     else:
       popup.draw_done(self.frame, box.title, box.lines, s.pointed, box.more, box.bad)
@@ -723,9 +915,7 @@ class App:
       again = min(again, every)
     if isinstance(s.box, popup.Busy):
       return popup.FRAME_S if s.g.tier == "nerd" else 1  # the ring, or which repos it is at
-    key, since = self.resting
-    if key and not self.asking and key not in s.bases:
-      again = min(again, max(.01, since + REST - time.monotonic()))
+    again = min(again, self.fork.wait(s.bases), self.files.wait(s.page.files if s.page else ()))
     # the loading sign turns on the wall as often as the scan view's eye, and only while it has something to say
     return .1 if s.view == "wall" and s.g.tier == "nerd" and views.proving(s.repos) else again
 
@@ -734,7 +924,9 @@ class App:
 def run(app):
   """Until the user quits. Gives the exit status, or None when there was nothing to show."""
   try:
-    return _loop(app)
+    code = _loop(app)
+    app.finish()
+    return code
   except OSError as e:
     if e.errno in (errno.EIO, errno.EPIPE, errno.ENXIO, errno.EBADF):
       return 129  # the terminal is gone

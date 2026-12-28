@@ -245,11 +245,11 @@ class Work(Case):
     self.assertEqual((self.s.view, list(self.later.waiting), self.scans), ("wall", ["_fetching"], []))
 
   def test_the_log_gets_a_moment_at_the_end(self):
-    self.app.fetcher = threading.Thread(target=time.sleep, args=(.2,), daemon=True)
-    self.app.fetcher.start()
+    self.app.worker = threading.Thread(target=time.sleep, args=(.2,), daemon=True)
+    self.app.worker.start()
     with mock.patch.object(act, "end"):
       self.app.end()
-    self.assertFalse(self.app.fetcher.is_alive())
+    self.assertFalse(self.app.worker.is_alive())
 
   def test_one_scan_at_the_end(self):
     self.begin()
@@ -343,7 +343,8 @@ class Button(unittest.TestCase):
       self.assertEqual(c.over, [], w)
       y, x0, x1, _ = next(h for h in c.hits if h[3] == ("fetch-all",))
       self.assertEqual((y, x0, x1), (2, w - 12, w - 1) if w >= 63 else (1, 1, 12))
-      self.assertEqual(c.text()[y].split("fetch all")[1:], [""])
+      self.assertEqual([part.split() for part in c.text()[y].split("fetch all")[1:]], [[s.g["broom"], "1", "to", "clear"] if w == 50 else []])
+      self.assertEqual("\n".join(c.text()).count("1 to clear"), 1)  # what clears is in reach at every width
       self.assertIn("1234", c.text()[2])
       self.assertIn("9 stashes", c.text()[2])
 

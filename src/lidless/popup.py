@@ -30,8 +30,10 @@ class Ask:
 
 
 class Busy:
-  def __init__(self, title, total, done=0, running=(), failed=0, stopping=False):
-    self.title, self.total, self.done = title, total, done
+  """bad: the word after the number of what went wrong, hints: what esc does, before and after the first one."""
+  def __init__(self, title, total, done=0, running=(), failed=0, stopping=False, bad="failed",
+               hints=("esc stops after the running ones", "stopping, esc ends them now")):
+    self.title, self.total, self.done, self.bad, self.hints = title, total, done, bad, hints
     self.running, self.failed, self.stopping = list(running), failed, stopping
 
 
@@ -188,8 +190,8 @@ def _running(names, n):
 def draw_busy(c, state, now, tier=None):
   part = min(1, state.done / state.total) if state.total else 0
   count = "%d/%d" % (state.done, state.total)
-  failed = "%d failed" % state.failed if state.failed else ""
-  hint = "stopping, esc ends them now" if state.stopping else "esc stops after the running ones"
+  failed = "%d %s" % (state.failed, state.bad) if state.failed else ""
+  hint = state.hints[bool(state.stopping)]
   n = min(RING[1], c.h - 8)
   burns = (tier or pick("auto", c.w)) == "nerd" and n >= RING[0] and c.w >= 2 * n + 8
   w = min(c.w - 2, max(2 * n + 8, 46) if burns else 46)

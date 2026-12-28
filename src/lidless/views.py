@@ -1,4 +1,4 @@
-"""Draws the four views: scan, wall, tree and help. Each takes the State and a size and gives a Canvas.
+"""Draws four of the views: scan, wall, tree and help; `sweep.py` has the page that clears. Each takes the State and a size and gives a Canvas.
 
 Colour carries one meaning everywhere: red commits on no remote, yellow uncommitted files or merge,
 purple stashes, green merged or landed and ready to go, stashes too, grey nothing to do, with a green sprout on a
@@ -269,11 +269,19 @@ def totals(s, c, y):
   for i, (icon, n, word, colour) in enumerate(p for p in parts if p[1]):
     word = word if word in ("to clear", "landed here", "failing", "not yours") else many(n, word, word + "es" if word == "stash" else None).split(" ", 1)[1]
     icon = s.g[icon] + " " if s.g[icon] and s.g[icon] != "PR" else ""
-    if x + cells(icon) + len(str(n)) + 1 + len(word) > end - 1:
+    size, act = cells(icon) + len(str(n)) + 1 + len(word), ("clear",) if word == "to clear" else None
+    if x + size > end - 1:
       break
+    if act and s.pointed == act:
+      c.fill(y, x, size, "surface_2")
+    c.hits += [(y, x, x + size, act)] * bool(act)
     x = c.put(y, x, icon, colour)
     x = c.put(y, x, n, bold=word != "not yours", italic=word == "not yours", fg="fg_mute" if word == "not yours" else "fg")
     x = c.put(y, x, " " + word, "fg_mute") + 2
+  if clear and not any(act == ("clear",) for *_, act in c.hits):  # a thumb has no other way to that page
+    x, act = len(words) + 3 if c.w < NARROW else 1, ("clear",)
+    for text, style in ((s.g["broom"] + " ", {"fg": "green"}), (clear, {"bold": True}), (" to clear", {"fg": "fg_mute"})):
+      x = c.put(y - 1, x, text, act=act, bg="surface_2" if s.pointed == act else None, **style)
 
 
 def pack(lines, n, w):
@@ -295,7 +303,12 @@ def pack(lines, n, w):
 def buttons(s, c, act):
   """The last inner line of the footer. Each button carries what it acts on: the item the footer shows."""
   y, x = c.h - 2, 2
-  for name, words in BUTTONS:
+  each = list(BUTTONS)
+  if act[0] == "item":  # its own action comes last, and is the last to give way
+    each[2:] = s.page.buttons(act[1:])
+    while sum(len(words) + 4 for _, words in each) > c.w - 2:
+      del each[0]
+  for name, words in each:
     if name != "lazygit" or s.lazygit:
       on = s.pointed and s.pointed[0] == name and len(s.pointed) > 1
       x = c.put(y, x, " %s " % words, bg="surface_3" if on else "surface_2", bold=True, act=(name, act)) + 2
@@ -1032,10 +1045,9 @@ WIDE = 100  # from here two columns
 SAMPLE = 8  # a brick and the gap after it
 BESIDE = 62  # from here what to do stands beside the meaning, else below it
 # the one list of keys: (as App names them, what they do, where: "" is the wall and a repo's page)
-KEYMAP = (("a-z", "open that repo", "wall"),
+KEYMAP = (("a-z enter", "open that repo", "wall"),
           ("down up right left wheel", "next, previous", "wall"),
           ("tab btab", "next, previous", "wall"),
-          ("enter", "open that repo", "wall"),
           ("esc", "unpin, then quit", "wall"),
           ("down up j k wheel", "line down, up", "repo"),
           ("pgup pgdn", "a page", "repo"),
@@ -1045,12 +1057,13 @@ KEYMAP = (("a-z", "open that repo", "wall"),
           ("y", "copy the path", "repo"),
           ("esc left h backspace", "back; Esc unpins", "repo"),
           ("click", "pin, again opens", ""),
-          ("ctrl-f", "fetch all repos", ""),
-          ("ctrl-r", "look again", ""),
-          ("ctrl-g ?", "open lazygit, help", ""),
-          ("q ctrl-c", "quit", ""),
+          ("ctrl-f ctrl-r", "fetch, look again", ""),
+          ("ctrl-g ctrl-x", "lazygit, clear", ""),
+          ("? q ctrl-c", "help, quit", ""),
+          ("space a", "tick one, all", "clean"),
+          ("enter u", "remove, put back", "clean"),
           ("down up j k pgup pgdn home end g G wheel", "scroll; others close", "help"))
-WHERE = {"wall": "on the wall", "repo": "in a repo", "": "on both", "help": "in the help"}
+WHERE = {"wall": "on the wall", "repo": "in a repo", "": "on both", "clean": "on the page to clear", "help": "in the help"}
 SHOWN = {"a-z": "a to z", "up": "\u2191", "down": "\u2193", "left": "\u2190", "right": "\u2192", "enter": "Enter", "tab": "Tab",
          "btab": "Shift-Tab", "backspace": "Bksp", "esc": "Esc", "pgup": "PgUp", "pgdn": "PgDn", "home": "Home", "end": "End"}
 
@@ -1135,9 +1148,9 @@ def help_bricks(s, c, y, x, w):
     face(s, c, y, x, b)
     y = explain(c, y, x, w, meaning, todo) + (w < BESIDE)
   c.put(y, x, more(4))
-  y = explain(c, y, x, w, "more bricks than fit", "open the repo") + 1
-  return prose(c, y, x, w, "First the checked-out branch, main and develop, then what is most urgent. "
-               "When that would hide a brick with work, the urgent ones go first.", fg="fg_mute")
+  y = explain(c, y, x, w, "more bricks than fit", "open the repo")
+  return prose(c, y, x, w, "First the checked-out branch, main and develop, then the most urgent, "
+               "or urgency alone where a brick with work would be hidden.", fg="fg_mute")
 
 
 def help_marks(s, c, y, x, w):
@@ -1190,7 +1203,7 @@ def help_keys(s, c, y, x, w):
       y = group(y, x, w, where) + 1
     return y - 1
   half = (w - 2) // 2
-  return max(group(group(y, x, half, "wall") + 1, x, half, ""), group(group(y, x + half + 2, half, "repo") + 1, x + half + 2, half, "help"))
+  return max(group(group(group(y, x, half, "wall") + 1, x, half, "") + 1, x, half, "clean"), group(group(y, x + half + 2, half, "repo") + 1, x + half + 2, half, "help"))
 
 
 def help(s, w, h):
@@ -1227,4 +1240,6 @@ def draw(s, w, h):
     c = Canvas(w, h)
     c.put(0, 0, cut("needs %dx%d" % (MIN_W, MIN_H), w), "fg_mute")
     return c
+  if s.view == "clean":
+    return s.page.draw(s, w, h)
   return {"scan": scan, "wall": wall, "tree": tree, "help": help}[s.view](s, w, h)

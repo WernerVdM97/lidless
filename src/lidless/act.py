@@ -1,4 +1,5 @@
-"""Fetches, when asked to. The one file that writes to a repo or reaches a network, so its rules are narrow.
+"""Fetches, when asked to. The one file that reaches a git remote, and with `clean.py` the only one that writes to a repo, so its
+rules are narrow.
 
 A fetch changes remote branches (refs/remotes/), tags that follow them, FETCH_HEAD and the objects these need,
 nothing else, whatever the repo's config says: a mirror clone's own refspec would overwrite local branches. It never

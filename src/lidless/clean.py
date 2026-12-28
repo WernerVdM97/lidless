@@ -1,4 +1,5 @@
-"""Removes branches and stashes that have landed, each with a backup and a way back. The one file that writes to a repo.
+"""Removes branches and stashes that have landed, each with a backup and a way back. With `act.py`, which fetches, the only
+one that writes to a repo, and only after a yes on the page of `sweep.py`.
 
 The worst fault is to lose what is nowhere else, so in doubt an item stays, with a sentence that says why. `candidates`
 picks from what a scan has shown; `remove` believes none of it and asks git again, item by item, right before the act.
@@ -49,6 +50,9 @@ _DROPPED = re.compile(r"^Dropped .*\(([0-9a-f]{40,64})\)$", re.M)
 _COPY = "config-"
 _KILLED = "git was killed, and may have left a .lock file in the git folder"
 _OTHERS = "another one's settings"  # of _edit: not a text to show
+FETCH_FIRST = "fetch first"
+_SWAPPED = "another session changed the stashes, so another one went instead of it and "
+_UNSURE = "whether it is gone is not known, as the stashes cannot be read: "
 
 
 def candidates(rs):
@@ -69,7 +73,7 @@ def candidates(rs):
           out.append(_item(r, b, _words(b["landed"]), b["landed"]["kind"] != "content"))
         elif b["clear"]:
           plain.append(b)
-    out += [_item(r, b, "merged into " + base, True) for b, base in _merged(r, plain)]
+    out += [_item(r, b, ("nothing of its own, stands on " if _reset(r, b, base) else "merged into ") + base, True) for b, base in _merged(r, plain)]
     out += [_item(r, s, _words(s["landed"]), s["landed"]["kind"] != "content") for s in r["stashes"] if s["oid"] and repos.on_remote(s["landed"])]
   return out
 
@@ -94,6 +98,15 @@ def _merged(r, branches):
       out += [(b, "%s/%s" % (r["home"], name)) for b in left if b["oid"] not in not_in]
       left = [b for b in left if b["oid"] in not_in]
   return out
+
+
+def _reset(r, b, base):
+  """Was the last thing that happened to a branch a reset to this trunk, which threw away what it had."""
+  try:
+    ids, _, said = _text(os.path.join(landed._common(r["path"]) or "", "logs", "refs", "heads", b["name"])).rstrip("\n").rpartition("\n")[2].partition("\t")
+  except repos.GitError:
+    return False
+  return ids.split(" ")[1:2] == [b["oid"]] and said in {how + to for how in ("reset: moving to ", "branch: Reset to ") for to in (base, base.partition("/")[2])}
 
 
 def _item(r, i, why, exact):
@@ -497,19 +510,33 @@ def _pulled(r, item, data, bases, own):
   return why, None
 
 
+def _trunks(r, now):
+  """(why nothing in this clone can be shown to have landed or "", the trunks of the remote that the last fetch saw)"""
+  if not r["remote"]:
+    return "the clone has no remote, so it is nowhere else", []
+  if repos.git(r["path"], "rev-parse", "--is-shallow-repository").strip() != "false":
+    return "the clone is shallow, so nothing can be shown", []
+  if _swept(r):
+    return "a remote of this clone fetches into refs/lidless, where the backup would be", []
+  seen, prefix = _seen(r, now), r["home"] + "/"
+  bases = [b for b in _bases(r) if b[0][len(prefix):] in seen]
+  if not bases:
+    return "no fetch of the last 24 hours saw the trunk of %s as it is here: %s (git fetch %s)" % (r["home"], FETCH_FIRST, r["home"]), []
+  return "", bases
+
+
+def _bases(r):
+  """The trunks of the remote, not those that are only here."""
+  return [b for b in landed.bases(dict(r, branches=[])) if not b[2]]
+
+
 def _landed(r, item, data, now):
   """(why it has not landed or "", (ref, id) of the base that has it). Never from what lidless kept of its own proofs. What
   GitHub merged stays merged, so there the last answer will do, while the base as fetched still has it."""
-  if not r["remote"]:
-    return "the clone has no remote, so it is nowhere else", None
-  if repos.git(r["path"], "rev-parse", "--is-shallow-repository").strip() != "false":
-    return "the clone is shallow, so nothing can be shown", None
-  if _swept(r):
-    return "a remote of this clone fetches into refs/lidless, where the backup would be", None
-  seen, oid, prefix = _seen(r, now), item["oid"], r["home"] + "/"
-  bases = [b for b in landed.bases(dict(r, branches=[])) if not b[2] and b[0][len(prefix):] in seen]
-  if not bases:
-    return "no fetch of the last 24 hours saw the trunk of %s as it is here: fetch first (git fetch %s)" % (r["home"], r["home"]), None
+  why, bases = _trunks(r, now)
+  if why:
+    return why, None
+  oid = item["oid"]
   if item["kind"] == "stash":
     parents = next(p for o, p, _ in _stashes(r) if o == oid)
     proof, new = landed.prove_stashes(r["path"], [(oid, parents)], bases).get(oid), False
@@ -559,6 +586,49 @@ def check(r_path, item, now):
     return _judge(r_path, item, now)[0]
   except Exception as e:  # not read is not safe
     return _said(e)
+
+
+def barred(r_path, now):
+  """Why nothing at all may go in this clone, or "". Told before anything is picked."""
+  try:
+    return _trunks(_open(r_path), now)[0]
+  except Exception as e:
+    return _said(e)
+
+
+def _changes(path, *what):
+  """(letter, id before, id after, name) of every file that commits changed, the newest first, a merge against each parent."""
+  parts = iter(os.fsdecode(landed._git(path, "log", "-m", "--no-renames", "--raw", "-z", "--no-abbrev", "--format=", *what)).split("\0"))
+  for head in parts:
+    if head.lstrip("\n").startswith(":"):
+      _, _, old, new, letter = head.split()
+      yield letter, old, new, next(parts)
+
+
+def dropped(r_path, item):
+  """The names of the files that a branch added and dropped again, in a version that no trunk of the remote ever had: they
+  go with it, and no proof tells of them. Reads only. A GitError when it cannot be told."""
+  if item["kind"] != "branch":
+    return []
+  r = _open(r_path)
+  path, trunks = r["path"], [oid for _, oid, _ in _bases(r)]
+  if not trunks:
+    raise repos.GitError("no trunk of the remote is here")
+  added, last = set(), {}
+  for letter, old, _, name in _changes(path, "--diff-filter=AD", item["oid"], "--not", *trunks, "--"):
+    if letter == "A":
+      added.add(name)
+    else:
+      last.setdefault(name, old)
+  if not added & set(last):
+    return []
+  trees = [dict(line.split("\t", 1)[::-1] for line in os.fsdecode(landed._git(path, "ls-tree", "-r", "-z", oid, "--")).split("\0") if line)
+           for oid in [item["oid"]] + trunks]
+  names = sorted((added & set(last)) - set(trees[0]))
+  had = {what.split()[2] for tree in trees for what in tree.values()}  # also one that only has another name
+  for n in range(0, len(names), 500):  # as many as a command line takes
+    had |= {oid for _, old, new, _ in _changes(path, *trunks, "--", *(":(literal)" + name for name in names[n:n + 500])) for oid in (old, new)}
+  return [name for name in names if last[name] not in had]
 
 
 def _said(e):
@@ -736,6 +806,11 @@ def _result(item, why="", undo=""):
   return {"item": item, "done": bool(undo), "why": why, "undo": undo}
 
 
+def halts(result):
+  """Is it a result after which no other stash of that repo may go: somebody else is at work in the list."""
+  return not result["done"] and result["why"].startswith((_SWAPPED, _UNSURE))
+
+
 def remove(r_path, items, now):
   """[{"item", "done", "why", "undo"}] in the order of the items. Stashes go first, as they are backed up together."""
   items, out = list(items), {}
@@ -864,7 +939,7 @@ def _drop(r, oid, message):
   try:
     after = [s[0] for s in _stashes(r)]
   except Exception as e:
-    why = "whether it is gone is not known, as the stashes cannot be read: " + _said(e)
+    why = _UNSURE + _said(e)
     return why, why
   if dropped == oid or code <= 0 and not dropped and after.count(oid) < ids.count(oid):
     return "", ""
@@ -882,8 +957,7 @@ def _drop(r, oid, message):
       command = _store(r, i, messages.get(i) or repos.maybe(r["path"], "log", "-1", "--format=%s", i, "--"))
       if _act(command[1], *command[2:])[0] or i not in [s[0] for s in _stashes(r)]:
         failed.append(_shell(command))
-  why = "another session changed the stashes, so another one went instead of it and "
-  why += "could not be put back: " + "; ".join(failed) if failed else "was put back on top"
+  why = _SWAPPED + ("could not be put back: " + "; ".join(failed) if failed else "was put back on top")
   return why, why
 
 
@@ -915,10 +989,14 @@ def _trash(r):
 
 
 def trash(r_path):
-  """[{"repo", "folder", "kind", "name", "oid", "at", "age": seconds, "refs": [[ref, id]]}], the newest first. The first ref
-  is the thing itself, the rest is from its reflog. at and age are None when the folder was not named by lidless."""
-  now = time.time()
-  return [dict(e, age=None if e["at"] is None else max(0, now - e["at"])) for e in _trash(_open(r_path))]
+  """[{"repo", "folder", "kind", "name", "oid", "at", "age": seconds, "message": of a stash, "refs": [[ref, id]]}], the newest
+  first. The first ref is the thing itself, the rest is from its reflog. at and age are None when the folder was not named by
+  lidless."""
+  if not repos.git(r_path, "for-each-ref", "--count=1", TRASH):
+    return []  # most repos have none, and the rest takes more than one git
+  now, r = time.time(), _open(r_path)
+  return [dict(e, age=None if e["at"] is None else max(0, now - e["at"]), message=_kept(r, e).get("message", "") if e["kind"] == "stash" else "")
+          for e in _trash(r)]
 
 
 def _find(r, entry):

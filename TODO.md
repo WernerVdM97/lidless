@@ -22,3 +22,5 @@
 - [ ] could stashes also be evaluated somehow like merges? i.e. if they are stale and the work already in? or 
 - [ ] then if we want to enable autocleaning, it is VERY important that we never have false positives for checking if work is actually merged and there is no temp ignored files that should be kept, when it becomes uncertain, then stop and report to user. auto cleaning should only be for simple asnd certain scenarios. but at the same time it could be quite cpu intensive or slow so it should show a very cool popup loading icon, maybe like a ring burning in lava while the eye looks, unless thats a bit too high res... always with a are you sure too. similar to the huemax popup when picking themes
 - [ ] favour slightly wider and rectangle block so that titles render before being cut off for the smaller block repos
+- [x] remove branches and stashes that have landed from the dashboard, picked by hand, after a question, with a backup and a way back
+- [ ] the same for worktrees, which take their ignored files along

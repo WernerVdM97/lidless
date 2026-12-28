@@ -14,8 +14,9 @@ USAGE = """usage: lidless [DIR...]             the dashboard; a list when the ou
        lidless doctor
 
 Shows which git repos under DIR hold work that exists only on this machine.
-Without DIR: the `roots` setting, else the current folder. Never touches your branches or files.
-The dashboard fetches when you ask it to and say yes, ls and check never do.
+Without DIR: the `roots` setting, else the current folder. Never touches your files.
+The dashboard fetches, and removes branches and stashes that have landed, when you
+ask it to and say yes. ls and check never change anything.
 
   --depth N          how many folders deep to look (4)
   --no-github        do not ask GitHub
