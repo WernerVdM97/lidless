@@ -326,11 +326,11 @@ def back(s, line):
 def by_hand(e, room):
   """The git command that puts it back, whole or not at all. The name of a branch may be left to fill in."""
   if e["kind"] == "stash":
-    said = "by hand: git stash store %s%s" % ("-m %s " % shlex.quote(e["message"]) if e["message"] else "", e["oid"][:10])
+    said = "by hand: git stash store %s%s" % ("-m %s " % clean.quoted(e["message"]) if e["message"] else "", e["oid"][:10])
     if plain(e["message"]) != e["message"]:
       return "by hand: its message cannot be shown here"
     return said if cells(said) <= room else "by hand: the command is too long here"
-  names = [shlex.quote(e["name"])] if e["kind"] == "branch" and plain(e["name"]) == e["name"] else []
+  names = [clean.quoted(e["name"])] if e["kind"] == "branch" and plain(e["name"]) == e["name"] else []
   said = ["by hand: git branch %s %s" % (name, e["oid"][:10]) for name in names + ["<name>"]]
   return next((t for t in said if cells(t) <= room), said[-1])
 

@@ -178,7 +178,7 @@ class Case(unittest.TestCase):
 
   def undo(self, got):
     """As a person does: paste it into a shell, somewhere else."""
-    sh(self.top, "sh", "-c", got["undo"])
+    sh(self.top, shutil.which("dash") or "sh", "-c", got["undo"])  # dash is the sh of Debian and Ubuntu
 
   def during(self, name, act, n=1, after=False):
     """Do act before, or right after, the nth call of a function of clean."""

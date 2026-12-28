@@ -491,11 +491,44 @@ class Stashes(Case):
 
   def test_a_command_with_what_a_line_cannot_show(self):
     """It is printed on one line without such characters, and has to do the same."""
-    words = ("config", "a\u202eb", "it's\n\\ \"mine\"\x1b[0m", "\udcff", "\u200b1", "plain")
-    line = clean._shell(words)
+    words = ("config", "a\u202eb", "it's\n\\ \"mine\"\x1b[0m", "\udcff", "\u200b1", "plain", "",
+             "ends\n", "ends twice\n\n", "\n", "_\n_\n", "100% %s %d\n", "a\\nb\\\t", "!x !! \x07", "$HOME `id` $(id)\x07",
+             "-n\x07", "--\n", "\x011", "5\" wide\n!!", "=ls", "=nosuch", "=\x07", "\u00e9\u200d9", ") # ' ( \"\x07", "a  b\tc\r")
+    line = clean._shell(words, words[::-1], before="LC_ALL=C ")
     self.assertEqual(glyphs.clean(line), line)
-    said = subprocess.run(["bash", "-c", "git() { printf '%s\\0' \"$@\"; }; " + line], stdout=subprocess.PIPE).stdout
-    self.assertEqual(said, b"".join(os.fsencode(w) + b"\0" for w in words))
+    for w in words:
+      if glyphs.clean(w) != w:  # inside double quotes an interactive shell still looks for these
+        self.assertNotIn("!", clean._word(w))
+        self.assertNotIn('"', clean._word(w)[1:-1])  # an odd one turns that on for the rest of the line
+    want = b"".join(os.fsencode(w) + b"\0" for w in words + words[::-1])
+    for shell in ("sh", "/bin/dash", "bash", "zsh"):
+      with self.subTest(shell=shell):
+        if not shutil.which(shell):
+          self.skipTest("no %s here" % shell)
+        p = subprocess.run([shell, "-c", "git() { printf '%s\\0' \"$@\"; }; " + line], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
+        self.assertEqual((p.stdout, p.stderr), (want, b""))
+
+  def test_an_undo_keeps_a_setting_that_ends_in_a_new_line(self):
+    """As git writes a description."""
+    c = self.c
+    c.g("config", "branch.topic.description", "what it is\n100% done!\n")
+    whole = lambda: c.g("config", "--local", "-z", "--get", "branch.topic.description")
+    before, said = c.config(), whole()
+    got = self.goes()
+    self.assertEqual(c.config(), [])
+    self.undo(got)
+    self.assertEqual((c.config(), whole()), (before, said))
+
+  def test_the_note_of_an_undo_is_printed_as_it_is(self):
+    """And git is asked for the settings byte by byte, whatever the language of the shell."""
+    r = {"path": "/x", "common": "/a\\nb\\c\x07d"}
+    line = clean._undo(r, "20270115-080000", "topic", "0" * 40, [("remote", "origin")])
+    self.assertEqual(glyphs.clean(line), line)
+    for shell in filter(shutil.which, ("sh", "/bin/dash", "bash", "zsh")):
+      p = subprocess.run([shell, "-c", "git() { [ \"$3\" != config ] || printf %s \"$LC_ALL\" >&2; }; " + line], env=dict(os.environ, LC_ALL="C.UTF-8"),
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
+      self.assertTrue(p.stdout.endswith(os.fsencode(clean._note(r, "20270115-080000")) + b"\n"), (shell, p.stdout))
+      self.assertEqual(p.stderr, b"C", shell)
 
   def test_not_known_is_not_done(self):
     c, before, real = self.c, self.c.stashes(), clean._act

@@ -869,9 +869,10 @@ class Trash(Fake):
     self.assertIn("a: old; whether commits go along that only its reflog held cannot be told", self.ask())
 
   def test_by_hand(self):
-    for name, room, words in (("x", 80, "git branch x 1111111111"), ("x" * 90, 80, "git branch <name> 1111111111"), ("a\u202eb", 80, "git branch <name> 1111111111")):
+    for name, room, words in (("x", 80, "git branch x 1111111111"), ("x" * 90, 80, "git branch <name> 1111111111"), ("a\u202eb", 80, "git branch <name> 1111111111"),
+                              ("=ls", 80, "git branch '=ls' 1111111111")):
       self.assertEqual(sweep.by_hand(gone(name), room), "by hand: " + words)
-    for message, words in (("On main: it's  \"mine\"", "git stash store -m 'On main: it'\"'\"'s  \"mine\"' 1111111111"), ("", "git stash store 1111111111"),
+    for message, words in (("On main: it's  \"mine\"", "git stash store -m 'On main: it'\"'\"'s  \"mine\"' 1111111111"), ("", "git stash store 1111111111"), ("=ls", "git stash store -m '=ls' 1111111111"),
                            ("a\tb", "its message cannot be shown here"), ("a\u202eb", "its message cannot be shown here"), ("long " * 30, "the command is too long here")):
       self.assertEqual(sweep.by_hand(gone(A, kind="stash", message=message), 80), "by hand: " + words)
 

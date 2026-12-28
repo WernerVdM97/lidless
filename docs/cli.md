@@ -131,7 +131,7 @@ git branch feature/x refs/lidless/trash/20270115-080000/branch/feature/x  # a br
 git stash store -m 'my message' <the commit of the stash>                 # a stash back, on top of the list
 ```
 
-A branch that <kbd>u</kbd> puts back has its settings again (its upstream, for one). By hand it has not: they are in `lidless/trash/20270115-080000.json` in the git folder, as is the message of a stash, for when the footer has no room for the command with it. A clone that you delete takes its backups along, and `git push --mirror` would publish them.
+A branch that <kbd>u</kbd> puts back has its settings again (its upstream, for one). By hand it has not: they are in `lidless/trash/20270115-080000.json` in the git folder, as is the message of a stash, for when the footer has no room for the command with it. The commands that lidless prints for you to paste are for `sh`, `dash`, `bash` and `zsh`, not for `fish`. A clone that you delete takes its backups along, and `git push --mirror` would publish them.
 
 ## lazygit
 

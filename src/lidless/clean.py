@@ -739,15 +739,35 @@ def _forget(r, folder):
     pass
 
 
-def _shell(*commands):
-  return " && ".join(" ".join(map(_word, ("git",) + c)) for c in commands)
+def _shell(*commands, before=""):
+  """One line for sh, dash, bash or zsh. `before` stands in front of each git, to set its environment."""
+  out = []
+  for command in commands:
+    held, words = [], []
+    for w in command:
+      if w.endswith("\n"):  # $(...) drops the new lines at the end, so a byte follows them, which comes off again
+        held.append("v%d=%s && " % (len(held), _word(w + "_")))
+        words.append('"${v%d%%_}"' % (len(held) - 1))
+      else:
+        words.append(_word(w))
+    out.append("".join(held) + before + " ".join(["git"] + words))
+  return " && ".join(out)
+
+
+def quoted(w):
+  """shlex.quote, and for zsh, to which a bare =ls is the path of ls."""
+  return "'%s'" % w if w.startswith("=") and shlex.quote(w) == w else shlex.quote(w)
 
 
 def _word(w):
-  """Quoted for a shell. What a line on a terminal loses or changes is written as bytes, which bash and zsh know."""
+  """Quoted for sh, dash, bash and zsh. What a line on a terminal loses or changes is left to their printf to write."""
   if glyphs.clean(w) == w:
-    return shlex.quote(w)
-  return "$'%s'" % "".join(c if " " <= c <= "~" and c not in "\\'" else "".join("\\x%02x" % b for b in os.fsencode(c)) for c in w)
+    return quoted(w)
+  # not as they are: ' ends the quotes, \ and % mean something to printf, a first - is an option, and to a shell one types
+  # in ! is its history, also further on in the line after an odd "
+  out = "".join(c if " " <= c <= "~" and c not in "'\"\\%!" and (n or c != "-") else "".join("\\%03o" % b for b in os.fsencode(c))
+                for n, c in enumerate(w))
+  return "\"$(printf '%s')\"" % out
 
 
 def _adders(path, where, name, settings):
@@ -762,9 +782,9 @@ def _undo(r, folder, name, oid, settings=()):
   if not settings:
     return out
   any_ = r"^branch\.%s\.[^.]*$" % re.sub(r"([][\\.*+?^$(){}|])", r"\\\1", name)
-  return "%s && if LC_ALL=C %s >/dev/null; then echo %s; else %s; fi" % (
-    out, _shell(("-C", path, "config", "--local", "--get-regexp", any_)),
-    shlex.quote("The branch is back. Its settings that are in the config now stay, those from before are in %s" % _note(r, folder)),
+  return "%s && if %s >/dev/null; then printf '%%s\\n' %s; else %s; fi" % (
+    out, _shell(("-C", path, "config", "--local", "--get-regexp", any_), before="LC_ALL=C "),
+    _word("The branch is back. Its settings that are in the config now stay, those from before are in %s" % _note(r, folder)),
     _shell(*_adders(path, ("--local",), name, settings)))
 
 
