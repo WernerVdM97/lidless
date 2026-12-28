@@ -492,6 +492,34 @@ class Stays(Case):
       f.writelines(lines[1:])
     self.stays("may be new", c.branch("old"))
 
+  def test_a_trunk_that_was_pushed_since_the_fetch(self):
+    """What has landed there may go after a fetch, and the reason says so. It is not about a trunk that never had it."""
+    c = self.c
+    c.g("checkout", "-qb", "dev", "main")
+    c.g("checkout", "-qb", "side")
+    c.commit(15)
+    c.g("checkout", "-q", "dev")
+    c.g("merge", "-q", "--no-ff", "-m", "merged", "side")
+    c.edit(25)
+    c.g("stash", "push", "-qm", "in dev")
+    c.commit(25)
+    c.g("checkout", "-q", "main")
+    c.g("update-ref", "refs/remotes/origin/dev", "dev")  # as a push does
+    c.g("update-ref", "refs/remotes/origin/develop", "main~1")
+    for item in (c.branch("side"), c.stash()):
+      self.stays("^origin/dev has it, but no fetch of the last 24 hours saw that as it is here: fetch first", item)
+    c.g("branch", "work", "side")
+    c.g("checkout", "-q", "work")
+    c.commit(28)
+    c.g("checkout", "-q", "main")
+    self.stays("nothing shows that it has landed in origin/main$", c.branch("work"))
+    self.told({"main": c.rev("main")}, {"refs/remotes/origin/dev": [c.rev("dev"), ""]})
+    self.stays("^origin/dev has it, but the remote does not have that as it is here", c.branch("side"))
+    c.fetch("main", "dev")
+    self.told({"main": c.rev("main"), "dev": c.rev("dev")})
+    self.goes(c.branch("side"))
+    self.goes(c.stash())
+
   def test_one_that_was_fast_forwarded(self):
     c = self.c
     c.g("checkout", "-qb", "quick", "main")

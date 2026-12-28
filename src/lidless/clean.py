@@ -168,7 +168,7 @@ def _act(d, *args):
 def _transact(path, commands, between=lambda: ""):
   """Do all of [(verb, ref, id)] or nothing. between runs while git holds the locks, and stops it with a reason.
   Gives "" or why nothing was done."""
-  p = _start(path, "update-ref", "-z", "-m", "lidless", "--stdin", stdin=subprocess.PIPE)
+  p = _start(path, "update-ref", "-z", "-m", repos.BY_LIDLESS, "--stdin", stdin=subprocess.PIPE)
   said, lines = [], _lines(p)
 
   def tell(*words):
@@ -422,6 +422,12 @@ def _heard(text, url):
   return out
 
 
+def _denied(r):
+  """{branch: id} of the remote, as they stand here, that it said it does not have."""
+  cut = len("refs/remotes/%s/" % r["home"])
+  return {ref[cut:]: was for ref, was in (remotes.denied(dict(r, path=r["asked"])) or remotes.denied(r)).items()}
+
+
 def _seen(r, now):
   """The branches of the remote that a fetch of the last day has seen exactly where this clone has them. The time of
   FETCH_HEAD alone says little: one of another remote, of a single branch or that failed writes it too. What cannot be told:
@@ -433,7 +439,7 @@ def _seen(r, now):
   denied of the branches here does not count, whatever an older FETCH_HEAD or its own older heads say."""
   asked = dict(r, path=r["asked"])
   heads = remotes.seen(asked, now) or remotes.seen(r, now)
-  denied = {ref[len("refs/remotes/%s/" % r["home"]):]: was for ref, was in (remotes.denied(asked) or remotes.denied(r)).items()}
+  denied = _denied(r)
   out = set()
   for folder in _folders(r["common"]):
     path = os.path.join(folder, "FETCH_HEAD")
@@ -544,9 +550,11 @@ def _landed(r, item, data, now):
     parents = next((p for o, p, _ in _stashes(r) if o == oid), None)
     if parents is None:
       return "it is gone already", None, False
-    proof, new = landed.prove_stashes(r["path"], [(oid, parents)], bases).get(oid), False
+    prove = lambda bases: landed.prove_stashes(r["path"], [(oid, parents)], bases).get(oid)
+    proof, new = prove(bases), False
   else:
-    proof = landed.prove(r["path"], [oid], bases).get(oid)
+    prove = lambda bases: landed.prove(r["path"], [oid], bases).get(oid)
+    proof = prove(bases)
     new = bool(proof) and proof["kind"] == "ancestor" and _new(r, item["name"], oid, bases)
     if not proof or new:
       why, base = _pulled(r, item, data, bases, new)
@@ -555,6 +563,12 @@ def _landed(r, item, data, now):
   if new:
     return "nothing shows that it was merged: it may be new", None, False
   if not proof:
+    unseen = [b for b in _bases(r) if b not in bases]  # by a fetch, as after a push of your own
+    late = unseen and prove(unseen)
+    if late:
+      gone = any(name == late["base"] and _denied(r).get(name[len(r["home"]) + 1:]) == at for name, at, _ in unseen)
+      return "%s has it, but %s" % (late["base"], "the remote does not have that as it is here" if gone else
+                                    "no fetch of the last 24 hours saw that as it is here: " + FETCH_FIRST), None, False
     return "nothing shows that it has landed in %s" % " or ".join(b[0] for b in bases), None, False
   return "", next(("refs/remotes/" + name, at) for name, at, _ in bases if name == proof["base"]), proof["kind"] != "content"
 
@@ -744,7 +758,7 @@ def _adders(path, where, name, settings):
 def _undo(r, folder, name, oid, settings=()):
   """What a person can paste: the branch, and its settings only where there are none, since others may be nowhere else."""
   path = r["path"]
-  out = _shell(("-C", path, "update-ref", "refs/heads/" + name, oid, ""))
+  out = _shell(("-C", path, "update-ref", "-m", repos.BY_LIDLESS, "refs/heads/" + name, oid, ""))
   if not settings:
     return out
   any_ = r"^branch\.%s\.[^.]*$" % re.sub(r"([][\\.*+?^$(){}|])", r"\\\1", name)

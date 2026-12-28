@@ -46,6 +46,40 @@ class Branches(Case):
     self.assertEqual(c.rev("topic"), c.rev("main"))
     self.assertEqual(len(clean.trash(c.d)), 1)
 
+  def test_what_was_put_back_may_go_again(self):
+    """main was moved up to it, so that only its reflog told of the work on it, and that went with the branch."""
+    ways = {"restore": lambda c, got, e: clean.restore(c.d, e), "undo": lambda c, got, e: self.undo(got),
+            "by hand": lambda c, got, e: c.g("branch", "quick", e["refs"][0][0])}
+    for way, back in ways.items():
+      with self.subTest(way):
+        c = self.c = self.copy("q" + way[:2])
+        c.g("checkout", "-qb", "quick", "main")
+        tip = c.commit(15)
+        c.g("checkout", "-q", "main")
+        c.g("merge", "-q", "--ff-only", "quick")
+        c.commit(16)
+        c.fetch("main")
+        for _ in range(2):
+          back(c, self.goes(c.branch("quick")), clean.trash(c.d)[0])
+          self.assertEqual(c.rev("quick"), tip)
+          offered = clean.candidates([repos.scan(repos.Found(c.d))])
+          self.assertEqual([i["why"] for i in offered if i["name"] == "quick"], ["merged into origin/main"])
+        # one of that name that was made anew, and a copy, are not what was put back
+        self.goes(c.branch("quick"))
+        c.g("branch", "quick", tip)
+        self.stays("may be new", c.branch("quick"))
+        c.g("branch", "-D", "quick")
+        back(c, {"undo": clean._undo(clean._open(c.d), "", "quick", tip)}, clean.trash(c.d)[0])
+        c.g("branch", "-c", "quick", "copy")
+        self.stays("may be new", c.branch("copy"))
+        c.g("branch", "other", clean.trash(c.d)[0]["refs"][0][0])
+        self.stays("may be new", c.branch("other"))
+        c.g("update-ref", "refs/lidless/trash/20270101-000000/branch/fix/last", tip)
+        c.g("branch", "last", "refs/lidless/trash/20270101-000000/branch/fix/last")
+        self.stays("may be new", c.branch("last"))
+        c.g("update-ref", "-m", "lidless is a word too", "refs/heads/worded", tip)
+        self.stays("may be new", c.branch("worded"))
+
   def test_settings_that_are_there_stay(self):
     new = ["branch.topic.description=a plan for the next one"]
     for back in ("restore", "undo"):

@@ -55,6 +55,7 @@ _MADE = "branch: Created from "  # the reflog's words
 _MOVED = re.compile(r".*: fast-forward$|(pull|rebase)\b.*\(finish\): |rebase finished: |reset: moving to |branch: Reset to |$", re.I)
 _COMMITTED = re.compile(r"commit\b|cherry-pick\b|revert\b|am\b|(merge|pull)\b.*: Merge made by ")
 WORKED, UNSURE = "worked", "unsure"  # of _reflog, which gives them in a tuple of one
+BY_LIDLESS = "lidless"  # what clean.py writes there
 SKIP = {"node_modules", ".git", ".cache", ".Trash"}
 TRUNK = {"main", "master", "develop", "dev", "trunk"}
 _OID = re.compile(r"[0-9a-f]{40}([0-9a-f]{24})?")
@@ -714,14 +715,22 @@ def _twins(r):
     t["twin"] = min(found)[1] if found else ""
 
 
+def _put_back(line, name):
+  """Is this first line of a reflog of a branch that lidless had removed. It had landed by then, and was not new."""
+  ids, _, said = line.rstrip("\n").partition("\t")
+  by_hand = said.startswith(_MADE + "refs/lidless/trash/") and said.split("/", 4)[4:] == ["branch/" + name]
+  return not ids.split(" ")[0].strip("0") and (said == BY_LIDLESS or by_hand)
+
+
 def _reflog(common, name, oid):
   """What the reflog of a branch at oid tells of a branch that never held work of its own: what it was made from, or None
   when only its place can tell, as it has no reflog, has moved along with others, or may well be an old one put back.
-  Else (WORKED,) when a commit was made on it, and (UNSURE,) when nothing can be told."""
+  Else (WORKED,) when a commit was made on it or it was put back from the trash, and (UNSURE,) when nothing can be told."""
   moved = unsure = worked = copied = False
   try:
     with open(os.path.join(common, "logs", "refs", "heads", name), encoding="utf-8", errors="surrogateescape") as f:
       first = last = f.readline()
+      worked = _put_back(first, name)
       for last in f:
         ids, _, said = last.rstrip("\n").partition("\t")
         old, new = ids.split(" ", 2)[:2]
