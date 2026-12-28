@@ -17,7 +17,7 @@ See what was never pushed before you close the lid.
 
 [Install](#install) · [Use](#use) · [Works with](#works-with) · [Docs](#docs)
 
-<img src="docs/assets/hero.png" alt="The lidless wall: a red bar says six repos keep work only on this machine, one tile per repo with a brick per branch, eleven clean repos below, and the selected repo in the footer" width="100%">
+<img src="docs/assets/hero.png" alt="The lidless wall: a red bar says six repos keep work only on this machine, one tile per repo with a brick per branch, eleven clean repos below, and the selected repo in the footer with buttons to open it, copy its path and start lazygit" width="100%">
 
 <sub>A tile per repo, a brick per branch. Red was never pushed, yellow is not committed, purple is stashed.</sub>
 
@@ -102,7 +102,7 @@ In the dashboard: <kbd>A</kbd> to <kbd>Z</kbd> open a repo, <kbd>↑</kbd> <kbd>
 
 <table>
 <tr>
-<td width="50%"><img src="docs/assets/tree.png" alt="One repo opened: nine branches with commits, edits, pull requests and their checks, two worktrees, one of them detached and merged, two stashes, and the selected branch in the footer"></td>
+<td width="50%"><img src="docs/assets/tree.png" alt="One repo opened: ten branches with commits, edits, pull requests and their checks, one of them new, two worktrees, one of them detached and merged, and the selected branch in the footer"></td>
 <td width="50%"><img src="docs/assets/safe.png" alt="A green bar says it is safe to sign off, above a green eye and nine clean repos"></td>
 </tr>
 <tr>
