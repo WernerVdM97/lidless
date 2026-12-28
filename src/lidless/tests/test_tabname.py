@@ -30,7 +30,7 @@ def tmux(*args):
 def read(target, fmt):
   return tmux("display", "-p", "-t", target, fmt)
 
-def run():
+def run(n):
   pane = os.environ["TMUX_PANE"]
   win = read(pane, "#{window_id}")
   held = read(pane, "#{%s}" % OPT)
@@ -41,7 +41,7 @@ def run():
     tmux("set", "-w", "-t", win, "@swd_rename", held)
     tmux("set", "-w", "-t", win, *(["@swd_rename_own", "1"] if own else ["-u", "@swd_rename_own"]))
     tmux("set", "-w", "-t", win, OPT, FORMAT)
-  print("ready", flush=True)
+  print("ready-%d" % n, flush=True)
   input()
   live = False
   for line in tmux("list-panes", "-t", win, "-F", "#{pane_id} #{@swd_dash_pid}").splitlines():
@@ -70,9 +70,9 @@ def run():
 
 LIDLESS = '''
 from lidless import tabname
-def run():
+def run(n):
   with tabname.named():
-    print("ready", flush=True)
+    print("ready-%d" % n, flush=True)
     input()
 '''
 
@@ -91,9 +91,10 @@ class Server:
 
   def __init__(self, name):
     self.socket = "lidless-test-%d-%s" % (os.getpid(), name)
+    self.started = 0
     self.env = {k: v for k, v in os.environ.items() if k not in ("TMUX", "TMUX_PANE")}
     self.env.update(PYTHONPATH=os.pathsep.join((ROOT, SRC)), PYTHONDONTWRITEBYTECODE="1", SHELL="/bin/sh")
-    self.tmux("new-session", "-d", "-s", "t", "-x", "100", "-y", "40", "/bin/sh")
+    self.tmux("new-session", "-d", "-s", "t", "-x", "100", "-y", "40", "exec /bin/sh")  # else dash, as tmux's shell, stays in between
     self.win, self.pane = self.tmux("display", "-p", "-t", "t:", "#{window_id} #{pane_id}").split()
     self.ready(self.pane, "$")
     self.shell = self.get(self.pane, "#{pane_current_command}")  # macOS says bash for /bin/sh
@@ -108,7 +109,7 @@ class Server:
     return self.tmux("display", "-p", "-t", target, fmt)
 
   def split(self):
-    pane = self.tmux("split-window", "-d", "-P", "-F", "#{pane_id}", "-t", self.win, "/bin/sh")
+    pane = self.tmux("split-window", "-d", "-P", "-F", "#{pane_id}", "-t", self.win, "exec /bin/sh")
     self.ready(pane, "$")
     return pane
 
@@ -117,9 +118,10 @@ class Server:
     assert wait_for(lambda: text in screen()), "no %r in %r" % (text, screen())
 
   def start(self, pane, tool):
-    self.tmux("send-keys", "-t", pane, "clear; %s -c 'import %s as t; t.run()'" %
-              (sys.executable, {"lidless": "run_lidless", "swd": "run_swd"}[tool]), "Enter")
-    self.ready(pane, "ready")
+    self.started += 1  # by its number: what the one before it said may still be on the screen
+    self.tmux("send-keys", "-t", pane, "clear; %s -c 'import %s as t; t.run(%d)'" %
+              (sys.executable, {"lidless": "run_lidless", "swd": "run_swd"}[tool], self.started), "Enter")
+    self.ready(pane, "ready-%d" % self.started)
 
   def stop(self, pane, how="exit"):
     if how == "exit":
@@ -195,7 +197,7 @@ def killed(t):
   t.stop(t.pane, "kill")
   t.settles(t.shell)
   assert t.options() != before
-  other = t.tmux("new-window", "-d", "-P", "-F", "#{pane_id}", "/bin/sh")
+  other = t.tmux("new-window", "-d", "-P", "-F", "#{pane_id}", "exec /bin/sh")
   t.ready(other, "$")
   t.start(other, "lidless")
   assert t.options() == before, t.options()

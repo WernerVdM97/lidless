@@ -5,6 +5,8 @@ import subprocess
 import tempfile
 import unittest
 
+from lidless import act
+
 from . import ROOT
 
 
@@ -18,6 +20,8 @@ def sh(d, *args, **env):
 
 class World(unittest.TestCase):
   def setUp(self):
+    act._over.clear()  # a test before this one in the same process may have ended lidless
+    self.addCleanup(act._over.clear)
     self.top = tempfile.mkdtemp(dir=ROOT)
     self.addCleanup(shutil.rmtree, self.top, True)
     self.at = os.path.join(self.top, "code")

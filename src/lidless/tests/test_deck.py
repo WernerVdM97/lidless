@@ -566,7 +566,8 @@ class InTheApp(Folder):
     self.assertEqual(self.s.seat, 0)
 
   def test_the_end_of_lidless_is_the_end_of_the_call(self):
-    from lidless import app
+    from lidless import act, app
+    self.addCleanup(act._over.clear)  # the real end of lidless lets no git start in this process again
     for ended in (None, KeyboardInterrupt, OSError(5, "gone")):
       with mock.patch.object(app, "_loop", side_effect=ended), mock.patch.object(self.app.deck, "stop") as stop, contextlib.suppress(KeyboardInterrupt):
         app.run(self.app)
