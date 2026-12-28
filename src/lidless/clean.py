@@ -18,7 +18,9 @@ file and not the reflog of the backup, since gc expires reflogs. Making it also 
 
 Settings that are in the config when a branch comes back are never overwritten. Known gaps: a lidless that is killed after
 a branch went and before its settings did leaves them, for the next branch of that name; the age in the trash is by the
-clock of the removal; and another session's stash that goes by mistake is on no ref until it is put back, a moment later.
+clock of the removal; another session's stash that goes by mistake is on no ref until it is put back, a moment later; a
+kill at the wrong moment leaves a config.lock, which git names when it stops at it; and what only the reflog of a branch and
+the parent of a stash hold is not backed up with the branch, as the stash still has it.
 """
 import calendar
 import itertools
@@ -27,6 +29,7 @@ import os
 import re
 import select
 import shlex
+import shutil
 import stat
 import subprocess
 import tempfile
@@ -43,6 +46,7 @@ TRASH = "refs/lidless/trash/"
 _FOLDER = re.compile(r"(\d{8}-\d{6})(?:-\d+)?")
 _SEEN = re.compile(r"([0-9a-f]+)\t(not-for-merge)?\t(?:(?:([a-z-]+(?: [a-z]+)*) )?'([^ ]*)' of )?(.*)")  # id, mark, kind, name, URL
 _DROPPED = re.compile(r"^Dropped .*\(([0-9a-f]{40,64})\)$", re.M)
+_COPY = "config-"
 _KILLED = "git was killed, and may have left a .lock file in the git folder"
 _OTHERS = "another one's settings"  # of _edit: not a text to show
 
@@ -120,14 +124,15 @@ def _start(d, *args, **pipes):
 
 def _lines(p):
   """What a git says, line by line, until it ends: a hook may leave something running that keeps the pipe open."""
-  rest, out = b"", p.stdout.fileno()
-  while True:
+  rest, out, late = b"", p.stdout.fileno(), 1 << 20  # more than a pipe holds
+  while late > 0:
     ended = p.poll() is not None  # asked first, so that all it said is in the pipe by then
     if select.select([out], [], [], 0 if ended else .05)[0]:
       got = os.read(out, 65536)
       *lines, rest = (rest + got).split(b"\n")
       yield from (os.fsdecode(line).strip() for line in lines)
       if got:
+        late -= len(got) if ended else 0  # what was left running may talk for ever
         continue
     elif not ended:
       continue
@@ -406,7 +411,7 @@ def _seen(r, now):
   """The branches of the remote that a fetch of the last day has seen exactly where this clone has them. The time of
   FETCH_HEAD alone says little: one of another remote, of a single branch or that failed writes it too. What cannot be told:
   a `git fetch --append` of other branches of this remote looks like one fetch of all, and where a disk does not say when a
-  file was made, as on Linux, so does a copy that took longer than COPY_S. After `git fetch --all` with several remotes, or
+  file was made, or was copied with the times of the old ones, so does a copy that took longer than COPY_S. After `git fetch --all` with several remotes, or
   in a clone made a moment ago, it takes one more fetch."""
   out = set()
   for folder in _folders(r["common"]):
@@ -449,8 +454,9 @@ def _new(r, name, oid, bases):
     how = None
   else:
     how = repos._reflog(r["common"], name, oid)
-  if how is False:  # it had commits of its own, so it was merged, if only by moving the base up to it
+  if how == (repos.WORKED,):  # so it was merged, if only by moving the base up to it
     return False
+  how = how if isinstance(how, str) else ""  # else its place tells
   from_remote = how and any(how in ("%s/%s" % (m, name), "refs/remotes/%s/%s" % (m, name)) for m in r["defaults"])
   return bool(how) and not from_remote or _unborn(r, oid, bases)
 
@@ -653,14 +659,18 @@ def _undo(r, folder, name, oid, settings=()):
     _shell(*_adders(path, ("--local",), name, settings)))
 
 
-def _edit(r, name, was, new):
+def _edit(r, name, was, new, still=lambda: True):
   """Put the settings `new` in place of `was`. Gives "", or why nothing was changed: _OTHERS when others are there. The change
-  is made on a copy, which goes in place under git's own lock on the config when nobody has written there meanwhile."""
+  is made on a copy, which goes in place under git's own lock on the config when nobody has written there meanwhile and
+  still() holds."""
   path = os.path.realpath(os.path.join(r["common"], "config"))
   try:
     home = os.path.join(r["common"], "lidless")
     os.makedirs(home, mode=0o700, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=home) as top:  # not in /tmp: a config may hold a password
+    for f in os.listdir(home):  # what a killed one left
+      if f.startswith(_COPY) and time.time() - os.lstat(os.path.join(home, f)).st_mtime > 3600:
+        shutil.rmtree(os.path.join(home, f), ignore_errors=True)
+    with tempfile.TemporaryDirectory(prefix=_COPY, dir=home) as top:  # not in /tmp: a config may hold a password
       copy = os.path.join(top, "config")
       for _ in range(9):
         with open(path, "rb") as f:
@@ -674,15 +684,17 @@ def _edit(r, name, was, new):
           code, said = _act(command[1], *command[2:])
           if code:
             return said or "git config failed"
-        if _swap(path, text, copy):
-          return ""
+        done = _swap(path, text, copy, still)
+        if done is not None:
+          return "" if done else _OTHERS
     return "somebody else keeps writing to %s" % path
   except OSError as e:
     return "cannot write %s: %s" % (e.filename or path, e.strerror)
 
 
-def _swap(path, text, copy):
-  """Put a copy in place of a config that still holds this text, as git does it. False when it does not."""
+def _swap(path, text, copy, still):
+  """Put a copy in place of a config that still holds this text, as git does it. None when it does not, False when
+  still() does not hold, asked under the lock."""
   with open(copy, "rb") as f:
     new = f.read()
   lock, mode = path + ".lock", stat.S_IMODE(os.stat(path).st_mode)
@@ -690,6 +702,8 @@ def _swap(path, text, copy):
   try:
     with os.fdopen(fd, "wb") as f, open(path, "rb") as now:
       if now.read() != text:
+        return None
+      if not still():
         return False
       os.fchmod(f.fileno(), mode)
       f.write(new)
@@ -773,7 +787,8 @@ def _unset(r, name, settings):
   """Take away the settings of a branch that is gone. Gives what is left to know, or ""."""
   if not settings:
     return ""
-  why = _OTHERS if "refs/heads/" + name in _open(r["path"])["refs"] else _edit(r, name, settings, [])
+  # git makes a branch first and its settings after, so one that is not there now writes them after this
+  why = _edit(r, name, settings, [], lambda: "refs/heads/" + name not in _open(r["path"])["refs"])
   if why == _OTHERS:
     return "its settings stay in the config, as somebody has changed them or made the branch again"
   return "its settings stay in the config: " + why if why else ""
@@ -786,7 +801,10 @@ def _remove_stashes(r_path, items, now):
       why, r, base = _judge(r_path, item, now)
       if not why:
         listed = _stashes(r)
-        message = listed[_place(listed, item["oid"], name=item["name"])][2]
+        place = _place(listed, item["oid"], name=item["name"])
+        if place is None:
+          raise repos.GitError("it is gone already")
+        message = listed[place][2]
         folder = _claim(r, now, {"kind": "stash", "name": item["oid"], "oid": item["oid"], "message": message})
         ref = "%s%s/stash/%s" % (TRASH, folder, item["oid"])
         why = _transact(r["path"], [("create", ref, item["oid"]), ("verify",) + base], lambda: _busy(r))

@@ -47,6 +47,11 @@ class Candidates(Case):
   def test_a_merged_pull_request(self):
     self.assertEqual(self.ask(data=self.merged())["topic"]["why"], "merged in #12")
 
+  def test_one_that_only_moved_is_none(self):
+    self.c.g("branch", "moved", "origin/main~1")
+    self.c.g("branch", "-f", "moved", "origin/main")
+    self.assertNotIn("moved", self.ask())
+
   def test_a_new_branch_is_none(self):
     c = self.c
     c.g("branch", "new", "main")
@@ -366,6 +371,28 @@ class Stays(Case):
     self.stays("may be new", c.branch("newer"))
     self.merged(name="newer", merge=c.rev("main"))
     self.goes(c.branch("newer"))
+
+  def test_one_that_only_moved_may_be_new(self):
+    c = self.c
+    moves = {"forwarded": lambda: c.g("merge", "-q", "--ff-only", "origin/main"), "reset": lambda: c.g("reset", "-q", "--hard", "origin/main"),
+             "pointed": lambda: c.g("update-ref", "refs/heads/pointed", "origin/main")}
+    for name, move in moves.items():
+      with self.subTest(name):
+        c.g("checkout", "-qb", name, "origin/main~1")
+        move()
+        c.g("checkout", "-qf", "main")
+        self.stays("may be new", c.branch(name))
+
+  def test_one_whose_creation_has_expired(self):
+    c = self.c
+    c.g("branch", "old", "origin/main~1")
+    c.g("branch", "-f", "old", "origin/main")
+    path = os.path.join(c.d, ".git", "logs", "refs", "heads", "old")
+    with open(path) as f:
+      lines = f.readlines()
+    with open(path, "w") as f:
+      f.writelines(lines[1:])
+    self.stays("may be new", c.branch("old"))
 
   def test_one_that_was_fast_forwarded(self):
     c = self.c

@@ -177,6 +177,43 @@ class Branches(Case):
     self.assertIn("no", got["why"].split("; "))
     self.assertLess(took, 15)
 
+  def test_something_left_running_that_talks_for_ever(self):
+    at = time.time()
+    code, said = clean._act(self.c.d, "-c", "alias.x=!echo first; yes &", "x")  # it ends once nobody listens
+    self.assertEqual((code, said[:5]), (0, "first"))
+    self.assertLess(time.time() - at, 15)
+
+  def test_what_a_killed_one_left_of_the_config(self):
+    """A copy may hold a password. One in use a moment ago stays, as another lidless may be at work."""
+    home = os.path.join(self.c.d, ".git", "lidless")
+    for name in ("config-old", "config-new"):
+      os.makedirs(os.path.join(home, name))
+      with open(os.path.join(home, name, "config"), "w"):
+        pass
+    os.utime(os.path.join(home, "config-old"), (time.time() - 4000,) * 2)
+    self.goes()
+    self.assertEqual(sorted(os.listdir(home)), ["config-new", "trash"])
+
+  def test_a_stash_that_goes_before_its_backup(self):
+    c, real = self.c, clean._stashes
+    with mock.patch.object(clean, "_stashes", side_effect=[real(clean._open(c.d))] * 2 + [[]] * 9):
+      got, = self.remove(c.stash(1))
+    self.assertEqual((got["done"], got["why"]), (False, "it is gone already"))
+
+  def test_made_again_with_the_very_settings(self):
+    """Under the lock on the config, or a new branch loses its upstream."""
+    c, real = self.c, clean._swap
+    config = c.config()
+
+    def swap(*args):
+      c.g("branch", "--no-track", "topic", "main")
+      return real(*args)
+    with mock.patch.object(clean, "_swap", swap):
+      got, = self.remove(c.branch("topic"))
+    self.assertTrue(got["done"])
+    self.assertIn("its settings stay", got["why"])
+    self.assertEqual(c.config(), config)
+
   def test_git_runs_in_a_session_of_its_own(self):
     self.c.hook("echo group $(ps -o pgid= -p $PPID)\nexit 1\n")
     got, = self.remove(self.c.branch("topic"))
