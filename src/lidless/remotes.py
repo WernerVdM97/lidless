@@ -9,7 +9,7 @@ set. `act.py` asks a remote for both before every fetch, and `repos.scan` counts
                 This counts for as long as the ref here stays at that oid. A fetch that failed after the question adds
                 those that are gone, and those moved to a commit that is here
 
-Nothing here runs git but `lately`.
+Nothing here runs git but `seen` and `denied`.
 """
 import hashlib
 import json
@@ -115,12 +115,18 @@ def keep(answer):
         pass
 
 
-def lately(r, now):
-  """The answer of the home remote of a repo from the last 24 hours, at the address it has now. {} when nobody knows."""
+def _home(r):
+  """The answer of the home remote of a repo at the address it has now, {} when there is none."""
   e = _load().get(r["path"], {}).get(r["home"])
-  return e if e and 0 <= now - e["at"] < DAY and repos.sign(repos.address(r["path"], r["home"])) == e["sign"] else {}
+  return e if e and repos.sign(repos.address(r["path"], r["home"])) == e["sign"] else {}
 
 
 def seen(r, now):
-  """{branch: oid} of it."""
-  return lately(r, now).get("heads", {})
+  """{branch: oid} that the home remote had when it was asked in the last 24 hours. {} when nobody knows."""
+  e = _home(r)
+  return e["heads"] if e and 0 <= now - e["at"] < DAY else {}
+
+
+def denied(r):
+  """{ref: oid} of the remote branches here that the home remote does not have as they stand here, however old its answer."""
+  return {ref: was for ref, (was, _) in _home(r).get("off", {}).items()}

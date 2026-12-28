@@ -418,6 +418,16 @@ class Stays(Case):
     self.told({"main": main}, {ref: [c.rev("main~1"), ""]})  # it has moved here since
     self.goes(c.branch("topic"))
 
+  def test_what_was_denied_holds_at_any_age(self):
+    """The newer "gone" is kept under the time of the answer before it, which may be days old."""
+    c, ref = self.c, "refs/remotes/origin/main"
+    main = c.rev(ref)
+    r = clean._open(c.d)
+    self.assertEqual(clean._seen(r, time.time()), {"main"})
+    for url, seen in ((None, set()), ("https://example.com/other", {"main"})):
+      self.told({"main": main}, {ref: [main, ""]}, at=2 * DAY, url=url)
+      self.assertEqual(clean._seen(r, time.time()), seen)
+
   def weaker(self):
     """side is squashed into main; every version of its file was on develop, which alone the last fetch saw."""
     c = self.c
@@ -694,6 +704,10 @@ class Races(Case):
       got, = self.remove(item)
     self.assertEqual((got["done"], got["why"]), (False, "it is gone already"))
     self.assertIn(item["oid"], c.held())
+    c = self.c = self.copy("third")
+    item = c.stash(1)
+    with self.during("_trunks", lambda: c.g("stash", "drop", "-q", "stash@{1}")):  # between two looks of the check
+      self.assertEqual(clean.check(c.d, item, time.time())[0], "it is gone already")
 
   def test_git_is_killed_after_it_has_dropped_the_wrong_one(self):
     c, before, real = self.c, self.c.stashes(), clean._act

@@ -10,7 +10,7 @@ import time
 import unittest
 from unittest import mock
 
-from lidless import clean, github, landed, repos
+from lidless import clean, github, glyphs, landed, repos
 
 from .clone import Case, Clone
 
@@ -439,6 +439,29 @@ class Stashes(Case):
     with mock.patch.object(clean, "_drop", side_effect=lambda r, *a: (c.g("stash", "drop", "-q", "stash@{1}"), ("odd", ""))[1]):
       self.assertFalse(self.remove(item)[0]["done"])
     self.assertEqual([e["oid"] for e in clean.trash(c.d)], [item["oid"]])
+
+  def test_the_backup_comes_again_when_the_stash_goes_meanwhile(self):
+    c, item, real, looks = self.c, self.c.stash(1), clean._stashes, []
+
+    def stashes(r):
+      out = real(r)
+      if looks:
+        looks.pop()
+        c.g("stash", "drop", "-q", "stash@{1}")
+      return out
+    with mock.patch.object(clean, "_drop", side_effect=lambda *a: (looks.append(1), ("odd", ""))[1]), mock.patch.object(clean, "_stashes", stashes):
+      self.assertFalse(self.remove(item)[0]["done"])
+    self.assertNotIn(item["oid"], c.stashes())
+    entry, = clean.trash(c.d)
+    self.assertEqual((entry["oid"], entry["message"]), (item["oid"], "On main: landed"))
+
+  def test_a_command_with_what_a_line_cannot_show(self):
+    """It is printed on one line without such characters, and has to do the same."""
+    words = ("config", "a\u202eb", "it's\n\\ \"mine\"\x1b[0m", "\udcff", "\u200b1", "plain")
+    line = clean._shell(words)
+    self.assertEqual(glyphs.clean(line), line)
+    said = subprocess.run(["bash", "-c", "git() { printf '%s\\0' \"$@\"; }; " + line], stdout=subprocess.PIPE).stdout
+    self.assertEqual(said, b"".join(os.fsencode(w) + b"\0" for w in words))
 
   def test_not_known_is_not_done(self):
     c, before, real = self.c, self.c.stashes(), clean._act

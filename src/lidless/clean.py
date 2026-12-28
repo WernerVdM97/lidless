@@ -40,7 +40,7 @@ import time
 import unicodedata
 from collections import Counter
 
-from . import config, github, landed, remotes, repos
+from . import config, github, glyphs, landed, remotes, repos
 
 FETCHED_S = 86400  # a proof is only as good as the last look at the remote
 COPY_S = 600  # as long as a copy of a clone may take for all we know
@@ -431,8 +431,9 @@ def _seen(r, now):
 
   A fetch by lidless leaves no more in FETCH_HEAD than its time. What the remote said then is in remotes.json, and what it
   denied of the branches here does not count, whatever an older FETCH_HEAD or its own older heads say."""
-  told = remotes.lately(dict(r, path=r["asked"]), now) or remotes.lately(r, now)
-  denied = {ref[len("refs/remotes/%s/" % r["home"]):]: was for ref, (was, _) in told.get("off", {}).items()}
+  asked = dict(r, path=r["asked"])
+  heads = remotes.seen(asked, now) or remotes.seen(r, now)
+  denied = {ref[len("refs/remotes/%s/" % r["home"]):]: was for ref, was in (remotes.denied(asked) or remotes.denied(r)).items()}
   out = set()
   for folder in _folders(r["common"]):
     path = os.path.join(folder, "FETCH_HEAD")
@@ -444,7 +445,7 @@ def _seen(r, now):
       raise repos.GitError("cannot read %s: %s" % (path, e.strerror))
     if -60 <= now - head.st_mtime < FETCHED_S and not _copied(r["common"], head):  # the clocks of a disk and of the machine may differ a little
       out |= {name for name, oid in _heard(_text(path), r["url"]).items() if r["origin"].get(name) == oid != denied.get(name)}
-  return out | {name for name, oid in told.get("heads", {}).items() if r["origin"].get(name) == oid != denied.get(name)}
+  return out | {name for name, oid in heads.items() if r["origin"].get(name) == oid != denied.get(name)}
 
 
 def _swept(r):
@@ -540,7 +541,9 @@ def _landed(r, item, data, now):
     return why, None, False
   oid = item["oid"]
   if item["kind"] == "stash":
-    parents = next(p for o, p, _ in _stashes(r) if o == oid)
+    parents = next((p for o, p, _ in _stashes(r) if o == oid), None)
+    if parents is None:
+      return "it is gone already", None, False
     proof, new = landed.prove_stashes(r["path"], [(oid, parents)], bases).get(oid), False
   else:
     proof = landed.prove(r["path"], [oid], bases).get(oid)
@@ -723,7 +726,14 @@ def _forget(r, folder):
 
 
 def _shell(*commands):
-  return " && ".join(" ".join(map(shlex.quote, ("git",) + c)) for c in commands)
+  return " && ".join(" ".join(map(_word, ("git",) + c)) for c in commands)
+
+
+def _word(w):
+  """Quoted for a shell. What a line on a terminal loses or changes is written as bytes, which bash and zsh know."""
+  if glyphs.clean(w) == w:
+    return shlex.quote(w)
+  return "$'%s'" % "".join(c if " " <= c <= "~" and c not in "\\'" else "".join("\\x%02x" % b for b in os.fsencode(c)) for c in w)
 
 
 def _adders(path, where, name, settings):
@@ -933,10 +943,20 @@ def _remove_stashes(r_path, items, now):
 
 
 def _take_back(r, oid, message, folder, ref):
-  """Remove the backup of a stash that is still in the list. In doubt it stays."""
+  """Remove the backup of a stash that is still in the list. In doubt it stays, and it comes again when another session
+  drops the stash meanwhile."""
+  there = lambda: _place(_stashes(r), oid, message) is not None
   try:
-    if not _transact(r["path"], [("delete", ref, oid)], lambda: "" if _place(_stashes(r), oid, message) is not None else "it is gone"):
+    if _transact(r["path"], [("delete", ref, oid)], lambda: "" if there() else "it is gone"):
+      return
+    try:
+      stays = there()
+    except Exception:
+      stays = False
+    if stays:
       _forget(r, folder)
+    else:
+      _transact(r["path"], [("create", ref, oid)])
   except Exception:
     pass
 
