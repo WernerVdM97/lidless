@@ -15,42 +15,80 @@ The trash is refs, which gc leaves alone, one folder for each item:
 
 Beside it lies <git dir>/lidless/trash/<yyyymmdd-hhmmss>.json with the branch's settings or the stash's message. That is a
 file and not the reflog of the backup, since gc expires reflogs. Making it also claims the folder.
+
+Settings that are in the config when a branch comes back are never overwritten. Known gaps: a lidless that is killed after
+a branch went and before its settings did leaves them, for the next branch of that name; the age in the trash is by the
+clock of the removal; and another session's stash that goes by mistake is on no ref until it is put back, a moment later.
 """
 import calendar
 import itertools
 import json
 import os
 import re
+import select
 import shlex
+import stat
 import subprocess
+import tempfile
 import time
+import unicodedata
 from collections import Counter
 
 from . import config, github, landed, repos
 
 FETCHED_S = 86400  # a proof is only as good as the last look at the remote
+COPY_S = 600  # as long as a copy of a clone may take for all we know
 KEEP_S = 30 * 86400
 TRASH = "refs/lidless/trash/"
 _FOLDER = re.compile(r"(\d{8}-\d{6})(?:-\d+)?")
-_SEEN = re.compile(r"([0-9a-f]+)\t(?:not-for-merge)?\tbranch '(.*)' of (.*)")
+_SEEN = re.compile(r"([0-9a-f]+)\t(not-for-merge)?\t(?:(?:([a-z-]+(?: [a-z]+)*) )?'([^ ]*)' of )?(.*)")  # id, mark, kind, name, URL
 _DROPPED = re.compile(r"^Dropped .*\(([0-9a-f]{40,64})\)$", re.M)
+_KILLED = "git was killed, and may have left a .lock file in the git folder"
+_OTHERS = "another one's settings"  # of _edit: not a text to show
 
 
 def candidates(rs):
-  """What may go, from repo dicts with the answers on them. `clear` is not enough: a new branch has it too."""
+  """What may go, from repo dicts with the answers on them. `clear` is not enough: it does not look at checkouts. A brand
+  new branch is none, whatever was merged at its commit. Runs git where a branch may be merged into one of several."""
   out = []
   for r in rs:
     if r["error"]:
       continue
-    used = {t["branch"] for t in r["trees"]}
+    used, plain = {t["branch"] for t in r["trees"]}, []
     for b in r["branches"]:
-      if b["oid"] and not (b["tree"] or b["name"] in used or b["held"] or b["files"] or repos.trunk(r, b["name"])):
+      if b["oid"] and not (b["fresh"] or b["tree"] or b["name"] in used or b["held"] or b["files"] or repos.trunk(r, b["name"])):
         p = b["merged"]
-        if p and p["oid"] == b["oid"] and p["base"] in r["origin"]:
-          out.append(_item(r, b, "merged in #%d" % p["number"], True))
+        words = _pull_words(r, p) if p and p["oid"] == b["oid"] else ""
+        if words:
+          out.append(_item(r, b, words, True))
         elif repos.on_remote(b["landed"]):
           out.append(_item(r, b, _words(b["landed"]), b["landed"]["kind"] != "content"))
+        elif b["clear"]:
+          plain.append(b)
+    out += [_item(r, b, "merged into " + base, True) for b, base in _merged(r, plain)]
     out += [_item(r, s, _words(s["landed"]), s["landed"]["kind"] != "content") for s in r["stashes"] if s["oid"] and repos.on_remote(s["landed"])]
+  return out
+
+
+def _pull_words(r, p):
+  """How a merged pull request reached a trunk, "" when that trunk is not here."""
+  into, base, default = "merged in #%d" % p["number"], p["base"], r["default"]
+  if base in r["origin"] and (base == default or base in repos.TRUNK):
+    return into
+  if not default:  # so the base may be the default branch as well as one of a stack
+    return into if base in r["origin"] else ""
+  return "" if base == default else "%s, with %s into %s" % (into, base, default)
+
+
+def _merged(r, branches):
+  """[(branch, "origin/main")] of those that a scan found merged, with the first trunk that has them."""
+  bases = [(name, r["origin"][name]) for name in dict.fromkeys((r["default"], "develop", "dev")) if r["origin"].get(name)]
+  out, left = [], branches
+  for n, (name, oid) in enumerate(bases):
+    if left:
+      not_in = landed._outside(r["path"], oid, {b["oid"] for b in left}) if n < len(bases) - 1 or n else set()
+      out += [(b, "%s/%s" % (r["home"], name)) for b in left if b["oid"] not in not_in]
+      left = [b for b in left if b["oid"] in not_in]
   return out
 
 
@@ -80,18 +118,38 @@ def _start(d, *args, **pipes):
     raise repos.GitError("git did not start: %s" % e)
 
 
+def _lines(p):
+  """What a git says, line by line, until it ends: a hook may leave something running that keeps the pipe open."""
+  rest, out = b"", p.stdout.fileno()
+  while True:
+    ended = p.poll() is not None  # asked first, so that all it said is in the pipe by then
+    if select.select([out], [], [], 0 if ended else .05)[0]:
+      got = os.read(out, 65536)
+      *lines, rest = (rest + got).split(b"\n")
+      yield from (os.fsdecode(line).strip() for line in lines)
+      if got:
+        continue
+    elif not ended:
+      continue
+    if rest:
+      yield os.fsdecode(rest).strip()
+    return
+
+
 def _act(d, *args):
-  """(did it work, all it said)"""
+  """(exit status, below 0 when a signal killed it, all it said)"""
   p = _start(d, *args, stdin=subprocess.DEVNULL)
-  said = os.fsdecode(p.communicate()[0]).strip()
-  return p.returncode == 0, said
+  said = "\n".join(_lines(p)).strip()
+  p.wait()
+  p.stdout.close()
+  return p.returncode, said
 
 
 def _transact(path, commands, between=lambda: ""):
   """Do all of [(verb, ref, id)] or nothing. between runs while git holds the locks, and stops it with a reason.
   Gives "" or why nothing was done."""
   p = _start(path, "update-ref", "-z", "-m", "lidless", "--stdin", stdin=subprocess.PIPE)
-  said = []
+  said, lines = [], _lines(p)
 
   def tell(*words):
     try:
@@ -101,8 +159,7 @@ def _transact(path, commands, between=lambda: ""):
       pass  # it has stopped, and what it said tells why
 
   def heard(answer):
-    for line in p.stdout:
-      line = os.fsdecode(line).strip()
+    for line in lines:
       if line == answer:
         return True
       said.append(line)
@@ -130,6 +187,8 @@ def _transact(path, commands, between=lambda: ""):
       pass
     p.wait()
     p.stdout.close()
+  if p.returncode < 0:
+    return _KILLED
   return "; ".join(s for s in said if s and not s.endswith(": ok")) or "git update-ref stopped"
 
 
@@ -143,6 +202,11 @@ def _text(path):
     return ""
   except OSError as e:
     raise repos.GitError("cannot read %s: %s" % (path, e.strerror))
+
+
+def _same(name):
+  """A name as a disk may take it: one that ignores upper and lower case, or how an accent is written."""
+  return unicodedata.normalize("NFC", unicodedata.normalize("NFC", name).casefold())
 
 
 def _open(path):
@@ -184,10 +248,10 @@ def _config(path, *where):
   return [(f if "\n" in f else f + "\ntrue").partition("\n")[::2] for f in repos.git(path, "config", *where, "-z", "--list").split("\0") if f]
 
 
-def _settings(r, name):
-  """[[variable, value]] of branch.<name>.* in the config of the clone, in their order."""
+def _settings(r, name, *where):
+  """[[variable, value]] of branch.<name>.* in the config of the clone, or in another file, in their order."""
   out = []
-  for key, value in _config(r["path"], "--local"):
+  for key, value in _config(r["path"], *(where or ("--local",))):
     section, _, variable = key.rpartition(".")
     if section == "branch." + name:
       out.append([variable, value])
@@ -205,22 +269,50 @@ def _folders(common):
     raise repos.GitError("cannot read %s: %s" % (top, e.strerror))
 
 
+def _whose(r, folder):
+  return "the clone itself" if folder == r["common"] else "worktree %s" % os.path.basename(folder)
+
+
+def _busy(r):
+  """Why no checkout can be relied on to stay as it is, or "". A `git checkout` writes HEAD last, after all the files."""
+  for folder in _folders(r["common"]):
+    if repos._there(os.path.join(folder, "index.lock")):
+      return "another git is at work in %s, or was killed there: it has an index.lock" % _whose(r, folder)
+  return ""
+
+
+def _own_links(folder):
+  """(ref, what it points at) of the symbolic refs that only one checkout sees."""
+  def fail(e):
+    if not isinstance(e, (FileNotFoundError, NotADirectoryError)):
+      raise repos.GitError("cannot read %s: %s" % (e.filename, e.strerror))
+
+  for at, _, files in os.walk(os.path.join(folder, "refs", "worktree"), onerror=fail):
+    for f in files:
+      text = _text(os.path.join(at, f))
+      if text.startswith("ref:"):
+        yield os.path.relpath(os.path.join(at, f), folder), text[len("ref:"):].strip()
+
+
 def _held(r, name, oid):
-  """Why a checkout still needs the branch, or "". A disk that ignores case lets one be checked out as another."""
-  names, like = {b["name"] for b in r["branches"]}, ("refs/heads/" + name).casefold()
+  """Why a checkout still needs the branch, or ""."""
+  names, like = {b["name"] for b in r["branches"]}, _same("refs/heads/" + name)
   for folder in _folders(r["common"]):
     at = lambda f: os.path.join(folder, f)
-    where = "the clone itself" if folder == r["common"] else "worktree %s" % os.path.basename(folder)
-    if _text(at("HEAD")).rstrip("\n").casefold() == "ref: " + like:
+    where = _whose(r, folder)
+    if _same(_text(at("HEAD")).rstrip("\n")) == "ref: " + like:
       return "checked out in %s" % where
     state, held, _ = repos.unfinished(folder, names)
-    if like in {("refs/heads/" + h).casefold() for h in held}:
+    if like in {_same("refs/heads/" + h) for h in held}:
       return "the %s in %s will return to it" % (state["doing"], where)
-    if like in _text(at("rebase-merge/update-refs")).casefold().split("\n"):
+    if like in _same(_text(at("rebase-merge/update-refs"))).split("\n"):
       return "the rebase in %s will move it" % where
     if oid in _text(at("MERGE_HEAD")).split():
       return "the merge of it in %s is not finished" % where
-  if "branch " + like in repos.git(r["path"], "worktree", "list", "--porcelain").casefold().split("\n"):
+    for link, to in _own_links(folder):
+      if _same(to) == like:
+        return "the symbolic ref %s of %s points at it" % (link, where)
+  if "branch " + like in _same(repos.git(r["path"], "worktree", "list", "--porcelain")).split("\n"):
     return "checked out in a worktree"
   return ""
 
@@ -236,15 +328,15 @@ def _free(r, name, oid, data):
     return "it has moved since"
   if ref in r["links"].values():
     return "the symbolic ref %s points at it" % next(k for k, v in r["links"].items() if v == ref)
-  if any(b["name"] != name and b["name"].casefold() == name.casefold() for b in r["branches"]):
-    return "another branch has this name but for upper and lower case"  # one file for both on some disks
+  if any(b["name"] != name and _same(b["name"]) == _same(name) for b in r["branches"]):
+    return "another branch has this name but for upper and lower case or how an accent is written"  # one file for both on some disks
   if name.casefold() in repos.TRUNK or name in r["defaults"].values() or name == data["default"]:
     return "it is a trunk"
-  if not r["defaults"].get(r["home"]) and not data["default"]:
+  if r["remote"] and not r["defaults"].get(r["home"]) and not data["default"]:
     return "the default branch of %s is not known: git remote set-head %s --auto" % (r["home"], r["home"])
   if ref in r["ups"]:
     return "%s tracks it as its upstream" % r["ups"][ref][len("refs/heads/"):]
-  return _held(r, name, oid)
+  return _held(r, name, oid) or _busy(r)
 
 
 def _stashes(r):
@@ -253,6 +345,13 @@ def _stashes(r):
     return []
   lines = repos.git(r["path"], "log", "-g", "--format=%H%x00%P%x00%gs", "refs/stash", "--").rstrip("\n").split("\n")
   return [(oid, parents.split(), said) for oid, parents, said in (line.split("\0") for line in lines)]
+
+
+def _place(listed, oid, message=None, name=""):
+  """Where a stash is in the list, None when it is not. One commit may be in there twice: then the one that has this name
+  and else the oldest."""
+  at = [n for n, (o, _, said) in enumerate(listed) if o == oid and message in (None, said)]
+  return next((n for n in at if name == "stash@{%d}" % n), at[-1] if at else None)
 
 
 def _desk(r):
@@ -276,22 +375,50 @@ def _plain(url):
   return (scheme or "") + (rest[:-len(".git")] if rest.endswith(".git") else rest)
 
 
+def _copied(common, head):
+  """May this FETCH_HEAD have its time from a copy of the clone, which makes every file at once: it is about as old as the
+  whole git folder, and was not written again as far as the disk can tell."""
+  try:
+    if head.st_mtime - getattr(head, "st_birthtime", head.st_mtime) > 10:
+      return False
+    paths = [os.path.join(common, f) for f in os.listdir(common) if f != "FETCH_HEAD"] + [os.path.join(common, "info", "exclude")]
+    return head.st_mtime - min(os.lstat(p).st_mtime for p in paths if os.path.lexists(p)) < COPY_S
+  except OSError as e:
+    raise repos.GitError("cannot read %s: %s" % (common, e.strerror))
+
+
+def _heard(text, url):
+  """{branch: id} of a FETCH_HEAD that one fetch of this remote wrote, or {}. git writes what is to be merged first and
+  nothing twice, so another order, or another remote, tells of an --append."""
+  out, seen, rest = {}, set(), False
+  for line in text.splitlines():
+    m = _SEEN.fullmatch(line)
+    if not m or _plain(m[5]) != _plain(url) or rest and not m[2] or m.group(3, 4) in seen:
+      return {}
+    seen.add(m.group(3, 4))
+    rest = bool(m[2])
+    if m[3] == "branch":
+      out[m[4]] = m[1]
+  return out
+
+
 def _seen(r, now):
   """The branches of the remote that a fetch of the last day has seen exactly where this clone has them. The time of
-  FETCH_HEAD alone says little: one of another remote, of a single branch or that failed writes it too."""
+  FETCH_HEAD alone says little: one of another remote, of a single branch or that failed writes it too. What cannot be told:
+  a `git fetch --append` of other branches of this remote looks like one fetch of all, and where a disk does not say when a
+  file was made, as on Linux, so does a copy that took longer than COPY_S. After `git fetch --all` with several remotes, or
+  in a clone made a moment ago, it takes one more fetch."""
   out = set()
   for folder in _folders(r["common"]):
     path = os.path.join(folder, "FETCH_HEAD")
     try:
-      age = now - os.path.getmtime(path)
+      head = os.stat(path)
     except (FileNotFoundError, NotADirectoryError):
       continue
     except OSError as e:
       raise repos.GitError("cannot read %s: %s" % (path, e.strerror))
-    if -60 <= age < FETCHED_S:  # the clocks of a disk and of the machine may differ a little
-      for m in filter(None, map(_SEEN.fullmatch, _text(path).split("\n"))):
-        if r["origin"].get(m[2]) == m[1] and _plain(m[3]) == _plain(r["url"]):
-          out.add(m[2])
+    if -60 <= now - head.st_mtime < FETCHED_S and not _copied(r["common"], head):  # the clocks of a disk and of the machine may differ a little
+      out |= {name for name, oid in _heard(_text(path), r["url"]).items() if r["origin"].get(name) == oid}
   return out
 
 
@@ -300,7 +427,7 @@ def _swept(r):
   for key, value in _config(r["path"]):
     if key.startswith("remote.") and key.endswith(".fetch") and not value.startswith("^"):
       to, star, _ = value.partition(":")[2].partition("*")
-      if to and (TRASH.startswith(to) if star else to.startswith(TRASH)) or to.startswith("refs/lidless/"):
+      if star and TRASH.startswith(to) or to.startswith("refs/lidless/"):  # *:* may write anywhere
         return True
   return False
 
@@ -316,9 +443,54 @@ def _unborn(r, oid, bases):
   return False
 
 
+def _new(r, name, oid, bases):
+  """May a branch that a base contains be one that was only just made. Its reflog tells, and else where it stands."""
+  if not _text(os.path.join(r["common"], "logs", "refs", "heads", name)):
+    how = None
+  else:
+    how = repos._reflog(r["common"], name, oid)
+  if how is False:  # it had commits of its own, so it was merged, if only by moving the base up to it
+    return False
+  from_remote = how and any(how in ("%s/%s" % (m, name), "refs/remotes/%s/%s" % (m, name)) for m in r["defaults"])
+  return bool(how) and not from_remote or _unborn(r, oid, bases)
+
+
+def _reached(r, data, p, base):
+  """Is a merged pull request in this base as fetched: by its merge commit, or in a stack by that of the last one."""
+  holds = lambda q: bool(q.get("merge")) and not landed._outside(r["path"], base, {q["merge"]})
+  proof = lambda q: github._proof(r, data, q)
+  if proof(p) or p["fork"] or not p["base"] or not p.get("merge"):
+    return p["state"] == "merged" and proof(p) and holds(p)
+  if holds(p):
+    return True
+  bases = {name: dict(b, pulls=[u for u in b["pulls"] if not proof(u) or holds(u)]) for name, b in data.get("bases", {}).items()}
+  return github._climb(r, dict(data, bases=bases), p)[0]
+
+
+def _pulled(r, item, data, bases, own):
+  """(why no merged pull request with exactly this tip shows it, "" when none is known, the base that has one). own: only
+  one of the branch itself, as another says nothing about a new branch on the same commit."""
+  home, why = r["home"], ""
+  pulls = list(data["branches"].get(item["name"], []))
+  if not own:
+    pulls += [p for name, ps in data["branches"].items() if name != item["name"] for p in ps] + data["commits"].get(item["oid"], [])
+  for p in pulls:
+    if p["oid"] == item["oid"] and p["state"] == "merged":
+      for name, oid, _ in bases:
+        if _reached(r, data, p, oid):
+          return "", ("refs/remotes/" + name, oid)
+      proof = github._proof(r, data, p)
+      if not why and (proof or not p["fork"] and p["base"] and p.get("merge") and github._climb(r, data, p)[0]):
+        why = "it was merged in #%d%s, but %s/%s does not have it: fetch, or look why" % (
+          p["number"], "" if proof else ", with " + p["base"], home, p["base"] if proof else data["default"] or r["defaults"].get(home) or "HEAD")
+  return why, None
+
+
 def _landed(r, item, data, now):
-  """(why it has not landed or "", (ref, id) of the base that has it). Never from what lidless kept of its own proofs;
-  that GitHub merged this very commit stays true, so there the last answer will do."""
+  """(why it has not landed or "", (ref, id) of the base that has it). Never from what lidless kept of its own proofs. What
+  GitHub merged stays merged, so there the last answer will do, while the base as fetched still has it."""
+  if not r["remote"]:
+    return "the clone has no remote, so it is nowhere else", None
   if repos.git(r["path"], "rev-parse", "--is-shallow-repository").strip() != "false":
     return "the clone is shallow, so nothing can be shown", None
   if _swept(r):
@@ -326,17 +498,17 @@ def _landed(r, item, data, now):
   seen, oid, prefix = _seen(r, now), item["oid"], r["home"] + "/"
   bases = [b for b in landed.bases(dict(r, branches=[])) if not b[2] and b[0][len(prefix):] in seen]
   if not bases:
-    return "no fetch of the last 24 hours saw the trunk of %s as it is here: fetch first" % r["home"], None
+    return "no fetch of the last 24 hours saw the trunk of %s as it is here: fetch first (git fetch %s)" % (r["home"], r["home"]), None
   if item["kind"] == "stash":
     parents = next(p for o, p, _ in _stashes(r) if o == oid)
     proof, new = landed.prove_stashes(r["path"], [(oid, parents)], bases).get(oid), False
   else:
     proof = landed.prove(r["path"], [oid], bases).get(oid)
-    new = bool(proof) and proof["kind"] == "ancestor" and _unborn(r, oid, bases)
+    new = bool(proof) and proof["kind"] == "ancestor" and _new(r, item["name"], oid, bases)
     if not proof or new:
-      for p in data["branches"].get(item["name"], []) + data["commits"].get(oid, []):
-        if p["oid"] == oid and p["base"] in seen and github._proof(r, data, p):
-          return "", ("refs/remotes/" + prefix + p["base"], r["origin"][p["base"]])
+      why, base = _pulled(r, item, data, bases, new)
+      if why or base:
+        return why, base
   if new:
     return "nothing shows that it was merged: it may be new", None
   if not proof:
@@ -344,12 +516,15 @@ def _landed(r, item, data, now):
   return "", next(("refs/remotes/" + name, at) for name, at, _ in bases if name == proof["base"])
 
 
+_NO_DESK = "git stash wants a checkout, and none of this clone can be used"
+
+
 def _judge(path, item, now):
   """(why it stays or "", the repo, the base that has it)"""
   r = _open(path)
-  data = github._NOTHING
+  data = r["data"] = github._NOTHING
   if item["kind"] == "branch":
-    data = github.known([r]).get(r["path"]) or data
+    data = r["data"] = github.known([r]).get(r["path"]) or data
     why = _free(r, item["name"], item["oid"], data)
   elif item["kind"] == "stash":
     listed = _stashes(r)
@@ -357,7 +532,8 @@ def _judge(path, item, now):
     if "refs/stash" in r["links"]:
       why = "refs/stash is a symbolic ref"
     elif not why and len(listed) > 1 and not _desk(r):
-      why = "git stash wants a checkout, and this bare clone has none"
+      why = _NO_DESK
+    why = why or _busy(r)
   else:
     why = "only branches and stashes can go"
   base = None
@@ -399,8 +575,8 @@ def _loose(r, name):
   ids = {line.split()[0] for line in there.splitlines() if line.split()[1] == "commit"}
   if not ids:
     return []
-  # what an older backup holds goes with that one
-  lines = landed._git(r["path"], "rev-list", "--topo-order", "--parents", "--stdin", "--not", "--exclude=refs/lidless/*", "--all",
+  # what an older backup holds goes with that one, and a detached HEAD, which --all would count, may move on
+  lines = landed._git(r["path"], "rev-list", "--topo-order", "--parents", "--stdin", "--not", "--exclude=refs/lidless/*", "--glob=refs/*",
                       input="".join(i + "\n" for i in sorted(ids)).encode()).decode().split("\n")
   graph = {oid: parents for oid, *parents in (line.split() for line in lines if line)}
   if not graph:
@@ -459,13 +635,72 @@ def _shell(*commands):
   return " && ".join(" ".join(map(shlex.quote, ("git",) + c)) for c in commands)
 
 
-def _setters(path, name, settings):
-  """The git commands that write them back. The first of each replaces what is there, so doing it twice is fine."""
-  out, seen = [], set()
-  for variable, value in settings:
-    out.append(("-C", path, "config", "--local", "--add" if variable in seen else "--replace-all", "branch.%s.%s" % (name, variable), value))
-    seen.add(variable)
-  return out
+def _adders(path, where, name, settings):
+  """The git commands that write them to a config where the branch has none. --add, so nothing that is there can go."""
+  return [("-C", path, "config") + where + ("--add", "branch.%s.%s" % (name, variable), value) for variable, value in settings]
+
+
+def _undo(r, folder, name, oid, settings=()):
+  """What a person can paste: the branch, and its settings only where there are none, since others may be nowhere else."""
+  path = r["path"]
+  out = _shell(("-C", path, "update-ref", "refs/heads/" + name, oid, ""))
+  if not settings:
+    return out
+  any_ = r"^branch\.%s\.[^.]*$" % re.sub(r"([][\\.*+?^$(){}|])", r"\\\1", name)
+  return "%s && if LC_ALL=C %s >/dev/null; then echo %s; else %s; fi" % (
+    out, _shell(("-C", path, "config", "--local", "--get-regexp", any_)),
+    shlex.quote("The branch is back. Its settings that are in the config now stay, those from before are in %s" % _note(r, folder)),
+    _shell(*_adders(path, ("--local",), name, settings)))
+
+
+def _edit(r, name, was, new):
+  """Put the settings `new` in place of `was`. Gives "", or why nothing was changed: _OTHERS when others are there. The change
+  is made on a copy, which goes in place under git's own lock on the config when nobody has written there meanwhile."""
+  path = os.path.realpath(os.path.join(r["common"], "config"))
+  try:
+    home = os.path.join(r["common"], "lidless")
+    os.makedirs(home, mode=0o700, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=home) as top:  # not in /tmp: a config may hold a password
+      copy = os.path.join(top, "config")
+      for _ in range(9):
+        with open(path, "rb") as f:
+          text = f.read()
+        with open(copy, "wb") as f:
+          f.write(text)
+        if _settings(r, name, "--file", copy) != was:
+          return _OTHERS
+        commands = [("-C", r["path"], "config", "--file", copy, "--remove-section", "branch." + name)] if was else []
+        for command in commands + _adders(r["path"], ("--file", copy), name, new):
+          code, said = _act(command[1], *command[2:])
+          if code:
+            return said or "git config failed"
+        if _swap(path, text, copy):
+          return ""
+    return "somebody else keeps writing to %s" % path
+  except OSError as e:
+    return "cannot write %s: %s" % (e.filename or path, e.strerror)
+
+
+def _swap(path, text, copy):
+  """Put a copy in place of a config that still holds this text, as git does it. False when it does not."""
+  with open(copy, "rb") as f:
+    new = f.read()
+  lock, mode = path + ".lock", stat.S_IMODE(os.stat(path).st_mode)
+  fd, held = os.open(lock, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode), True
+  try:
+    with os.fdopen(fd, "wb") as f, open(path, "rb") as now:
+      if now.read() != text:
+        return False
+      os.fchmod(f.fileno(), mode)
+      f.write(new)
+      f.flush()
+      os.fsync(f.fileno())
+    os.replace(lock, path)
+    held = False
+    return True
+  finally:
+    if held:
+      os.remove(lock)
 
 
 def _store(r, oid, message):
@@ -504,37 +739,44 @@ def _remove_branch(r_path, item, now):
   ref, loose, settings = "refs/heads/" + name, _loose(r, name), _settings(r, name)
   folder = _claim(r, now, {"kind": "branch", "name": name, "oid": oid, "settings": settings})
   top = TRASH + folder
+  backup = "%s/branch/%s" % (top, name)
 
-  def between():  # nobody can move the branch now, but a checkout asks for no lock
-    return _held(r, name, oid) or ("" if _loose(r, name) == loose else "it has moved since")
+  def between():  # nobody can move the branch now, but a checkout or an upstream asks for no lock
+    return _free(_open(path), name, oid, r["data"]) or ("" if _loose(r, name) == loose else "it has moved since")
 
-  why = _transact(path, [("create", "%s/branch/%s" % (top, name), oid)] + [("create", "%s/reflog/%s" % (top, i), i) for i in loose]
+  why = _transact(path, [("create", backup, oid)] + [("create", "%s/reflog/%s" % (top, i), i) for i in loose]
                   + [("verify",) + base, ("delete", ref, oid)], between)
-  undo = _shell(("-C", path, "update-ref", ref, oid, ""), *_setters(path, name, settings))
-  try:
-    if why:  # a git that was killed may have come to the end all the same
+  if why:  # a git that was killed may have come to the end all the same
+    try:
       refs = _open(path)["refs"]
-      if ref in refs or "%s/branch/%s" % (top, name) not in refs:
-        if "%s/branch/%s" % (top, name) not in refs:
-          _forget(r, folder)
-        return _result(item, why)
-    why = _held(r, name, oid)
-    if why:  # checked out in the moment between the last look and the end
+    except Exception as e:
+      return _result(item, "%s; whether it is gone is not known, as the repo cannot be read: %s" % (why, _said(e)))
+    if ref in refs or backup not in refs:
+      if backup not in refs:
+        _forget(r, folder)
+      return _result(item, why)
+  undo = _undo(r, folder, name, oid, settings)
+  try:
+    held = _held(r, name, oid)
+    if held:  # checked out in the moment between the last look and the end
       back = _transact(path, [("create", ref, oid)])
-      return _result(item, why + "; and putting it back failed: " + back, undo) if back else _result(item, why)
-    return _result(item, _unset(r, name, settings), undo)
+      if back:
+        return _result(item, held + "; and putting it back failed: " + back, undo)
+      return _result(item, held + "; it was put back, with a new reflog: a backup%s is in the trash" % (" with your commits of the old one" if loose else ""))
+    left = _unset(r, name, settings)
+    return _result(item, "; ".join(filter(None, (why, left))), _undo(r, folder, name, oid) if left else undo)
   except Exception as e:
-    return _result(item, _said(e), undo)
+    return _result(item, "; ".join(filter(None, (why, _said(e)))), undo)
 
 
 def _unset(r, name, settings):
   """Take away the settings of a branch that is gone. Gives what is left to know, or ""."""
   if not settings:
     return ""
-  if "refs/heads/" + name in _open(r["path"])["refs"] or _settings(r, name) != settings:
+  why = _OTHERS if "refs/heads/" + name in _open(r["path"])["refs"] else _edit(r, name, settings, [])
+  if why == _OTHERS:
     return "its settings stay in the config, as somebody has changed them or made the branch again"
-  ok, said = _act(r["path"], "config", "--local", "--remove-section", "branch." + name)
-  return "" if ok else "its settings stay in the config: " + said
+  return "its settings stay in the config: " + why if why else ""
 
 
 def _remove_stashes(r_path, items, now):
@@ -543,10 +785,11 @@ def _remove_stashes(r_path, items, now):
     try:
       why, r, base = _judge(r_path, item, now)
       if not why:
-        message = next(said for oid, _, said in _stashes(r) if oid == item["oid"])
+        listed = _stashes(r)
+        message = listed[_place(listed, item["oid"], name=item["name"])][2]
         folder = _claim(r, now, {"kind": "stash", "name": item["oid"], "oid": item["oid"], "message": message})
         ref = "%s%s/stash/%s" % (TRASH, folder, item["oid"])
-        why = _transact(r["path"], [("create", ref, item["oid"]), ("verify",) + base])
+        why = _transact(r["path"], [("create", ref, item["oid"]), ("verify",) + base], lambda: _busy(r))
         if why and ref not in _open(r["path"])["refs"]:
           _forget(r, folder)
       if why:
@@ -559,8 +802,8 @@ def _remove_stashes(r_path, items, now):
     return out
   stop = ""
   try:  # the highest number first, so that the others keep theirs
-    places = [oid for oid, _, _ in _stashes(ready[0][2])]
-    ready.sort(key=lambda x: places.index(x[1]["oid"]) if x[1]["oid"] in places else -1, reverse=True)
+    listed = _stashes(ready[0][2])
+    ready.sort(key=lambda x: -1 if _place(listed, x[1]["oid"], x[3]) is None else _place(listed, x[1]["oid"], x[3]), reverse=True)
   except Exception as e:
     stop = _said(e)
   for n, item, r, message in ready:
@@ -568,39 +811,51 @@ def _remove_stashes(r_path, items, now):
     if not stop:
       try:
         undo = _shell(_store(r, item["oid"], message))
-        why, stop = _drop(r, item["oid"])
+        why, stop = _drop(r, item["oid"], message)
       except Exception as e:
         why = stop = _said(e)
     out[n] = _result(item, why, "" if why else undo)
   return out
 
 
-def _drop(r, oid):
-  """Drop one stash by its id, though git takes only a number. (why it stays or "", why to stop there or "")"""
+def _drop(r, oid, message):
+  """Drop one stash by its id and message, though git takes only a number. (why it stays or "", why to stop there or "")"""
   before = _stashes(r)
-  ids = [s[0] for s in before]
-  if oid not in ids:
+  ids, place = [s[0] for s in before], _place(before, oid, message)
+  if place is None:
     return "it is gone already", ""
+  why = _busy(r)  # a `git stash pop` names a number too
+  if why:
+    return why, ""
   if len(ids) == 1:  # the last one is a ref like any other, so git can check the id itself
-    return _transact(r["path"], [("delete", "refs/stash", oid)]), ""
+    why = _transact(r["path"], [("delete", "refs/stash", oid)])
+    return "" if why == _KILLED and oid not in [s[0] for s in _stashes(r)] else why, ""
   desk = _desk(r)
   if not desk:
-    return "git stash wants a checkout, and this bare clone has none", ""
-  _, said = _act(desk, "stash", "drop", "stash@{%d}" % (len(ids) - 1 - ids[::-1].index(oid)))
+    return _NO_DESK, ""
+  code, said = _act(desk, "stash", "drop", "stash@{%d}" % place)
   dropped = _DROPPED.search(said)
   dropped = dropped[1] if dropped else ""
-  after = [s[0] for s in _stashes(r)]
-  if after.count(oid) < ids.count(oid) and dropped in ("", oid):
+  try:
+    after = [s[0] for s in _stashes(r)]
+  except Exception as e:
+    why = "whether it is gone is not known, as the stashes cannot be read: " + _said(e)
+    return why, why
+  if dropped == oid or code <= 0 and not dropped and after.count(oid) < ids.count(oid):
     return "", ""
-  # another session has moved the list: what went instead comes back
-  wrong = [dropped] if dropped not in ("", oid) else [i for i in Counter(ids) - Counter(after) if i != oid]
+  # another session has moved the list, and what went instead comes back: by git's word, or if it was killed before
+  # it said one, by what is missing. Else that was somebody else's doing
+  wrong = [dropped] if dropped else [i for i in Counter(ids) - Counter(after) if i != oid] if code < 0 else []
   if not wrong:
-    return said or "git stash drop did nothing", ""
+    if oid not in after:
+      return "it is gone already", ""
+    said = said or (_KILLED if code < 0 else "git stash drop did nothing")
+    return said if after == ids else "another session changed the stashes at this moment: " + said, ""
   messages, failed = {i: said for i, _, said in before}, []
   for i in wrong:
     if i not in after:
       command = _store(r, i, messages.get(i) or repos.maybe(r["path"], "log", "-1", "--format=%s", i, "--"))
-      if not _act(command[1], *command[2:])[0] or i not in [s[0] for s in _stashes(r)]:
+      if _act(command[1], *command[2:])[0] or i not in [s[0] for s in _stashes(r)]:
         failed.append(_shell(command))
   why = "another session changed the stashes, so another one went instead of it and "
   why += "could not be put back: " + "; ".join(failed) if failed else "was put back on top"
@@ -656,7 +911,9 @@ def empty(r_path, entries, now):
       e = _find(r, entry)
       if not e:
         why = "it is not in the trash"
-      elif e["at"] is None or now - e["at"] <= KEEP_S:
+      elif e["at"] is None:
+        why = "its age is not known, as lidless did not make its folder"
+      elif now - e["at"] <= KEEP_S:
         why = "it is not older than 30 days"
       else:
         why = _transact(r["path"], [("delete", ref, oid) for ref, oid in e["refs"]])
@@ -681,7 +938,7 @@ def _kept(r, e):
 
 def restore(r_path, entry):
   """Put an entry of `trash` back, {"item", "done", "why", "undo": ""}. It stays in the trash too. A stash comes back on
-  top of the list, the only place git has for it."""
+  top of the list, the only place git has for it. Settings that are in the config by now stay as they are."""
   try:
     r = _open(r_path)
     e = _find(r, entry)
@@ -699,8 +956,8 @@ def _restore(r, e):
     if oid in [s[0] for s in _stashes(r)]:
       return "it is in the list of stashes", False
     command = _store(r, oid, note.get("message") or repos.maybe(path, "log", "-1", "--format=%s", oid, "--"))
-    ok, said = _act(command[1], *command[2:])
-    ok = ok and oid in [s[0] for s in _stashes(r)]
+    code, said = _act(command[1], *command[2:])
+    ok = not code and oid in [s[0] for s in _stashes(r)]
     return (lost, True) if ok else (said or "git did not take it", False)
   if e["kind"] != "branch":
     return "it is a commit of a reflog: git branch <name> %s" % oid, False
@@ -708,16 +965,15 @@ def _restore(r, e):
   if ref in r["refs"]:
     return "there is a branch %s again" % name, False
 
-  def between():  # nobody can make the branch now; killed here, a second time does it all
-    if note and _settings(r, name):
-      ok, said = _act(path, "config", "--local", "--remove-section", "branch." + name)
-      if not ok:
-        return said
-    for command in _setters(path, name, note.get("settings", [])):
-      ok, said = _act(path, *command[2:])
-      if not ok:
-        return said or "its settings could not be written"
+  file, others = note.get("settings", []), []
+
+  def between():  # nobody can make the branch now; killed here, a second time does the rest
+    if note and _settings(r, name) != file:
+      why = _edit(r, name, [], file)
+      if why != _OTHERS:
+        return why
+      others.append("its settings that are in the config now stay, those from before are in %s" % _note(r, e["folder"]))
     return ""
 
   why = _transact(path, [("verify", e["refs"][0][0], oid), ("create", ref, oid)], between)
-  return (why, False) if why else (lost, True)
+  return (why, False) if why else ("; ".join([lost] * bool(lost) + others), True)

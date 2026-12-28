@@ -1,0 +1,617 @@
+"""clean.py: what goes comes back, also when something breaks half way. What must stay is in `test_clean`."""
+import json
+import os
+import random
+import resource
+import shutil
+import signal
+import time
+import unittest
+from unittest import mock
+
+from lidless import clean, github, landed, repos
+
+from .clone import Case, Clone
+
+
+class Branches(Case):
+  def test_there_and_back(self):
+    c = self.c
+    refs, config, held, tip, draft = c.refs(), c.config(), c.held(), c.rev("topic"), c.rev("topic@{1}")
+    c.g("pack-refs", "--all")
+    got = self.goes()
+    self.assertNotIn("refs/heads/topic", c.refs())
+    self.assertEqual(c.config(), [])
+    entry, = clean.trash(c.d)
+    self.assertEqual((entry["kind"], entry["name"], entry["oid"]), ("branch", "topic", tip))
+    self.assertRegex(entry["refs"][0][0], r"^refs/lidless/trash/\d{8}-\d{6}/branch/topic$")
+    self.assertEqual(entry["refs"][1:], [["refs/lidless/trash/%s/reflog/%s" % (entry["folder"], draft), draft]])
+    self.assertLess(entry["age"], 60)
+    self.assertLessEqual(held | {draft}, c.held())
+    self.undo(got)
+    self.assertEqual(c.refs("refs/heads", "refs/remotes", "refs/stash"), refs)
+    self.assertEqual(c.config(), config)
+
+  def test_restore(self):
+    c = self.c
+    refs, config = c.refs(), c.config()
+    self.goes()
+    entry, = clean.trash(c.d)
+    self.assertEqual(clean.restore(c.d, entry), {"item": entry, "done": True, "why": "", "undo": ""})
+    self.assertEqual((c.refs("refs/heads", "refs/remotes", "refs/stash"), c.config()), (refs, config))
+    c.g("update-ref", "refs/heads/topic", "main")
+    got = clean.restore(c.d, entry)
+    self.assertEqual((got["done"], got["why"]), (False, "there is a branch topic again"))
+    self.assertEqual(c.rev("topic"), c.rev("main"))
+    self.assertEqual(len(clean.trash(c.d)), 1)
+
+  def test_settings_that_are_there_stay(self):
+    new = ["branch.topic.description=a plan for the next one"]
+    for back in ("restore", "undo"):
+      with self.subTest(back):
+        c = self.c = self.copy("t" + back)
+        got = self.goes()
+        self.assertEqual(c.config(), [])
+        c.g("config", "branch.topic.description", "a plan for the next one")
+        if back == "undo":
+          self.undo(got)
+        else:
+          entry = clean.trash(c.d)[0]
+          got = clean.restore(c.d, entry)
+          self.assertTrue(got["done"])
+          self.assertIn("settings that are in the config now stay", got["why"])
+          self.assertIn(entry["folder"] + ".json", got["why"])
+        self.assertEqual(c.config(), new)
+        self.assertEqual(c.rev("topic"), got["item"]["oid"])
+
+  def test_the_settings_of_a_name_like_it_are_no_others(self):
+    c, names = self.c, ("x.y", "x.y.z", "X.y")
+    for name in names:  # on some disks X.y is the file of x.y
+      c.g("config", "branch.%s.merge" % name, name)
+    for name, other in (("x.y", "x.y.z"), ("a(b)+", "abb")):
+      c.g("update-ref", "refs/heads/" + name, "topic")
+      c.g("config", "branch.%s.merge" % name, name)
+      c.g("config", "branch.%s.merge" % other, other)
+      config = c.config()
+      got = self.goes(c.branch(name))
+      self.assertNotEqual(c.config(), config)
+      self.undo(got)
+      self.assertEqual(c.config(), config)
+      c.g("update-ref", "-d", "refs/heads/" + name)
+      self.undo(got)  # and its own ones are seen, whatever is in the name
+      self.assertEqual(c.config(), config)
+
+  def test_settings_that_are_there_already_are_no_others(self):
+    c, config = self.c, self.c.config()
+    self.goes()
+    entry, = clean.trash(c.d)
+    self.assertEqual(clean.restore(c.d, entry)["why"], "")
+    c.g("update-ref", "-d", "refs/heads/topic")
+    self.assertEqual(clean.restore(c.d, entry)["why"], "")
+    self.assertEqual(c.config(), config)
+
+  def test_settings_changed_during_the_removal(self):
+    for back in ("restore", "undo"):
+      with self.subTest(back):
+        c = self.c = self.copy("s" + back)
+        with self.during("_transact", lambda: c.g("config", "branch.topic.description", "new")):
+          got, = self.remove(c.branch("topic"))
+        self.assertTrue(got["done"])
+        self.assertIn("its settings stay", got["why"])
+        self.assertNotIn("config", got["undo"])
+        config = c.config()
+        self.assertIn("branch.topic.description=new", config)
+        self.undo(got) if back == "undo" else clean.restore(c.d, clean.trash(c.d)[0])
+        self.assertEqual(c.config(), config)
+
+  def test_the_branch_is_made_again(self):
+    c = self.c
+
+    def act():
+      c.g("branch", "topic", "main")
+      c.g("config", "branch.topic.description", "of the new one")
+    for step in ("_unset", "_act"):  # before the last look at the settings, and after it
+      c = self.c = self.copy("a" + step)
+      with self.subTest(step), self.during(step, act):
+        got, = self.remove(c.branch("topic"))
+        self.assertTrue(got["done"])
+        self.assertIn("branch.topic.description=of the new one", c.config())
+        self.assertIn("its settings stay", got["why"])
+    c = self.c = self.copy("same")  # and with the settings as they were, which are its own by now
+    config = c.config()
+    with self.during("_unset", lambda: c.g("branch", "--no-track", "topic", "main")):
+      got, = self.remove(c.branch("topic"))
+    self.assertIn("its settings stay", got["why"])
+    self.assertEqual(c.config(), config)
+    c.g("config", "core.editor", "vi")  # git may write there as ever: no lock is left
+
+  def test_a_file_that_is_a_link(self):
+    """The config stays one, with its mode and what else it holds."""
+    c, real = self.c, os.path.join(self.top, "config")
+    path = os.path.join(c.d, ".git", "config")
+    os.rename(path, real)
+    os.symlink(real, path)
+    os.chmod(real, 0o640)
+    c.g("config", "core.editor", "vi")
+    self.goes()
+    self.assertTrue(os.path.islink(path))
+    self.assertEqual((os.stat(path).st_mode & 0o777, c.g("config", "core.editor"), c.config()), (0o640, "vi", []))
+
+  def test_not_known_is_not_done(self):
+    """git says no, and then the repo cannot be read."""
+    c, item = self.c, self.c.branch("topic")
+    with self.during("_transact", lambda: os.rename(c.d, c.d + "-away")):
+      got, = self.remove(item)
+    os.rename(c.d + "-away", c.d)
+    self.assertEqual((got["done"], got["undo"]), (False, ""))
+    self.assertIn("not known", got["why"])
+    self.assertIn("refs/heads/topic", c.refs())
+
+  def test_the_file_of_another_entry(self):
+    c = self.c
+    self.goes()
+    entry, = clean.trash(c.d)
+    path = os.path.join(c.d, ".git", "lidless", "trash", entry["folder"] + ".json")
+    with open(path) as f:
+      note = json.load(f)
+    with open(path, "w") as f:
+      json.dump(dict(note, name="other"), f)
+    self.assertIn("settings cannot be read", clean.restore(c.d, entry)["why"])
+    self.assertEqual(c.config(), [])
+
+  def test_a_commit_that_a_detached_worktree_stands_on(self):
+    """It holds it for now, and may move on."""
+    draft = self.c.rev("topic@{1}")
+    self.tree("w", "--detach", draft)
+    self.goes()
+    self.assertEqual([oid for _, oid in clean.trash(self.c.d)[0]["refs"][1:]], [draft])
+
+  def test_a_hook_that_leaves_something_running(self):
+    self.c.hook("[ $1 = prepared ] || exit 0\nsleep 20 &\necho $! >'%s/pid'\necho no\nexit 1\n" % self.top)
+    at = time.time()
+    got = self.remove(self.c.branch("topic"))[0]
+    took = time.time() - at
+    with open(os.path.join(self.top, "pid")) as f:
+      os.kill(int(f.read()), signal.SIGTERM)
+    self.assertFalse(got["done"])
+    self.assertIn("no", got["why"].split("; "))
+    self.assertLess(took, 15)
+
+  def test_git_runs_in_a_session_of_its_own(self):
+    self.c.hook("echo group $(ps -o pgid= -p $PPID)\nexit 1\n")
+    got, = self.remove(self.c.branch("topic"))
+    self.assertRegex(got["why"], r"group \d+")
+    self.assertNotIn("group %d;" % os.getpgrp(), got["why"] + ";")
+
+  def test_restore_without_its_file(self):
+    c = self.c
+    self.goes()
+    entry, = clean.trash(c.d)
+    with open(os.path.join(c.d, ".git", "lidless", "trash", entry["folder"] + ".json"), "w") as f:
+      f.write("{")
+    got = clean.restore(c.d, entry)
+    self.assertTrue(got["done"])
+    self.assertIn("settings cannot be read", got["why"])
+    self.assertEqual(c.rev("topic"), entry["oid"])
+
+  def test_odd_names(self):
+    c, tip = self.c, self.c.rev("topic")
+    names = ["it's", 'a"b"', "$(touch${IFS}x)", "a&b;c|d", "x.y", "x.y.z", "ü/ñ", "#1", "a=b", "100%", "-dash", "feature/x", "`id`", "refs/heads/x", "a,b(c)!"]
+    for name in names:
+      c.g("update-ref", "refs/heads/" + name, tip)
+      c.g("config", "branch.%s.merge" % name, "refs/heads/" + name)
+    refs, config = c.refs(), c.config()
+    got = self.remove(*map(c.branch, names))
+    self.assertEqual([(i["done"], i["why"]) for i in got], [(True, "")] * len(names))
+    self.assertEqual(c.refs("refs/heads"), {"refs/heads/main": c.rev("main"), "refs/heads/topic": tip})
+    self.assertEqual([k for k in c.config() if not k.startswith(("branch.topic.", "and two"))], [])
+    entries = clean.trash(c.d)
+    self.assertEqual(sorted(e["name"] for e in entries), sorted(names))  # also: all within one second or two
+    self.assertEqual(len({e["folder"] for e in entries}), len(names))
+    for i in got[::2]:
+      self.undo(i)
+    for e in entries:
+      if e["name"] in names[1::2]:
+        self.assertEqual(clean.restore(c.d, e)["why"], "")
+    self.assertEqual((c.refs("refs/heads", "refs/remotes", "refs/stash"), c.config()), (refs, config))
+    self.assertEqual(sorted(os.listdir(self.top)), ["app"])
+
+  def test_the_trash_is_taken_already(self):
+    c, now, tip = self.c, time.time(), self.c.rev("topic")
+    stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime(now))
+    c.g("update-ref", "refs/lidless/trash/%s/branch/topic/below" % stamp, "main")
+    c.g("update-ref", "refs/lidless/trash/%s-2/branch/topic" % stamp, "main")
+    os.makedirs(os.path.join(c.d, ".git", "lidless", "trash"))
+    open(os.path.join(c.d, ".git", "lidless", "trash", stamp + "-3.json"), "w").close()
+    got, = clean.remove(c.d, [c.branch("topic")], now)
+    self.assertTrue(got["done"])
+    self.assertEqual(c.rev("refs/lidless/trash/%s-4/branch/topic" % stamp), tip)
+    self.assertEqual(c.rev("refs/lidless/trash/%s-2/branch/topic" % stamp), c.rev("main"))
+
+  def test_without_a_reflog(self):
+    shutil.rmtree(os.path.join(self.c.d, ".git", "logs"))
+    self.goes()
+    self.assertEqual(len(clean.trash(self.c.d)[0]["refs"]), 1)
+
+  def test_only_your_reflog_is_kept(self):
+    c = self.c
+    c.g("checkout", "-q", "topic")
+    tip = c.rev("HEAD")
+    c.commit(30, "theirs", "--author", "Other <other@example.invalid>")
+    c.g("reset", "-q", "--hard", tip)
+    mine = c.commit(31, "mine")
+    c.g("commit", "-q", "--allow-empty", "-m", "on top")
+    top = c.rev("HEAD")
+    c.g("reset", "-q", "--hard", tip)
+    c.g("checkout", "-q", "main")
+    draft = next(line.split()[1] for line in clean._text(os.path.join(c.d, ".git/logs/refs/heads/topic")).splitlines() if "draft" in line)
+    self.goes()
+    self.assertEqual({oid for _, oid in clean.trash(c.d)[0]["refs"]}, {tip, top, draft})
+    self.assertIn(mine, c.held())
+
+  def test_an_older_backup_does_not_count_as_a_holder(self):
+    c, draft = self.c, self.c.rev("topic@{1}")
+    c.g("update-ref", "refs/lidless/trash/20200101-000000/branch/old", draft)
+    self.goes()
+    self.assertIn([draft], [[oid for _, oid in e["refs"][1:]] for e in clean.trash(c.d)])
+
+  def test_a_bare_clone_and_a_linked_worktree(self):
+    c = self.bare()
+    for path in (c, Clone(os.path.join(c.d, "base"))):
+      refs = c.refs("refs/heads")
+      got = self.goes(c=path)
+      self.assertNotIn("refs/heads/topic", c.refs())
+      self.undo(got)
+      self.assertEqual(c.refs("refs/heads"), refs)
+    self.assertEqual(os.listdir(os.path.join(c.d, ".git", "lidless")), ["trash"])
+
+  def test_a_hook_may_say_no(self):
+    self.c.hook("[ $1 != prepared ] || { echo not on my watch; exit 1; }\n")
+    before = self.c.refs()
+    got = self.remove(self.c.branch("topic"), self.c.stash(1))
+    for i in got:
+      self.assertFalse(i["done"])
+      self.assertIn("not on my watch", i["why"])
+    self.assertEqual(self.c.refs(), before)
+    self.assertEqual(os.listdir(os.path.join(self.c.d, ".git", "lidless", "trash")), [])
+
+  def test_the_settings_cannot_go(self):
+    open(os.path.join(self.c.d, ".git", "config.lock"), "w").close()
+    got, = self.remove(self.c.branch("topic"))
+    self.assertTrue(got["done"])
+    self.assertIn("its settings stay", got["why"])
+    os.remove(os.path.join(self.c.d, ".git", "config.lock"))
+    config = self.c.config()
+    self.undo(got)
+    self.assertEqual(self.c.config(), config)
+
+  def test_several_at_once_go_one_by_one(self):
+    self.c.g("branch", "fresh", "main")
+    got = self.remove(self.c.branch("fresh"), self.c.stash(1), self.c.branch("topic"), self.c.branch("topic"))
+    self.assertEqual([i["done"] for i in got], [False, True, True, False])
+
+
+class Stashes(Case):
+  def test_there_and_back(self):
+    c, before = self.c, self.c.stashes()
+    got = self.goes(c.stash(1))
+    self.assertEqual(c.stashes(), before[:1])
+    self.assertLessEqual({before[1]}, c.held())
+    self.undo(got)
+    self.assertEqual(c.stashes(), before[::-1])
+    self.assertIn("stash@{0}: On main: landed", c.g("stash", "list"))
+    entry, = clean.trash(c.d)
+    self.assertEqual((entry["kind"], entry["name"]), ("stash", before[1]))
+    self.assertIn("in the list", clean.restore(c.d, entry)["why"])
+    c.g("stash", "drop", "-q")
+    self.assertTrue(clean.restore(c.d, entry)["done"])
+    self.assertIn("stash@{0}: On main: landed", c.g("stash", "list"))
+
+  def more(self, c=None):
+    """Two more that have landed, above and below one another, and the very last one."""
+    c = c or self.c
+    keep, done = c.stashes()
+    c.g("stash", "store", "-m", "again", done)
+    c.g("checkout", "-q", "main~2")
+    c.edit(20)
+    c.g("stash", "push", "-qm", "third")
+    c.g("checkout", "-q", "main")
+    return c.stashes()
+
+  def test_several(self):
+    c, before = self.c, self.more()
+    self.assertEqual(before[1], before[3])  # one commit twice in the list
+    got = self.remove(c.stash(0), c.stash(1), c.stash(3))
+    self.assertEqual([i["why"] for i in got], ["", "", ""])
+    self.assertEqual(c.stashes(), [before[2]])
+    self.undo(got[0])
+    self.undo(got[1])
+    self.assertEqual(set(c.stashes()), set(before))
+
+  def test_the_message_is_in_the_file(self):
+    c = self.c
+    c.g("stash", "store", "-m", "other words", c.stashes()[1])
+    c.g("stash", "drop", "-q", "stash@{2}")
+    self.goes(c.stash(0))
+    self.assertTrue(clean.restore(c.d, clean.trash(c.d)[0])["done"])
+    self.assertIn("stash@{0}: other words", c.g("stash", "list"))
+
+  def test_one_commit_with_two_messages(self):
+    """The one that was asked for goes, and it comes back."""
+    for n, left in ((0, "stash@{1}: On main: landed"), (2, "stash@{0}: newer words")):
+      with self.subTest(n):
+        c = self.copy("m%d" % n)
+        c.g("stash", "store", "-m", "newer words", c.stashes()[1])
+        words = lambda: {line.partition(": ")[2] for line in c.g("stash", "list").split("\n")}
+        before = words()
+        got, = self.remove(dict(c.stash(n), name="stash@{%d}" % n), c=c)
+        self.assertEqual((got["done"], got["why"]), (True, ""))
+        self.assertIn(left, c.g("stash", "list"))
+        self.assertEqual(len(c.stashes()), 2)
+        entry, = clean.trash(c.d)
+        with open(os.path.join(c.d, ".git", "lidless", "trash", entry["folder"] + ".json")) as f:
+          self.assertEqual({json.load(f)["message"]}, before - words())
+        self.undo(got)
+        if not n:  # git writes nothing when the same commit is on top already
+          self.assertEqual(words(), before)
+
+  def test_not_known_is_not_done(self):
+    c, before, real = self.c, self.c.stashes(), clean._act
+
+    def act(*args):
+      out = real(*args)
+      os.rename(c.d, c.d + "-away")
+      return out
+    with mock.patch.object(clean, "_act", act):
+      got, = self.remove(c.stash(1))
+    os.rename(c.d + "-away", c.d)
+    self.assertFalse(got["done"])
+    self.assertIn("not known", got["why"])
+    self.assertIn(before[1], c.held())
+
+  def test_the_last_one(self):
+    c = self.c
+    c.g("stash", "drop", "-q")
+    item = c.stash(0)
+    got = self.goes(item)
+    self.assertEqual(c.stashes(), [])
+    self.assertNotIn("refs/stash", c.refs())
+    self.undo(got)
+    self.assertEqual(c.stashes(), [item["oid"]])
+
+  def test_a_bare_clone(self):
+    c = self.bare()
+    before = c.stashes()
+    self.undo(self.goes(c.stash(1), c))
+    self.assertEqual(set(c.stashes()), set(before))
+    c.g("worktree", "remove", "base")
+    c.g("symbolic-ref", "HEAD", "refs/heads/main")
+    n = c.stashes().index(before[1])
+    self.stays("wants a checkout", c.stash(n), c)
+    c.g("reflog", "delete", "--updateref", "--rewrite", "refs/stash@{%d}" % (1 - n))
+    self.undo(self.goes(c.stash(0), c))
+    self.assertEqual(c.stashes(), [before[1]])
+
+  def test_one_on_a_commit_that_only_it_holds(self):
+    c = self.c
+    c.g("checkout", "-q", "--detach", "main~2")
+    c.commit(33, "only here")
+    c.edit(20)
+    c.g("stash", "push", "-qm", "on top")
+    c.g("checkout", "-q", "main")
+    self.stays("nothing shows", c.stash(0))
+
+
+class Broken(Case):
+  """Whatever stops half way, the commits are held by a branch, a stash or the trash."""
+
+  @unittest.skipIf(os.geteuid() == 0, "root may write anywhere")
+  def test_a_folder_that_is_read_only(self):
+    c, before = self.c, self.c.refs()
+    for name in ("", "refs", "refs/heads"):
+      with self.subTest(name):
+        path = os.path.join(c.d, ".git", name)
+        os.chmod(path, 0o500)
+        try:
+          got = self.remove(c.branch("topic"), c.stash(1))
+        finally:
+          os.chmod(path, 0o700)
+        self.assertFalse(got[0]["done"])
+        self.assertTrue(got[0]["why"])
+        self.assertEqual(c.refs("refs/heads"), {k: v for k, v in before.items() if "heads" in k})
+        self.assertIn(before["refs/stash"], c.stashes())
+        for i in got[1:]:
+          self.assertIn(i["item"]["oid"], c.held())
+
+  def test_a_full_disk(self):
+    limits = resource.getrlimit(resource.RLIMIT_FSIZE)
+    c, before, real = self.c, self.c.refs(), clean._transact
+
+    def full(fn):
+      def run(*args, **k):
+        resource.setrlimit(resource.RLIMIT_FSIZE, (0, limits[1]))  # no file may grow
+        try:
+          return fn(*args, **k)
+        finally:
+          resource.setrlimit(resource.RLIMIT_FSIZE, limits)
+      return run
+    with mock.patch.object(clean, "_claim", full(clean._claim)):
+      got, = self.remove(c.branch("topic"))
+    self.assertIn("no backup", got["why"])
+    with mock.patch.object(clean, "_transact", full(real)):
+      got, = self.remove(c.branch("topic"))
+    self.assertFalse(got["done"])
+    self.assertEqual(c.refs(), before)
+
+  def test_git_is_killed(self):
+    """By a hook, in each state of each transaction: those of the last stash, or that of the branch."""
+    for kind in ("stash", "branch"):
+      for state in ("prepared", "committed"):
+        for nth in (1, 2) if kind == "stash" else (1,):
+          with self.subTest(kind, state=state, nth=nth):
+            c = self.copy("%s-%s-%d" % (kind, state, nth))
+            held, draft = c.held(), c.rev("topic@{1}")
+            c.g("stash", "drop", "-q")
+            c.g("pack-refs", "--all")
+            c.hook("[ $1 = %s ] || exit 0\necho >> '%s/n'\n[ $(wc -l < '%s/n') -ne %d ] || kill -9 $PPID\n" % (state, c.d, c.d, nth))
+            item = c.stash(0) if kind == "stash" else c.branch("topic")
+            got, = self.remove(item, c=c)
+            os.remove(os.path.join(c.d, ".git", "hooks", "reference-transaction"))
+            self.assertLessEqual(held - self.dropped(held, c), c.held())
+            self.assertIn(item["oid"], c.held())
+            there = item["oid"] in c.stashes() if kind == "stash" else "refs/heads/topic" in c.refs()
+            self.assertEqual((there, bool(got["undo"])), (not got["done"], got["done"]), got)
+            if kind == "branch":
+              self.assertEqual(there, state == "prepared")
+              self.assertIn("killed", got["why"])
+              self.assertEqual(len(clean.trash(c.d)), not there)
+              if not there:
+                self.assertIn(draft, c.held())
+
+  def dropped(self, held, c):
+    """The stash the test itself has dropped."""
+    return held - set(c.g("rev-list", "--reflog", "--all").split())
+
+  def test_lidless_is_killed(self):
+    """Before every step that writes or looks again, until one run comes to its end."""
+    for n in range(1, 40):
+      c = self.copy("k%d" % n)
+      held, draft = c.held(), c.rev("topic@{1}")
+      items = [c.branch("topic"), c.stash(1)]
+      pid = os.fork()
+      if not pid:
+        self.die(n, c, items)
+      _, status = os.waitpid(pid, 0)
+      self.assertLessEqual(held, c.held(), n)
+      if "refs/heads/topic" not in c.refs():
+        self.assertIn(draft, c.held())
+      if not os.WIFSIGNALED(status):
+        break
+      for e in clean.trash(c.d):  # and what was half done can be taken back
+        clean.restore(c.d, e)
+      self.wait(c)
+      self.assertEqual((c.rev("topic"), set(c.stashes())), (items[0]["oid"], set(self.c.stashes())))
+      shutil.rmtree(c.d)
+    self.assertEqual(os.WEXITSTATUS(status), 0)
+    self.assertGreater(n, 8)
+
+  def wait(self, c):
+    """For a git that was left alone to undo what it had not finished."""
+    end = time.time() + 10
+    while time.time() < end and any(f.endswith(".lock") for _, _, files in os.walk(os.path.join(c.d, ".git")) for f in files):
+      time.sleep(0.01)
+
+  def die(self, n, c, items):
+    calls = []
+
+    def deadly(real):
+      def run(*args, **k):
+        calls.append(1)
+        if len(calls) == n:
+          os.kill(os.getpid(), signal.SIGKILL)
+        return real(*args, **k)
+      return run
+    try:
+      for name in ("_start", "_held", "_claim", "_unset", "_drop", "_stashes"):
+        setattr(clean, name, deadly(getattr(clean, name)))
+      done = all(i["done"] for i in clean.remove(c.d, items, time.time()))
+      os._exit(0 if done else 3)
+    except BaseException:
+      os._exit(4)
+
+
+class Everything(Case):
+  seeds = range(3)
+
+  def build(self, rnd, c):
+    """Branches off old commits of main, some landed one way or another, with worktrees and stashes in between."""
+    lines, pulls = list(range(0, 240, 6)), {}
+    rnd.shuffle(lines)
+    c.g("stash", "clear")
+    c.g("branch", "-qD", "topic")
+    for n in range(rnd.randint(4, 6)):
+      name = rnd.choice(("feature/%d", "it's-%d", "x.%d")) % n
+      c.g("checkout", "-qb", name, "main~%d" % rnd.randint(0, 2))
+      mine = [lines.pop() for _ in range(rnd.randint(1, 3))]
+      for i in mine:
+        c.commit(i, "by %d" % n)
+      if rnd.random() < 0.4:
+        c.commit(mine[-1], "again by %d" % n, "--amend")
+      c.g("config", "branch.%s.remote" % name, "origin")
+      c.g("checkout", "-q", "main")
+      how = rnd.choice(("squash", "merge", "pick", "github", "half", "none"))
+      if how == "squash":
+        c.g("merge", "-q", "--squash", name)
+        c.g("commit", "-qm", "squashed")
+      elif how == "merge":
+        c.g("merge", "-q", "--no-ff", "-m", "merged", name)
+      elif how == "pick":
+        c.g("cherry-pick", *c.g("rev-list", "--reverse", "main.." + name).split())
+      elif how == "half" and len(mine) > 1:
+        c.g("cherry-pick", c.g("rev-list", "--reverse", "main.." + name).split()[0])
+      elif how == "github":
+        c.g("merge", "-q", "--squash", name)
+        c.edit(lines.pop(), "in review")
+        c.g("commit", "-qam", "squashed with more")
+        pulls[name] = c.rev(name), c.rev("main")
+      if rnd.random() < 0.3:
+        c.g("worktree", "add", "-q", c.d + "-w%d" % n, name)
+      if rnd.random() < 0.6:
+        i = lines.pop()
+        c.edit(i, "stashed")
+        c.g("stash", "push", "-qm", "stash %d" % n)
+        if rnd.random() < 0.6:
+          c.commit(i, "stashed")
+    c.fetch("main")
+    return pulls
+
+  def test_all_that_may_go_goes_and_comes_back(self):
+    gone = 0
+    for seed in self.seeds:
+      with self.subTest(seed=seed):
+        c, rnd = self.copy("r%d" % seed), random.Random(seed)
+        pulls = self.build(rnd, c)
+        data = None
+        if pulls:
+          for name, (oid, merge) in pulls.items():
+            data = data or self.merged(c, name=name, merge=merge)
+            data["branches"].setdefault(name, [dict(next(iter(data["branches"].values()))[0], oid=oid, merge=merge)])
+          cache = github._load()
+          next(iter(cache.values()))["data"] = data
+          github._save(cache)
+          c.fetch("main", url="https://github.com/acme/app")
+        r = repos.scan(repos.Found(c.d))
+        proofs = landed.look(r)
+        github.apply(r, data, github.recount(r, data, proofs), proofs)
+        items = clean.candidates([r])
+        refs, stashes, config, held = c.refs(), c.stashes(), c.config(), c.held()
+        every = set(c.g("rev-list", "--reflog", "--all", "--author=me@example.invalid").split())
+        got = clean.remove(c.d, items, time.time())
+        self.assertEqual([(i["item"]["name"], i["why"]) for i in got if i["why"]], [])
+        self.assertLessEqual(held, c.held())
+        self.assertLessEqual(every, set(c.g("rev-list", "--reflog", "--all").split()) | c.held())
+        main = c.g("show", "origin/main:f").split("\n")
+        for i in items:  # by another way than the proofs: its lines are on the remote
+          tip = i["oid"]
+          diff = c.g("diff", "-U0", c.g("merge-base", "origin/main", tip), tip)
+          for line in (x[1:] for x in diff.split("\n") if x[:1] == "+" and x[:3] != "+++"):
+            self.assertIn(line, main)
+        self.assertEqual(c.g("status", "--porcelain"), "")
+        for i in got[::-1]:
+          self.undo(i)
+        drop = lambda x: {k: v for k, v in x.items() if not k.startswith("refs/lidless/") and k != "refs/stash"}
+        self.assertEqual((drop(c.refs()), sorted(c.stashes()), c.config()), (drop(refs), sorted(stashes), config))
+        gone += len(items)
+    self.assertGreater(gone, 2 * len(self.seeds))
+
+
+class Never(unittest.TestCase):
+  def test_no_push_fetch_or_gc(self):
+    with open(clean.__file__) as f:
+      text = f.read()
+    for word in ('"push"', '"fetch"', '"gc"', '"prune"', "--no-verify", "hooksPath", "timeout"):
+      self.assertNotIn(word, text)
+
+
+if __name__ == "__main__":
+  unittest.main()
