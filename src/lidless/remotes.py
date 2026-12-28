@@ -6,7 +6,8 @@ set. `act.py` asks a remote for both before every fetch, and `repos.scan` counts
   at sign       when it was asked, and a hash of the address it was asked at
   heads tags    {name: oid} it had then, tags peeled; the tags count for `stale_days`
   off           {ref: [oid here, oid it has or ""]} of the remote branches here that are not what the remote has.
-                This counts for as long as the ref here stays at that oid
+                This counts for as long as the ref here stays at that oid. A fetch that failed after the question adds
+                those that are gone, and those moved to a commit that is here
 
 Nothing here runs git but `seen`.
 """
@@ -85,16 +86,22 @@ def _worn(data, now):
 
 
 def keep(answer):
-  """Add what `act.fetch` got from the remotes of one repo. Without a place to write, it is only not kept."""
-  new = {x["name"]: {k: x[k] for k in ("at", "sign", "heads", "tags", "off")} for x in answer["remotes"] if x["heads"] is not None}
+  """Add what `act.fetch` got from the remotes of one repo. Of one that failed that is only what is off, on top of the
+  answer before it. Without a place to write, it is only not kept."""
+  new = {x["name"]: {k: x[k] for k in ("at", "sign", "heads", "tags", "off")} for x in answer["remotes"] if x["heads"] is not None or x["off"]}
   if not new:
     return
   path, tmp = answer["path"], None
-  for name, e in new.items():
-    e["seal"] = _seal(path, name, dict(e))
   with _lock:
     data = _worn(_load(), time.time())
-    data.setdefault(path, {}).update(new)
+    by = data.setdefault(path, {})
+    for name, e in new.items():
+      if e["heads"] is None:
+        was = by.get(name)
+        was = was if was and was["sign"] == e["sign"] else dict(e, heads={}, tags={}, off={})
+        e = {k: was[k] for k in ("at", "sign", "heads", "tags")}
+        e["off"] = dict(was["off"], **new[name]["off"])
+      by[name] = dict(e, seal=_seal(path, name, e))
     try:
       os.makedirs(os.path.dirname(cache_path()), mode=0o700, exist_ok=True)
       fd, tmp = tempfile.mkstemp(prefix="remotes.", dir=os.path.dirname(cache_path()))  # 600, a name of its own

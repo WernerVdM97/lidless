@@ -17,7 +17,7 @@ The answer for one repo, see `fetch`:
                  moved: [(ref, old oid)] of those whose old tip is not in the new one
                  lost: those of gone and moved with commits that no ref here holds any more
                  heads, tags: {name: oid} the remote had just before the fetch, tags peeled, None unless both went well
-                 at, sign, off: with these, see `remotes.py`, which keeps them
+                 at, sign, off: see `remotes.py`, which keeps them. After a fetch that failed off holds only what is sure
 """
 import os
 import re
@@ -465,13 +465,13 @@ def _lost(p, common, tips):
 def _remote(p, what, todo, job):
   out, conf = _result(todo), what["conf"]
   at, until = time.time(), time.monotonic() + LIMIT
-  env, options = _env(conf, todo["name"]), _options(conf)
+  env, options, first = _env(conf, todo["name"]), _options(conf), _branches(p)
   listed, _, error = _run(p, options + ["ls-remote", "--heads", "--tags", "--", todo["name"]], env, until, job, todo["raw"])
   if error or job.ended or _over.is_set():
     out["error"] = UNFETCHED if error in ("", STOPPED) else error
     return out
   heads, tags = _answer(listed)
-  before = _branches(p)  # after the question, so that what differs from it later is newer than the answer
+  before = _branches(p)  # what changes here from the question on, by a push of your own for one, is newer than the answer
   strays = _strays(p, before, todo, what["names"], heads)
   # the user's own settings decide about prune and about tags that follow, git prunes by the refspecs given here;
   # with these git 2.39 heeds no pruneTags anyway, --no-prune-tags says so to every version
@@ -494,9 +494,13 @@ def _remote(p, what, todo, job):
   forward = set(re.findall(r"^ +([0-9a-f]{40})\.\.([0-9a-f]{40}) ", said, re.M))
   out["moved"] = sorted((ref, oid) for ref, oid in before.items() if after.get(ref, oid) != oid and (oid[:40], after[ref][:40]) not in forward)
   out["lost"] = _lost(p, what["common"], sorted(out["gone"] + out["moved"]))
+  off = _off({ref: oid for ref, oid in after.items() if first.get(ref) == before.get(ref) == oid}, todo, what["names"], heads)
   if out["ok"]:
-    same = {ref: oid for ref, oid in after.items() if before.get(ref) == oid}
-    out.update(heads=heads, tags=tags, at=at, sign=repos.sign(todo["raw"]), off=_off(same, todo, what["names"], heads))
+    out.update(heads=heads, tags=tags)
+  else:  # what is gone there is known all the same, and so is what was moved to a commit that did come
+    came = repos.here(p, {has for _, has in off.values() if has}, _git)
+    off = {ref: (was, has) for ref, (was, has) in off.items() if not has or has in came}
+  out.update(at=at, sign=repos.sign(todo["raw"]), off=off)
   return out
 
 

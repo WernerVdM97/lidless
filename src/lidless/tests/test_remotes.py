@@ -252,6 +252,48 @@ class Moved(Case):
     with open(remotes.cache_path()) as f:
       self.assertEqual(f.read(), was)
 
+  def test_my_own_push_while_the_answer_comes(self):
+    self.pushed()
+    self.git("app", "checkout", "-q", "feature/x")
+    self.commit("app", "more")
+    self.git("app", "checkout", "-q", "-b", "feature/first")
+    self.commit("app", "first")
+    self.between(lambda: (self.publish("app", "feature/x"), self.publish("app", "feature/first")))
+    r = self.scan()
+    self.assertEqual((r["commit"], self.branch(r)["astray"], self.branch(r, "feature/first")["astray"]), (0, "", ""))
+
+  def failed(self):
+    real = act._run
+    with mock.patch.object(act, "_run", lambda d, args, *rest: ("", "", "no") if "--refmap=" in args else real(d, args, *rest)):
+      got = act.fetch(self.scan(), threading.Event())
+    self.assertEqual((got["ok"], got["remotes"][0]["heads"]), (False, None))
+    remotes.keep(got)
+
+  def test_what_is_gone_counts_though_the_fetch_fails(self):
+    self.pushed(), self.pushed("feature/y")
+    self.fetch()
+    before = remotes.seen(self.scan(), time.time())
+    self.gone()
+    self.onto("feature/y")  # nobody here knows that it only moved on
+    self.failed()
+    r = self.scan()
+    self.assertEqual((r["commit"], self.branch(r)["astray"], self.branch(r, "feature/y")["astray"]), (1, "origin no longer has feature/x", ""))
+    self.assertEqual(remotes.seen(r, time.time()), before)
+    os.remove(remotes.cache_path())  # and with no answer before it
+    self.failed()
+    r = self.scan()
+    self.assertEqual((r["commit"], remotes.seen(r, time.time())), (1, {}))
+
+  def test_one_forced_there_that_git_refuses_here(self):
+    self.pushed()
+    self.git("app", "config", "remote.origin.fetch", "refs/heads/*:refs/remotes/origin/*")
+    self.onto("feature/x", "main")
+    got = act.fetch(self.scan(), threading.Event())
+    self.assertFalse(got["ok"])
+    remotes.keep(got)
+    r = self.scan()
+    self.assertEqual((r["commit"], self.branch(r)["astray"]), (1, "origin has moved feature/x"))
+
 
 class Guards(Case):
   def test_a_branch_whose_upstream_is_gone_is_not_new(self):
