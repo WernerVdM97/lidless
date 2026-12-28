@@ -47,6 +47,10 @@ _LOCAL = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_O
 # status may not refresh the index, nothing may start a daemon, ask for a password or print signatures
 _ALWAYS = ("-c", "core.fsmonitor=false", "-c", "log.showSignature=false", "-c", "log.mailmap=false")
 _MADE = "branch: Created from "  # the reflog's words
+# those of a move that makes no commit, the last for a move without a word
+_MOVED = re.compile(r"(pull|merge|fetch)\b.*: fast-forward$|(pull|rebase)\b.*\(finish\): |rebase finished: |reset: moving to |branch: Reset to |$", re.I)
+_COMMITTED = re.compile(r"commit\b|cherry-pick\b|revert\b|am\b|(merge|pull)\b.*: Merge made by ")
+WORKED, UNSURE = "worked", "unsure"  # of _reflog, which gives them in a tuple of one
 SKIP = {"node_modules", ".git", ".cache", ".Trash"}
 TRUNK = {"main", "master", "develop", "dev", "trunk"}
 _OID = re.compile(r"[0-9a-f]{40}([0-9a-f]{24})?")
@@ -650,35 +654,43 @@ def _twins(p, trees):
 
 
 def _reflog(common, name, oid):
-  """How a branch at oid that has not moved since was made, in the words of its reflog. None when there is no reflog to
-  go by, or one that may well put an old branch back. False when it holds more than that, or cannot be read."""
+  """What the reflog of a branch at oid tells of a branch that never held work of its own: what it was made from, or None
+  when only its place can tell, as it has no reflog, has moved along with others, or may well be an old one put back.
+  Else (WORKED,) when a commit was made on it, and (UNSURE,) when nothing can be told."""
+  moved = unsure = False
   try:
     with open(os.path.join(common, "logs", "refs", "heads", name), encoding="utf-8", errors="surrogateescape") as f:
-      first = f.readline()
-      for line in f:
-        old, new = line.split(" ", 2)[:2]
+      first = last = f.readline()
+      for last in f:
+        ids, _, said = last.rstrip("\n").partition("\t")
+        old, new = ids.split(" ", 2)[:2]
         if old != new:  # a rename writes a line too, and moves nothing
-          return False
+          moved = True
+          if _COMMITTED.match(said):
+            return WORKED,
+          unsure = unsure or not _MOVED.match(said)
   except (FileNotFoundError, NotADirectoryError):
     return None
   except (OSError, ValueError):
-    return False
+    return UNSURE,
   if not first:
     return None
   ids, _, said = first.rstrip("\n").partition("\t")
-  if ids.split(" ")[0].strip("0") or ids.split(" ")[1:2] != [oid]:  # its creation has expired, or it moved without a word
-    return False
+  if unsure or ids.split(" ")[0].strip("0") or last.split(" ")[1:2] != [oid]:  # its creation has expired, or it moved without a word
+    return UNSURE,
   if said.startswith("clone:"):
     return None
   if not said.startswith(_MADE):
-    return False
+    return UNSURE,
   start = said[len(_MADE):]
+  if moved and not start.endswith("/" + name):  # that may be what a remote has under its name
+    return None
   return None if start == "FETCH_HEAD" or re.fullmatch(r"[0-9a-f]{4,64}([~^@].*)?", start, re.I) else start
 
 
 def _fresh(r, common, remotes, had):
-  """Mark the branches that were just made and hold nothing yet: not moved since, and on a base. Without a reflog
-  only on the first-parent line of one, since what was merged is off it. had: names whose upstream of the same name
+  """Mark the branches that were made and hold nothing yet: no commit made on them, and on a base. Without a reflog, or
+  once moved, only on the first-parent line of one, since what was merged is off it. had: names whose upstream of the same name
   is gone or further. When in doubt a branch is not new."""
   if _there(os.path.join(common, "reftable")):  # the reflogs are in there, not in files
     return
@@ -693,7 +705,7 @@ def _fresh(r, common, remotes, had):
     if start is None:
       unsaid.append(b)
     # made from what a remote has under this name, so it is not new here
-    elif start is not False and not any(start in (m + "/" + name, "refs/remotes/%s/%s" % (m, name)) for m in remotes):
+    elif isinstance(start, str) and not any(start in (m + "/" + name, "refs/remotes/%s/%s" % (m, name)) for m in remotes):
       made.append(b)
   tips = {b["oid"] for b in made + unsaid} - bases
   off = set(git(r["path"], "rev-list", *tips, "--not", *bases).split()) if tips else set()

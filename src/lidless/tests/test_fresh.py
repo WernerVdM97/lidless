@@ -139,6 +139,34 @@ class Fresh(Case):
     self.git("app", "branch", "-f", "x", "main")
     self.assertTrue(self.fresh())
 
+  def test_moved_along_with_the_trunk_it_still_holds_nothing(self):
+    moves = {"merge": lambda: self.git("app", "merge", "-q", "--ff-only", "main"),
+             "pull": lambda: self.git("app", "pull", "-q", "--ff-only", ".", "main"),
+             "rebase": lambda: self.git("app", "rebase", "-q", "main"),
+             "reset": lambda: self.git("app", "reset", "-q", "--hard", "main")}
+    for name, move in moves.items():
+      with self.subTest(name):
+        self.git("app", "switch", "-q", "-c", name, "main~1")
+        move()
+        self.assertTrue(self.fresh(name))
+
+  def test_moved_onto_what_was_merged_it_is_not(self):
+    self.git("app", "switch", "-q", "-c", "side", "main")
+    self.commit("app", "s", msg="side")
+    self.git("app", "switch", "-q", "-c", "x", "main")
+    self.git("app", "merge", "-q", "--ff-only", "side")
+    self.git("app", "switch", "-q", "main")
+    self.git("app", "merge", "-q", "--no-ff", "-m", "m", "side")
+    self.publish("app", "main")
+    self.assertFalse(self.fresh())
+
+  def test_one_of_the_remote_that_was_pulled_is_not(self):
+    self.git("app", "update-ref", "refs/remotes/origin/x", "main~1")
+    self.git("app", "switch", "-q", "x")
+    self.git("app", "update-ref", "refs/remotes/origin/x", "main")
+    self.git("app", "merge", "-q", "--ff-only", "origin/x")
+    self.assertFalse(self.fresh())
+
   def test_amend_is_work(self):
     self.git("app", "switch", "-q", "-c", "x")
     self.git("app", "commit", "-q", "--amend", "-m", "other words")
@@ -147,7 +175,7 @@ class Fresh(Case):
   def test_forced_elsewhere_on_the_base(self):
     self.git("app", "branch", "x")
     self.git("app", "branch", "-f", "x", "main~1")
-    self.assertFalse(self.fresh())
+    self.assertTrue(self.fresh())  # it still holds nothing
 
   def test_a_commit_taken_back_was_still_there(self):
     self.git("app", "switch", "-q", "-c", "x")

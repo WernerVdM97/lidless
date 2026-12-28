@@ -40,8 +40,9 @@ class World(unittest.TestCase):
     return self.git(d, "rev-parse", "HEAD")
 
   def used(self, d, name, at="main"):
-    """A branch at a commit that was elsewhere before, so not a brand new one."""
-    self.git(d, "branch", name, self.git(d, "commit-tree", "-m", "elsewhere", at + "^{tree}"))
+    """A branch at a commit that had one of its own before, so not a brand new one."""
+    self.git(d, "branch", name, at)
+    self.git(d, "update-ref", "-m", "commit: elsewhere", "refs/heads/" + name, self.git(d, "commit-tree", "-m", "elsewhere", at + "^{tree}"))
     self.git(d, "branch", "-f", name, at)
 
   def clone(self, name="app", url="https://github.com/acme/%s.git"):
