@@ -1171,7 +1171,7 @@ class OnlyHere(Case):
                  for a in node.args[1:]]
         yield node.lineno, sum(words, [])
 
-  def test_only_act_writes_or_reaches_a_network(self):
+  def test_only_act_reaches_a_network_and_only_it_and_clean_write(self):
     found = 0
     folder = os.path.dirname(lidless.__file__)
     for path in glob.glob(os.path.join(folder, "*.py")):
@@ -1181,15 +1181,16 @@ class OnlyHere(Case):
         found += 1
         at = "%s:%d %s" % (os.path.basename(path), line, words)
         self.assertIn(words[0], READS, at)
-        self.assertTrue(not READS[words[0]] or (words + [None])[1] in READS[words[0]], at)
+        self.assertTrue(not READS[words[0]] or (words + [None])[1] in READS[words[0]] or words[0] == "config" and words[-1] == "--list", at)
       # git started any other way: the runner in repos.py and cli.py's question for the version
       with open(path, encoding="utf-8") as f:
         tree = ast.parse(f.read())
       starts = [[getattr(x, "value", "?") for x in (n.elts if isinstance(n, (ast.Tuple, ast.List)) else n.args)[:2]] for n in ast.walk(tree)
                 if isinstance(n, (ast.Tuple, ast.List, ast.Call))]
       starts = [s for s in starts if s[:1] == ["git"] and len(s) > 1 and str(s[1]).startswith("-")]
-      self.assertEqual(starts, {"repos.py": [["git", "-C"]], "act.py": [["git", "-C"]], "landed.py": [["git", "-C"]], "cli.py": [["git", "--version"]]}.get(os.path.basename(path), []))
+      self.assertEqual(starts, {"repos.py": [["git", "-C"]], "act.py": [["git", "-C"]], "landed.py": [["git", "-C"]], "clean.py": [["git", "-C"]], "cli.py": [["git", "--version"]]}.get(os.path.basename(path), []))
       if os.path.basename(path) != "act.py":
         words = {n.value for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str)}
-        self.assertFalse(words & {"fetch", "ls-remote", "push", "clone", "update-ref", "gc"}, path)
+        writes = {"fetch", "ls-remote", "push", "clone", "update-ref", "gc"}  # clean.py moves refs, and nothing else here
+        self.assertLessEqual(words & writes, {"update-ref"} if os.path.basename(path) == "clean.py" else set(), path)
     self.assertGreater(found, 30)

@@ -5,6 +5,7 @@ import random
 import resource
 import shutil
 import signal
+import subprocess
 import time
 import unittest
 from unittest import mock
@@ -199,6 +200,18 @@ class Branches(Case):
     with mock.patch.object(clean, "_stashes", side_effect=[real(clean._open(c.d))] * 2 + [[]] * 9):
       got, = self.remove(c.stash(1))
     self.assertEqual((got["done"], got["why"]), (False, "it is gone already"))
+
+  def test_the_config_is_held_for_a_moment_only(self):
+    """Of git, only the question for one ref runs under the lock: another one that writes there fails."""
+    c, lock, real, held = self.c, os.path.join(self.c.d, ".git", "config.lock"), subprocess.run, []
+
+    def run(args, *more, **k):
+      if os.path.exists(lock):
+        held.append([a for a in args if a in ("for-each-ref", "config", "remote", "symbolic-ref")])
+      return real(args, *more, **k)
+    with mock.patch.object(repos.subprocess, "run", run):
+      self.goes()
+    self.assertEqual(held, [["for-each-ref"]])
 
   def test_made_again_with_the_very_settings(self):
     """Under the lock on the config, or a new branch loses its upstream."""

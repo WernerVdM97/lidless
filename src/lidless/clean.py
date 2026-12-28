@@ -37,7 +37,7 @@ import time
 import unicodedata
 from collections import Counter
 
-from . import config, github, landed, repos
+from . import config, github, landed, remotes, repos
 
 FETCHED_S = 86400  # a proof is only as good as the last look at the remote
 COPY_S = 600  # as long as a copy of a clone may take for all we know
@@ -220,7 +220,7 @@ def _open(path):
   if not at or at[2]:
     raise repos.GitError(at[2] if at else "no git repo in %s" % path)
   r = repos.new_repo(at[0])
-  p, r["common"] = r["path"], at[1]
+  p, r["common"], r["asked"] = r["path"], at[1], path
   if repos._there(os.path.join(r["common"], "reftable")):
     raise repos.GitError("its refs are in a reftable, which lidless cannot clean yet")
   r["refs"], r["links"], r["ups"] = {}, {}, {}
@@ -412,7 +412,12 @@ def _seen(r, now):
   FETCH_HEAD alone says little: one of another remote, of a single branch or that failed writes it too. What cannot be told:
   a `git fetch --append` of other branches of this remote looks like one fetch of all, and where a disk does not say when a
   file was made, or was copied with the times of the old ones, so does a copy that took longer than COPY_S. After `git fetch --all` with several remotes, or
-  in a clone made a moment ago, it takes one more fetch."""
+  in a clone made a moment ago, it takes one more fetch.
+
+  A fetch by lidless leaves no more in FETCH_HEAD than its time. What the remote said then is in remotes.json, and what it
+  denied of the branches here does not count, whatever an older FETCH_HEAD says."""
+  told = remotes.lately(dict(r, path=r["asked"]), now) or remotes.lately(r, now)
+  denied = {ref[len("refs/remotes/%s/" % r["home"]):]: was for ref, (was, _) in told.get("off", {}).items()}
   out = set()
   for folder in _folders(r["common"]):
     path = os.path.join(folder, "FETCH_HEAD")
@@ -423,8 +428,8 @@ def _seen(r, now):
     except OSError as e:
       raise repos.GitError("cannot read %s: %s" % (path, e.strerror))
     if -60 <= now - head.st_mtime < FETCHED_S and not _copied(r["common"], head):  # the clocks of a disk and of the machine may differ a little
-      out |= {name for name, oid in _heard(_text(path), r["url"]).items() if r["origin"].get(name) == oid}
-  return out
+      out |= {name for name, oid in _heard(_text(path), r["url"]).items() if r["origin"].get(name) == oid != denied.get(name)}
+  return out | {name for name, oid in told.get("heads", {}).items() if r["origin"].get(name) == oid}
 
 
 def _swept(r):
@@ -787,8 +792,10 @@ def _unset(r, name, settings):
   """Take away the settings of a branch that is gone. Gives what is left to know, or ""."""
   if not settings:
     return ""
-  # git makes a branch first and its settings after, so one that is not there now writes them after this
-  why = _edit(r, name, settings, [], lambda: "refs/heads/" + name not in _open(r["path"])["refs"])
+  # git makes a branch first and its settings after, so one that is not there now writes them after this. One quick question
+  # only, since a git that wants to write there meanwhile gives up
+  ref = "refs/heads/" + name
+  why = _edit(r, name, settings, [], lambda: ref not in repos.git(r["path"], "for-each-ref", "--format=%(refname)", ref).split("\n"))
   if why == _OTHERS:
     return "its settings stay in the config, as somebody has changed them or made the branch again"
   return "its settings stay in the config: " + why if why else ""

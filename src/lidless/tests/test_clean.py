@@ -5,7 +5,7 @@ import time
 import unittest
 from unittest import mock
 
-from lidless import clean, github, landed, repos
+from lidless import clean, github, landed, remotes, repos
 
 from .clone import DAY, URL, Case, Clone, pull
 from .world import sh, stops
@@ -371,6 +371,42 @@ class Stays(Case):
     self.stays("may be new", c.branch("newer"))
     self.merged(name="newer", merge=c.rev("main"))
     self.goes(c.branch("newer"))
+
+  def told(self, heads, off={}, at=60, url=None, path=None):
+    """What origin said when lidless fetched, see remotes.py."""
+    url = url or self.c.g("remote", "get-url", "origin")
+    remotes.keep({"path": path or self.c.d, "remotes": [{"name": "origin", "at": time.time() - at, "sign": repos.sign(url), "heads": heads, "tags": {}, "off": off}]})
+
+  def test_a_fetch_by_lidless_counts(self):
+    c = self.c
+    path, main = os.path.join(c.d, ".git", "FETCH_HEAD"), c.rev("origin/main")
+    open(path, "w").close()  # act.py writes no more than its time
+    self.stays("no fetch", c.branch("topic"))
+    self.told({"main": c.rev("main~1")})
+    self.stays("no fetch", c.branch("topic"))  # it is elsewhere by now
+    self.told({"main": main}, url="https://example.com/other")
+    self.stays("no fetch", c.branch("topic"))
+    self.told({"main": main}, at=2 * DAY)
+    self.stays("no fetch", c.branch("topic"))
+    self.told({"main": main})
+    self.goes(c.branch("topic"))
+
+  def test_a_clone_known_by_a_link(self):
+    c, link = self.c, os.path.join(self.top, "link")
+    os.symlink(c.d, link)
+    open(os.path.join(c.d, ".git", "FETCH_HEAD"), "w").close()
+    self.told({"main": c.rev("origin/main")}, path=link)
+    self.assertEqual(clean.check(link, c.branch("topic"), time.time()), "")
+
+  def test_what_the_remote_denied_is_no_trunk(self):
+    """The time of FETCH_HEAD is new after a fetch by lidless, what it says is not."""
+    c, ref = self.c, "refs/remotes/origin/main"
+    main = c.rev(ref)
+    for has in ("", c.rev("main~1")):
+      self.told({"main": has} if has else {}, {ref: [main, has]})
+      self.stays("no fetch", c.branch("topic"))
+    self.told({}, {ref: [c.rev("main~1"), ""]})  # a git fetch since has moved it
+    self.goes(c.branch("topic"))
 
   def test_one_that_only_moved_may_be_new(self):
     c = self.c
