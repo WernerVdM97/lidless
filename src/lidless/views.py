@@ -143,10 +143,15 @@ def stashes_landed(r):
 
 
 def agent_face(s, r):
-  """What stands before a repo's name while an agent works in it: its face and a space, else "". On the wall it
-  has the `s.seat` columns before every name."""
+  """What stands before a repo's name: its face and a space, else "". On the wall it has the `s.seat` columns before
+  every name."""
   face = (r["face"] or {}).get(s.g.tier)
   return face + " " if face else ""
+
+
+def face_style(r, fg="fg"):
+  """`fg` and bold while an agent works in the repo, else muted."""
+  return {"fg": fg, "bold": True} if r.get("agent") else {"fg": "fg_mute"}
 
 
 def ident(b):
@@ -684,7 +689,7 @@ def fill(sizes, h, w):
 
 def fit(s, risky, h, w):
   """The tiles of the wall, none where they do not fit. They go by what a scan leaves as it is: room for the checks is there before
-  GitHub answers, and for a face before an agent comes, so that neither moves a tile."""
+  GitHub answers, and for a face before swarmdeck has told of one, so that neither moves a tile."""
   sizes = tuple((r["wall"] or weight(r), cells(clean(r["name"])), 6 + s.seat + len(shortcut(r)) + 2 * (r["host"] == "github.com"), int(bool(r["error"] and (r["bricks"] or r["stashes"])))) for r in risky)
   return [(r,) + at for r, at in zip(risky, fill(sizes, h, w) or ())]
 
@@ -770,7 +775,7 @@ def tile(s, c, r, y, x, h, w):
   key = shortcut(r)
   room = w - 6 - s.seat - len(key) - 2 * bool(r["ci"])
   if s.seat and agent_face(s, r):
-    c.put(y, x + 2, " " + agent_face(s, r), bold=True)
+    c.put(y, x + 2, " " + agent_face(s, r), **face_style(r))
   at = c.put(y, x + 2 + s.seat, " " + cut(r["name"], room), bold=True)
   at = c.put(y, c.put(y, at, key, "fg_mute"), " ")
   if r["ci"]:
@@ -807,7 +812,7 @@ def ledger(s, c, y, h, risky):
     c.area(y + i, 0, 1, c.w, ("repo", r["path"]))
     key = shortcut(r)
     if s.seat:
-      c.put(y + i, 1, agent_face(s, r), "red" if r["error"] else "fg", bold=True)
+      c.put(y + i, 1, agent_face(s, r), **face_style(r, "red" if r["error"] else "fg"))
     e = c.put(y + i, 1 + s.seat, cut(r["name"], c.w - 22 - s.seat - len(key) - 2 * bool(unfinished(r))), "red" if r["error"] else "fg", bold=True)
     e = c.put(y + i, e, key, "fg_mute")
     if unfinished(r):
@@ -881,7 +886,8 @@ def wall(s, w, h):
         act = ("repo", r["path"])
         fg, bg = ("on_accent", "fg") if s.hot == act else ("fg", None) if s.hover == act else ("fg_mute", None)
         if s.seat:
-          c.put(y + i, x, agent_face(s, r) or "  ", fg, bg if agent_face(s, r) else None, act=act)
+          mark = "fg" if r.get("agent") and fg == "fg_mute" else fg  # one that is selected or hovered follows the name
+          c.put(y + i, x, agent_face(s, r) or "  ", mark, bg if agent_face(s, r) else None, act=act)
         x = c.put(y + i, x + s.seat, cut(r["name"], w - 12 - s.seat), fg, bg, act=act)
         x = c.put(y + i, x, shortcut(r), "surface_3", act=act)
         if r["behind"]:
@@ -944,7 +950,10 @@ def tree(s, w, h):
   c.fill(0, 0, w, "surface_1")
   x = c.put(0, 1, g["back"] + " ", "fg_mute", act=("back",))
   mark = agent_face(s, r)
-  x = c.put(0, x, mark + cut(r["name"], w - 24 - cells(mark)), bold=True, act=("back",)) + 2
+  name = cut(r["name"], w - 24 - cells(mark))
+  if mark:
+    x = c.put(0, x, mark, act=("back",), **face_style(r))
+  x = c.put(0, x, name, bold=True, act=("back",)) + 2
   prs = ("%d PRs" if g.tier == "plain" else g("pr", "%d")) % r["prs"] if r["prs"] else ""
   button = " %s " % g("git", "lazygit") if s.lazygit else ""
   if r["ci"]:

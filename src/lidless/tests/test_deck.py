@@ -21,6 +21,11 @@ from .world import World
 
 ICON = "\U000F06A9"  # a Nerd Font one: private use
 FACE = {"nerd": ICON, "plain": "\u03b1"}
+OWN = {"nerd": "\U000F011B", "plain": "\u03b2"}
+
+
+def own(faces, **k):
+  return dict({"version": 1, "faces": faces}, **k)
 
 
 def until(done, seconds=10):
@@ -171,6 +176,140 @@ class Ask(Folder):
       os.kill(int(f.read()), 9)
 
 
+def patient(case):
+  """A busy machine may take longer than lidless gives swd."""
+  p = mock.patch.object(deck, "LIMIT_S", 30)
+  p.start()
+  case.addCleanup(p.stop)
+
+
+class AskFaces(Folder):
+  def setUp(self):
+    super().setUp()
+    patient(self)
+
+  def test_it_asks_for_the_faces_of_the_folders(self):
+    log = self.use(agents(), faces=own({"/nowhere/a": OWN, "/nowhere/c": {"plain": "c"}}))
+    self.assertEqual(deck.Deck(None).faces_now(["/nowhere/a", "/nowhere/b", "/nowhere/c"]), {"/nowhere/a": OWN, "/nowhere/c": {"plain": "c"}})
+    self.assertEqual(self.calls(log), ["faces --json /nowhere/a /nowhere/b /nowhere/c"])
+
+  def test_an_answer_for_what_was_not_asked_counts_for_nothing(self):
+    self.use(agents(), faces=own({"/nowhere/other": OWN, "relative": OWN}))
+    self.assertEqual(deck.Deck(None).faces_now(["/nowhere/a"]), {})
+
+  def test_the_same_rule_for_a_glyph_as_for_an_agent(self):
+    for glyph in ({"nerd": "ab", "plain": "\x1b"}, "X", None, [], 7):
+      self.use(agents(), faces=own({"/nowhere": glyph}))
+      self.assertEqual(deck.Deck(None).faces_now(["/nowhere"]), {"/nowhere": {}}, glyph)
+
+  def test_every_failure_is_no_face_and_no_word(self):
+    good = own({"/nowhere": OWN})
+    cases = {"old": dict(), "status": dict(faces=good, faces_code=1), "broken": dict(faces="{"), "list": dict(faces="[]"),
+             "version": dict(faces=own(good["faces"], version=2)), "no version": dict(faces={"faces": good["faces"]}),
+             "no faces": dict(faces={"version": 1}), "string": dict(faces=own("/nowhere")), "faces list": dict(faces=own(["/nowhere"])),
+             "endless": dict(faces=" " * (deck.MOST + 1) + json.dumps(good))}
+    err = io.StringIO()
+    with contextlib.redirect_stderr(err):
+      for name, case in cases.items():
+        self.use(agents(), **case)
+        self.assertEqual(deck.Deck(None).faces_now(["/nowhere"]), {}, name)
+    self.assertEqual(err.getvalue(), "")
+
+
+class Both(Folder):
+  def setUp(self):
+    super().setUp()
+    patient(self)
+    self.now, self.heard, self.drawn = 100.0, [], []
+    self.deck = deck.Deck(self.heard.append, lambda: self.now, self.drawn.append)
+    self.addCleanup(self.deck.stop)
+    self.go = os.path.join(self.top, "go")
+    self.wait = "while [ ! -e '%s' ]; do sleep .01; done" % self.go
+
+  def idle(self):
+    until(lambda: not self.deck.busy)
+
+  def test_no_repos_no_second_call(self):
+    log = self.use(agents(), faces=own({}))
+    self.deck.know([])
+    self.assertFalse(self.deck.busy)
+    self.deck.poll()
+    self.idle()
+    self.assertEqual((self.calls(log), self.drawn), (["ls --json"], []))
+
+  def test_a_repo_not_asked_about_is_asked_about_at_once(self):
+    log = self.use(agents(), faces=own({"/nowhere/a": OWN}))
+    self.deck.poll()
+    self.idle()
+    self.deck.know(["/nowhere/a"])
+    self.idle()
+    self.assertEqual(self.calls(log), ["ls --json", "ls --json", "faces --json /nowhere/a"])
+    self.assertEqual(self.drawn, [{"/nowhere/a": OWN}])
+    self.deck.know(["/nowhere/a"])
+    self.assertFalse(self.deck.busy)
+    self.assertEqual(self.deck.poll(), 30)
+    self.now += 30
+    self.deck.poll()
+    self.idle()
+    self.assertEqual(self.calls(log)[3:], ["ls --json", "faces --json /nowhere/a"])
+    self.deck.know(["/nowhere/a", "/nowhere/b"])
+    self.idle()
+    self.assertEqual(self.calls(log)[-1], "faces --json /nowhere/a /nowhere/b")
+
+  def test_one_found_during_a_call_is_asked_about_as_soon_as_it_ends(self):
+    log = self.use(agents(), then=self.wait, faces=own({"/nowhere/a": OWN}))
+    self.deck.ask()
+    until(lambda: self.calls(log))
+    self.deck.know(["/nowhere/a"])
+    self.assertEqual(len(self.calls(log)), 1)
+    open(self.go, "w").close()
+    self.idle()
+    self.assertEqual(self.calls(log), ["ls --json", "ls --json", "faces --json /nowhere/a"])
+    self.assertEqual((len(self.heard), self.drawn), (2, [{"/nowhere/a": OWN}]))
+
+  def test_no_swd_or_an_old_one_is_asked_once(self):
+    log = self.use(agents(agent("/nowhere")))
+    self.deck.know(["/nowhere/a"])
+    self.idle()
+    self.deck.know(["/nowhere/a"])
+    self.assertFalse(self.deck.busy)
+    self.assertEqual((len(self.calls(log)), len(self.heard[0]), self.drawn), (2, 1, [{}]))
+    with mock.patch.dict(os.environ, LIDLESS_SWD="/nowhere/swd"):
+      self.deck.know(["/nowhere/b"])
+      self.idle()
+    self.assertEqual((self.heard[1], self.drawn[1]), ([], {}))
+
+  def test_the_answers_fail_apart(self):
+    self.use(agents(), code=1, faces=own({"/nowhere/a": OWN}))
+    self.deck.know(["/nowhere/a"])
+    self.idle()
+    self.assertEqual((self.heard, self.drawn), ([[]], [{"/nowhere/a": OWN}]))
+
+  def test_a_hanging_second_call_holds_no_agent_back_and_ends_with_lidless(self):
+    pid = os.path.join(self.top, "pid")
+    log = self.use(agents(agent("/nowhere")), faces_then="echo $$ >'%s.new'\nmv '%s.new' '%s'\nexec sleep 60" % (pid, pid, pid))
+    with mock.patch.object(deck, "LIMIT_S", 50):
+      self.deck.know(["/nowhere/a"])
+      until(lambda: os.path.exists(pid))
+      self.assertEqual((len(self.heard), self.drawn), (1, []))
+      self.now += 90
+      self.deck.poll()
+      self.deck.know(["/nowhere/b"])
+      self.deck.stop()
+    with open(pid) as f:
+      child = int(f.read())
+    until(lambda: gone(child))
+    self.idle()
+    self.assertEqual((len(self.calls(log)), self.drawn), (2, []))
+
+  def test_a_second_call_over_its_time_is_no_glyph(self):
+    self.use(agents(agent("/nowhere")), faces=own({"/nowhere/a": OWN}), faces_then="exec sleep 60")
+    with mock.patch.object(deck, "LIMIT_S", 3):
+      self.deck.know(["/nowhere/a"])
+      self.idle()
+    self.assertEqual(self.drawn, [{}])
+
+
 class Schedule(Folder):
   def setUp(self):
     super().setUp()
@@ -316,6 +455,32 @@ class Assign(Folder):
     self.assertEqual(self.assign(), {})
 
 
+class Own(Folder):
+  """The repo's own glyph, behind that of an agent in it."""
+
+  def setUp(self):
+    super().setUp()
+    os.makedirs(os.path.join(self.top, "app"))
+    self.app = repo("app", path=os.path.join(self.top, "app"))
+
+  def assign(self, faces, *said):
+    deck.assign([self.app], deck.parse(json.dumps(agents(*said))), faces)
+    return self.app["face"], self.app["agent"]
+
+  def test_without_an_agent_the_repo_has_its_own(self):
+    self.assertEqual(self.assign({self.app["path"]: OWN}), (OWN, False))
+    self.assertEqual(self.assign({}), (None, False))
+
+  def test_that_of_an_agent_goes_first(self):
+    self.assertEqual(self.assign({self.app["path"]: OWN}, agent(self.app["path"], ICON, "\u03b1")), (FACE, True))
+    self.assertEqual(self.assign({self.app["path"]: OWN}, agent(self.app["path"], "\x1b", "p")), (dict(OWN, plain="p"), True))
+
+  def test_an_agent_without_a_face_is_there_all_the_same(self):
+    a = agent(self.app["path"], "\x1b", "\x1b")
+    self.assertEqual(self.assign({self.app["path"]: OWN}, a), (OWN, True))
+    self.assertEqual(self.assign({}, a), (None, True))
+
+
 class InTheApp(Folder):
   def setUp(self):
     super().setUp()
@@ -352,12 +517,28 @@ class InTheApp(Folder):
 
   def test_ctrl_r_asks_again_also_while_scanning(self):
     self.scan(repo("a"))
+    self.heard()
     for busy in (False, True):
       self.s.busy = busy
       with mock.patch.object(self.app, "start"):
         self.app.handle(("key", "ctrl-r"))
       self.heard()
-    self.assertEqual(len(self.calls(self.log)), 2)
+    self.assertEqual(self.calls(self.log).count("ls --json"), 3)
+
+  def test_a_repo_has_its_glyph_without_an_agent_and_keeps_it_over_a_rescan(self):
+    patient(self)
+    log = self.use(agents(), faces=own({"/code/a": OWN, "/code/b": FACE}))
+    self.scan(repo("a"))
+    self.heard()
+    self.assertEqual(found(*self.s.repos), {"a": OWN})
+    self.scan(repo("a"))
+    self.assertFalse(self.app.deck.busy)
+    self.assertEqual(found(*self.s.repos), {"a": OWN})
+    self.scan(repo("a"), repo("b"))  # b is new: no 30 seconds for it
+    self.assertEqual(found(*self.s.repos), {"a": OWN, "b": None})
+    self.heard()
+    self.assertEqual(found(*self.s.repos), {"a": OWN, "b": FACE})
+    self.assertEqual(self.calls(log)[-1], "faces --json /code/a /code/b")
 
 
   def test_room_for_a_face_where_there_is_swarmdeck_and_only_from_a_scan_on(self):
@@ -393,9 +574,9 @@ ROW = {"wall": 4, "tree": 0}  # of the title of the first tile, and of the top o
 class Title(unittest.TestCase):
   """The face before the name on a tile and on a repo's page."""
 
-  def work(self, name="app", face=None, ci=None):
+  def work(self, name="app", face=None, ci=None, busy=True):
     r = repo(name, [branch("x", commit=1)], ci=ci or {})
-    r["face"] = face
+    r["face"], r["agent"] = face, busy and face is not None
     return r
 
   def draw(self, r, w, tier, view="wall"):
@@ -414,6 +595,16 @@ class Title(unittest.TestCase):
         x = c.text()[y].index(FACE[tier] + " app")
         self.assertEqual(c.rows[y][x][1:4], c.rows[y][x + 2][1:4], (view, tier))
         self.assertNotIn(FACE["plain" if tier == "nerd" else "nerd"], "\n".join(c.text()))
+
+  def test_without_an_agent_it_is_muted_and_nothing_moves(self):
+    for view in ("wall", "tree"):
+      for tier, w in (("nerd", 148), ("plain", 50)):
+        (s, here), (_, away) = (self.draw(self.work(face=FACE, busy=b), w, tier, view) for b in (True, False))
+        y = ROW[view]
+        x = here.text()[y].index(FACE[tier] + " app")
+        self.assertEqual((here.text(), here.hits), (away.text(), away.hits), (view, tier))
+        self.assertEqual((here.rows[y][x][1], here.rows[y][x][3]), ("fg", True), (view, tier))
+        self.assertEqual((away.rows[y][x][1], away.rows[y][x][3]), ("fg_mute", False), (view, tier))
 
   def test_without_an_agent_or_a_face_for_the_tier_nothing_moves(self):
     for view in ("wall", "tree"):
@@ -479,6 +670,42 @@ class Everywhere(unittest.TestCase):
         c = self.draw(rs, w, h, tier)
         self.assertFalse([a for *_, a in c.hits if a[0] == "brick"])
         self.assertEqual(self.names(c, "app00", "app01"), {"app00": "  ", "app01": FACE[tier] + " "}, (w, tier))
+
+  def style(self, c, mark):
+    for y, line in enumerate(c.text()):
+      if mark in line:
+        return c.rows[y][line.index(mark)][1:4]
+
+  def test_bright_while_an_agent_is_there_and_muted_when_none_is(self):
+    for n, w, h in ((1, 148, 39), (1, 50, 39), (40, 80, 24), (40, 50, 39)):
+      for tier in TIERS:
+        rs = [repo("app%02d" % i, [branch("x", commit=1)]) for i in range(n)]
+        rs += [repo("tidy")] if n == 1 else []
+        for r in rs:
+          if r["name"] in ("app00", "tidy"):
+            r["face"] = FACE
+        for r in rs[-1:] if n == 1 else rs[:1]:
+          got = []
+          for busy in (False, True):
+            r["agent"] = busy
+            got.append(self.draw(rs, w, h, tier))
+          was, now = got
+          self.assertEqual((was.text(), was.hits), (now.text(), now.hits), (n, w, tier))
+          line = next(y for y, text in enumerate(now.text()) if FACE[tier] + " " + r["name"] in text)
+          x = now.text()[line].index(FACE[tier] + " " + r["name"])
+          self.assertEqual((was.rows[line][x][1], was.rows[line][x][3]), ("fg_mute", False), (n, w, tier))
+          self.assertEqual(now.rows[line][x][1], "fg", (n, w, tier))
+
+  def test_the_selected_and_the_hovered_clean_one_follow_the_name(self):
+    for busy in (False, True):
+      rs = [repo("app", [branch("x", commit=1)]), repo("tidy")]
+      rs[1]["face"], rs[1]["agent"] = FACE, busy
+      s = state(rs, "plain")
+      s.seat, act = 2, ("repo", rs[1]["path"])
+      s.hot = act
+      self.assertEqual(self.style(views.draw(s, 148, 39), FACE["plain"] + " tidy")[:2], ("on_accent", "fg"), busy)
+      s.hot, s.hover = ("repo", rs[0]["path"]), act
+      self.assertEqual(self.style(views.draw(s, 148, 39), FACE["plain"] + " tidy")[0], "fg", busy)
 
   def test_nothing_moves_as_agents_come_and_go(self):
     for w, h in self.SIZES:

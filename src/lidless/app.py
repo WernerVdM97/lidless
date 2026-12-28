@@ -94,7 +94,7 @@ class State:
     # what lies under the pointer; the item it was on last; the clicked item, which is the selected one then. Items
     # are the actions of a frame, which name them: their places change when an answer comes
     self.pointed = self.hover = self.pin = None
-    self.seat = 0  # the columns kept before every name of the wall for the face of an agent
+    self.seat = 0  # the columns kept before every name of the wall for the repo's face
     self.lazygit = None  # the command, where there is one
     self.rows, self.row, self.top, self.height = [], 0, 0, 10
     self.help_top, self.help_max, self.help_page = 0, 0, 1  # the last two are of the frame drawn
@@ -245,8 +245,9 @@ class App:
     self.wake = lambda: None
     self.aside = lambda run: run()  # the loop gives up the terminal around it
     self.s.lazygit = lazygit_command()
-    self.agents = []  # as swarmdeck last told
-    self.deck = deck.Deck(lambda got: self._post(None, "agents", got))  # of no run: a rescan keeps it
+    self.agents, self.faces = [], {}  # as swarmdeck last told
+    # of no run: a rescan keeps them
+    self.deck = deck.Deck(lambda got: self._post(None, "agents", got), drawn=lambda got: self._post(None, "faces", got))
     self.drawn = None  # (view, repo) of the frame
     self._tap = None  # the last click: (what it pinned or None, when), until a key follows
     self._turned = None  # the last click that changed the view or a box: (where, when), until a key follows
@@ -576,7 +577,8 @@ class App:
         r["key"] = free.pop(0)
     s.busy, s.seen, s.partial = False, s.now, {}
     s.seat = 2 if shutil.which(deck.command() or "") else 0  # only here, or names would move as agents come and go
-    deck.assign(s.repos, self.agents)
+    deck.assign(s.repos, self.agents, self.faces)
+    self.deck.know([r["path"] for r in s.repos])
     s.bases, self.looks = {}, self.looks + 1
     if s.view == "scan":
       s.view = "wall"
@@ -617,7 +619,11 @@ class App:
 
   def _agents(self, agents):
     self.agents = agents
-    deck.assign(self.s.repos, agents)
+    deck.assign(self.s.repos, agents, self.faces)
+
+  def _faces(self, faces):
+    self.faces = faces
+    deck.assign(self.s.repos, self.agents, faces)
 
   def _base(self, looks, key, found):
     self.fork.busy = False

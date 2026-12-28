@@ -59,13 +59,17 @@ def gh(folder, answers, code=0):
   return path, log
 
 
-def swd(folder, said, code=0, then=""):
-  """A swd that logs each call and prints `said`, then runs the shell line `then`. Gives (command, log file)."""
-  path, log, out = (os.path.join(folder, n) for n in ("swd", "swd.log", "swd.json"))
-  with open(out, "w") as f:
-    f.write(said if isinstance(said, str) else json.dumps(said))
+def swd(folder, said, code=0, then="", faces=None, faces_code=0, faces_then=""):
+  """A swd that logs each call and prints `said`, then runs the shell line `then`. Gives (command, log file). `faces`
+  is its answer to `faces --json`; without it the stub is an older swd, which knows no such thing."""
+  path, log, out, own = (os.path.join(folder, n) for n in ("swd", "swd.log", "swd.json", "faces.json"))
+  for file, text in ((out, said), (own, faces)):
+    with open(file, "w") as f:
+      f.write("" if text is None else text if isinstance(text, str) else json.dumps(text))
+  old = faces is None and not faces_then
+  second = "exit 2" if old else "cat '%s'\n%s\nexit %d" % (own, faces_then, faces_code)
   with open(path, "w") as f:
-    f.write("#!/bin/sh\necho \"$*\" >>'%s'\ncat '%s'\n%s\nexit %d\n" % (log, out, then, code))
+    f.write("#!/bin/sh\necho \"$*\" >>'%s'\nif [ \"$1\" = faces ]; then\n%s\nfi\ncat '%s'\n%s\nexit %d\n" % (log, second, out, then, code))
   os.chmod(path, os.stat(path).st_mode | stat.S_IXUSR)
   return path, log
 
