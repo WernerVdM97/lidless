@@ -1,11 +1,12 @@
 """What the remotes said when they were last fetched, kept in ~/.cache/lidless/remotes.json (600).
 
 git's own remote branches do not tell which tags a remote has, nor that a branch is gone from it unless `fetch.prune` is
-set. `act.py` asks a remote for both after every fetch, and `repos.scan` counts with the answer. One for a repo and remote:
+set. `act.py` asks a remote for both before every fetch, and `repos.scan` counts with the answer. One for a repo and remote:
 
   at sign       when it was asked, and a hash of the address it was asked at
-  heads tags    {name: oid} it had then, tags peeled
-  off           {ref: [oid here, oid it has or ""]} of the remote branches here that are not what the remote has
+  heads tags    {name: oid} it had then, tags peeled; the tags count for `stale_days`
+  off           {ref: [oid here, oid it has or ""]} of the remote branches here that are not what the remote has.
+                This counts for as long as the ref here stays at that oid
 
 Nothing here runs git but `seen`.
 """
@@ -48,8 +49,8 @@ def _sound(path, name, e):
     return False
 
 
-def _load(keep):
-  """{path: {remote: answer}} of the sound ones not older than keep, and not from later than now."""
+def _load():
+  """{path: {remote: answer}} of the sound ones that are not from later than now."""
   try:
     with open(cache_path(), encoding="ascii") as f:
       got = json.load(f)
@@ -59,14 +60,28 @@ def _load(keep):
   now, out = time.time(), {}
   for path, by in stored:
     for name, e in by.items() if isinstance(by, dict) else ():
-      if _sound(path, name, e) and 0 <= now - e["at"] < keep:
+      if _sound(path, name, e) and e["at"] <= now:
         out.setdefault(path, {})[name] = e
   return out
 
 
 def known(days):
-  """What `repos.scan` counts with: the answers of the last so many days."""
-  return _load(days * DAY)
+  """What `repos.scan` counts with. The tags are those of the last so many days, since one may be deleted there. A branch
+  that was gone or moved does not come back by itself, however old the answer."""
+  now = time.time()
+  return {path: {name: e if now - e["at"] < days * DAY else dict(e, tags={}) for name, e in by.items()} for path, by in _load().items()}
+
+
+def _worn(data, now):
+  """Without what no longer counts in the answers older than KEEP_S."""
+  for path, by in data.items():
+    for name, e in list(by.items()):
+      if now - e["at"] >= KEEP_S:
+        del by[name], e["seal"]
+        if e["off"]:
+          e = dict(e, heads={}, tags={})
+          by[name] = dict(e, seal=_seal(path, name, e))
+  return {path: by for path, by in data.items() if by}
 
 
 def keep(answer):
@@ -78,7 +93,7 @@ def keep(answer):
   for name, e in new.items():
     e["seal"] = _seal(path, name, dict(e))
   with _lock:
-    data = _load(KEEP_S)
+    data = _worn(_load(), time.time())
     data.setdefault(path, {}).update(new)
     try:
       os.makedirs(os.path.dirname(cache_path()), mode=0o700, exist_ok=True)
@@ -96,7 +111,7 @@ def keep(answer):
 def seen(r, now):
   """{branch: oid} that the home remote of a repo had when it was asked in the last 24 hours, at the address it has
   now. {} when nobody knows."""
-  e = _load(KEEP_S).get(r["path"], {}).get(r["home"])
+  e = _load().get(r["path"], {}).get(r["home"])
   if not e or not 0 <= now - e["at"] < DAY or repos.sign(repos.address(r["path"], r["home"])) != e["sign"]:
     return {}
   return e["heads"]

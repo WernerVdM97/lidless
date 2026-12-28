@@ -215,12 +215,12 @@ class App:
     self.deck = deck.Deck(lambda got: self._post(None, "agents", got))  # of no run: a rescan keeps it
     self.drawn = None  # (view, repo) of the frame
     self._tap = None  # the last click: (what it pinned or None, when), until a key follows
-    self._turned = None  # the last click that changed the view: (where, when), until a key follows
+    self._turned = None  # the last click that changed the view or a box: (where, when), until a key follows
     # the look the bases belong to, whether git is being asked, and since when what has been wanted
     self.looks, self.asking, self.resting = 0, False, (None, 0)
     # fetching: the act.job, its thread, what came of each repo, the names by path, and since when the box is there
     self.job, self.fetcher, self.told, self.names, self.boxed = None, None, [], {}, None
-    self.stopped = 0  # when the hint was tapped
+    self.stopped = float("-inf")  # when the hint was tapped; the clock may start at 0 with the process
 
   # threads
   def start(self, fresh=False):
@@ -484,14 +484,14 @@ class App:
         return True
       now = time.monotonic()
       self._tap = None, now
-      if self._turned and self._turned[0] == ev[1:] and now - self._turned[1] < TWICE:
-        return True  # the second half of a double click, whose first half did it all
+      if self._again(ev, now):
+        return True
       if act == ("quit",):
         return False
       elif act:
-        s.message, was = "", (s.view, s.open)
+        s.message, was = "", (s.view, s.open, s.box)
         self._click(act)
-        self._turned = (ev[1:], now) if (s.view, s.open) != was else None
+        self._turned = (ev[1:], now) if (s.view, s.open, s.box) != was else None
     elif ev[0] == "wheel" and s.view == "tree":
       s.move(3 * ev[1])
     elif ev[0] == "wheel" and s.view == "wall":
@@ -508,19 +508,26 @@ class App:
       return self._key(ev[1])
     return ev[0] != "eof"
 
+  def _again(self, ev, now):
+    """Is this the second half of a double click, whose first half did it all?"""
+    return bool(self._turned) and self._turned[0] == ev[1:] and now - self._turned[1] < TWICE
+
   def _answer_box(self, ev):
     """What is under a box gets nothing of this. False when it is time to quit."""
-    s, box = self.s, self.s.box
+    s, box, now = self.s, self.s.box, time.monotonic()
     if ev in (("key", "ctrl-c"), ("eof",)):
       return False
     if ev[0] == "hover":
       s.pointed = self.frame.at(ev[2], ev[1]) if self.boxed else None
     if ev[0] == "click":
-      self._tap = None, time.monotonic()
+      self._tap = None, now
+      if self._again(ev, now):
+        return True
     elif ev[0] == "key":
       tap, self._tap = self._tap, None
-      if ev[1] == "tab" and tap and time.monotonic() - tap[1] < TWICE:
+      if ev[1] == "tab" and tap and now - tap[1] < TWICE:
         return True  # the other half of a double tap
+      self._turned = None
     if isinstance(box, popup.Ask):
       said = popup.answer(box, ev)
       if said:
@@ -530,13 +537,15 @@ class App:
     elif isinstance(box, popup.Busy):
       if ev in (("key", "esc"), ("key", "q")):
         self._stop()
-      elif ev[0] == "click" and self.boxed and self.frame.at(ev[2], ev[1]) == ("stop",) and time.monotonic() - self.stopped > TWICE:
-        self.stopped = time.monotonic()
+      elif ev[0] == "click" and self.frame.at(ev[2], ev[1]) == ("stop",) and now - self.stopped > TWICE:
+        self.stopped = now
         self._stop()
-    elif popup.closes(ev) and self.boxed and time.monotonic() - self.boxed > UNREAD:
+    elif popup.closes(ev) and self.boxed and now - self.boxed > UNREAD:
       self._show(None)
       if ev == ("key", "ctrl-f"):
         self.ask_fetch()
+    if ev[0] == "click":
+      self._turned = (ev[1:], now) if s.box is not box else None
     return True
 
   def _click(self, act):

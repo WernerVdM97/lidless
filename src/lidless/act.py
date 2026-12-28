@@ -3,6 +3,8 @@
 A fetch changes remote branches (refs/remotes/), tags that follow them, FETCH_HEAD and the objects these need,
 nothing else, whatever the repo's config says: a mirror clone's own refspec would overwrite local branches. It never
 asks anything, since the dashboard has the terminal. And a fetch that failed says so and does not look fresh.
+A remote is first asked what it has, then fetched from: what changes here meanwhile is newer than its answer. One that
+does not answer is not fetched from.
 The user's hooks run as in any fetch of theirs. Whoever uses this calls `end` before lidless quits.
 
 The answer for one repo, see `fetch`:
@@ -14,7 +16,7 @@ The answer for one repo, see `fetch`:
                  gone: [(ref, oid)] of the remote branches that prune took away
                  moved: [(ref, old oid)] of those whose old tip is not in the new one
                  lost: those of gone and moved with commits that no ref here holds any more
-                 heads, tags: {name: oid} the remote has now, tags peeled, None when it did not say
+                 heads, tags: {name: oid} the remote had just before the fetch, tags peeled, None unless both went well
                  at, sign, off: with these, see `remotes.py`, which keeps them
 """
 import os
@@ -34,6 +36,7 @@ GRACE = 10  # seconds between TERM and KILL
 QUIT = 2  # the same when lidless ends
 ALONE = 30  # seconds the first one of a host has for itself
 ATONCE = 4  # for each host
+MOST = 50  # branches of one remote that are fetched by name, see `_strays`
 OURS = "refs/remotes/"
 PROTOCOLS = ("file", "git", "http", "https", "ssh")
 SILENT = {"GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "", "SSH_ASKPASS_REQUIRE": "never", "GCM_INTERACTIVE": "never",
@@ -46,6 +49,7 @@ PLAIN = {"plink", "putty", "tortoiseplink", "simple"}
 MIRROR = "+refs/*:refs/*"
 KINDS = ("submodule", "mirror", "no remote", "unreadable", "other")
 LATE = "stopped before it was asked"
+UNFETCHED = "stopped before it was fetched"  # nothing has changed here
 STOPPED = "stopped before it was done"
 
 _lock = threading.RLock()  # git is started under it, so that none slips past `end`
@@ -148,19 +152,34 @@ def _source(specs, ref):
   return ""
 
 
+def _named(ref, todo, names):
+  """The branch of the remote that this remote branch stands for, "" for none. One that no refspec writes any more is
+  taken for the branch of its name."""
+  source, prefix = _source(todo["refspecs"], ref), OURS + todo["name"] + "/"
+  if not source and ref.startswith(prefix) and not any(len(n) > len(todo["name"]) and ref.startswith(OURS + n + "/") for n in names):
+    return ref[len(prefix):]
+  if source.startswith("refs/heads/"):
+    return source[len("refs/heads/"):]
+  return "" if source == "HEAD" or source.startswith("refs/") else source
+
+
 def _off(refs, todo, names, heads):
   """{ref: [oid here, oid the remote has or ""]} of the remote branches of this remote that are not what it has. One that
-  no refspec writes any more is taken for the branch of its name, one that stands for no branch was not asked about."""
-  out, prefix = {}, OURS + todo["name"] + "/"
+  stands for no branch was not asked about."""
+  out = {}
   for ref, oid in refs.items():
-    source = _source(todo["refspecs"], ref)
-    if not source and ref.startswith(prefix) and not any(len(n) > len(todo["name"]) and ref.startswith(OURS + n + "/") for n in names):
-      source = "refs/heads/" + ref[len(prefix):]
-    if source and source != "HEAD" and not source.startswith("refs/"):
-      source = "refs/heads/" + source
-    if source.startswith("refs/heads/") and heads.get(source[len("refs/heads/"):], "") != oid:
-      out[ref] = [oid, heads.get(source[len("refs/heads/"):], "")]
+    name = _named(ref, todo, names)
+    if name and heads.get(name, "") != oid:
+      out[ref] = [oid, heads.get(name, "")]
   return out
+
+
+def _strays(p, refs, todo, names, heads):
+  """Refspecs for the branches that have moved on the remote while none of its refspecs writes them here. Without a right
+  side they write no remote branch, but `repos._heard` can then tell whether the old commit is in the new one."""
+  moved = {_named(ref, todo, names): has for ref, (_, has) in _off(refs, todo, names, heads).items() if has and not _source(todo["refspecs"], ref)}
+  here = repos.here(p, moved.values(), _git) if moved else ()
+  return ["refs/heads/" + name for name in sorted(moved) if moved[name] not in here][:MOST]
 
 
 def _itself(p, common, url):
@@ -445,12 +464,22 @@ def _lost(p, common, tips):
 
 def _remote(p, what, todo, job):
   out, conf = _result(todo), what["conf"]
-  until = time.monotonic() + LIMIT
-  env, options, before = _env(conf, todo["name"]), _options(conf), _branches(p)
+  at, until = time.time(), time.monotonic() + LIMIT
+  env, options = _env(conf, todo["name"]), _options(conf)
+  listed, _, error = _run(p, options + ["ls-remote", "--heads", "--tags", "--", todo["name"]], env, until, job, todo["raw"])
+  if error or job.ended or _over.is_set():
+    out["error"] = UNFETCHED if error in ("", STOPPED) else error
+    return out
+  heads, tags = _answer(listed)
+  before = _branches(p)  # after the question, so that what differs from it later is newer than the answer
+  strays = _strays(p, before, todo, what["names"], heads)
   # the user's own settings decide about prune and about tags that follow, git prunes by the refspecs given here;
   # with these git 2.39 heeds no pruneTags anyway, --no-prune-tags says so to every version
   _, said, out["error"] = _run(p, options + ["-c", "core.abbrev=40", "fetch", "--refmap=", "--no-prune-tags", "--no-recurse-submodules", "--no-write-fetch-head",
-                                             "--show-forced-updates", "--", todo["name"]] + todo["refspecs"], env, until, job, todo["raw"])
+                                             "--show-forced-updates", "--", todo["name"]] + todo["refspecs"] + strays, env, until, job, todo["raw"])
+  if out["error"] == LATE:  # ended just now
+    out["error"] = UNFETCHED
+    return out
   if _over.is_set():  # what it has changed is not known, since no git may start to look
     out["error"] = out["error"] or STOPPED
     return out
@@ -466,11 +495,8 @@ def _remote(p, what, todo, job):
   out["moved"] = sorted((ref, oid) for ref, oid in before.items() if after.get(ref, oid) != oid and (oid[:40], after[ref][:40]) not in forward)
   out["lost"] = _lost(p, what["common"], sorted(out["gone"] + out["moved"]))
   if out["ok"]:
-    at = time.time()
-    listed, _, error = _run(p, options + ["ls-remote", "--heads", "--tags", "--", todo["name"]], env, until, job, todo["raw"])
-    if not error:
-      out["heads"], out["tags"] = _answer(listed)
-      out.update(at=at, sign=repos.sign(todo["raw"]), off=_off(after, todo, what["names"], out["heads"]))
+    same = {ref: oid for ref, oid in after.items() if before.get(ref) == oid}
+    out.update(heads=heads, tags=tags, at=at, sign=repos.sign(todo["raw"]), off=_off(same, todo, what["names"], heads))
   return out
 
 

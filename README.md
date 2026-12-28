@@ -11,7 +11,7 @@ See what was never pushed before you close the lid.
 
 <img alt="Python 3.9 or later" src="https://img.shields.io/badge/python-3.9%2B-89b4fa?style=flat-square&labelColor=1e1e2e">
 <img alt="No dependencies" src="https://img.shields.io/badge/dependencies-none-a6e3a1?style=flat-square&labelColor=1e1e2e">
-<img alt="Read only" src="https://img.shields.io/badge/your%20repos-read%20only-a6e3a1?style=flat-square&labelColor=1e1e2e">
+<img alt="Writes only when asked" src="https://img.shields.io/badge/writes-only%20when%20asked-a6e3a1?style=flat-square&labelColor=1e1e2e">
 <img alt="Runs on macOS and Linux" src="https://img.shields.io/badge/runs%20on-macOS%20%C2%B7%20Linux-cba6f7?style=flat-square&labelColor=1e1e2e">
 <a href="LICENSE"><img alt="MIT licence" src="https://img.shields.io/badge/licence-MIT-fab387?style=flat-square&labelColor=1e1e2e"></a>
 

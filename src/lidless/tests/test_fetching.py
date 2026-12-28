@@ -143,6 +143,42 @@ class Question(Case):
     self.app.handle(("key", "n"))
     self.assertEqual((self.s.pin, self.s.shows(), self.s.pointed), (pin, pin, None))
 
+  def twice(self, *act):
+    """A double click there, the second half after the next frame."""
+    at = self.where(*act)
+    for _ in range(2):
+      self.assertTrue(self.app.handle(("click",) + at))
+      self.said()
+    return at
+
+  @mock.patch("lidless.app.TWICE", 20)  # however slow the machine
+  def test_a_double_click_answers_once(self):
+    self.twice("fetch-all")
+    self.assertIsInstance(self.s.box, popup.Ask)
+    self.app._turned = None
+    self.key("n")
+    self.ask()
+    pin = self.s.pin
+    with mock.patch.object(self.app, "_click") as click:
+      at = self.twice("no")
+      self.assertEqual((self.s.box, self.s.pin, click.called), (None, pin, False))
+      with mock.patch.object(self.app.frame, "at", lambda y, x: ("repo", "/code/b")):
+        self.app._turned = self.app._turned[0], self.app._turned[1] - 21
+        self.app.handle(("click",) + at)  # later it is a click
+      self.assertTrue(click.called)
+
+  @mock.patch("lidless.app.TWICE", 20)  # however slow the machine
+  def test_nor_does_one_on_yes_stop_it(self):
+    self.ask()
+    x, y = self.where("yes")
+    self.app.handle(("click", x, y))
+    self.said()
+    with mock.patch.object(self.app.frame, "at", lambda *at: ("stop",)):
+      self.app.handle(("click", x, y))
+      self.assertFalse(self.s.box.stopping)
+      self.app.handle(("click", x + 1, y))
+      self.assertTrue(self.s.box.stopping)
+
   def test_a_double_tap_answers_once(self):
     self.ask()
     hot = self.s.hot
@@ -180,6 +216,7 @@ class Work(Case):
     self.assertIs(self.s.box, box)
     self.assertEqual(self.s.repos[0]["commit"], 7)
 
+  @mock.patch("lidless.app.TWICE", 20)  # however slow the machine
   def test_escape_drops_what_waits_then_ends_what_runs(self):
     for stop in (("key", "esc"), ("key", "q"), "tap"):
       self.begin()
@@ -191,7 +228,7 @@ class Work(Case):
       if stop == "tap":
         do()  # the same tap, twice
         self.assertNotIn("end", self.later.waiting)
-        self.app.stopped = 0
+        self.app.stopped -= 20
       with mock.patch.object(self.later, "Thread", lambda target, daemon, args=(): mock.Mock(start=target)):
         do()
       self.assertEqual(ended, [1])
@@ -206,6 +243,13 @@ class Work(Case):
     self.assertTrue(self.app.handle(("click", 0, 0)))
     self.assertIsInstance(self.s.box, popup.Busy)
     self.assertEqual((self.s.view, list(self.later.waiting), self.scans), ("wall", ["_fetching"], []))
+
+  def test_the_log_gets_a_moment_at_the_end(self):
+    self.app.fetcher = threading.Thread(target=time.sleep, args=(.2,), daemon=True)
+    self.app.fetcher.start()
+    with mock.patch.object(act, "end"):
+      self.app.end()
+    self.assertFalse(self.app.fetcher.is_alive())
 
   def test_one_scan_at_the_end(self):
     self.begin()
@@ -370,7 +414,11 @@ class Live(test_app.Live):
       f.write("#!/bin/sh\necho $$ > '%s'\nexec sleep 60\n" % pid)
     os.chmod(ssh, 0o755)
     self.git("app", "config", "remote.origin.url", "me@hang.example.com:app.git")
-    self.spawn("--no-github", self.at, GIT_SSH=ssh, **self.env)
+    return self.yes(pid, GIT_SSH=ssh)
+
+  def yes(self, pid, **env):
+    """Fetch, until what hangs has written its process id to this file."""
+    self.spawn("--no-github", self.at, **dict(self.env, **env))
     self.read("safe")
     os.write(self.fd, b"\x06")
     self.read(r"\(y\)es")
@@ -393,6 +441,19 @@ class Live(test_app.Live):
 
   def test_ctrl_c_takes_git_with_it(self):
     pid = self.hang()
+    os.write(self.fd, b"\x03")
+    self.assertEqual(self.status(), 0)
+    self.assertTrue(self.dead(pid))
+    self.assertIn("origin: stopped before it was fetched", self.logged())
+    self.assertNotIn("fsck", self.logged())
+
+  def test_ctrl_c_in_the_fetch_itself(self):
+    pack, asked, pid = (os.path.join(self.top, n) for n in ("pack", "asked", "pid"))
+    with open(pack, "w") as f:
+      f.write('#!/bin/sh\n[ -e "%s" ] && { echo $$ > "%s"; exec sleep 60; }\ntouch "%s"\nexec git-upload-pack "$@"\n' % (asked, pid, asked))
+    os.chmod(pack, 0o755)
+    self.git("app", "config", "remote.origin.uploadpack", pack)
+    pid = self.yes(pid)
     os.write(self.fd, b"\x03")
     self.assertEqual(self.status(), 0)
     self.assertTrue(self.dead(pid))

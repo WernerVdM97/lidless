@@ -3,6 +3,7 @@
 Remotes are folders on this disk. An ssh one is a script that writes down what it was given and serves the folder;
 the real ssh is out of reach, since PATH starts with a false one."""
 import ast
+import functools
 import glob
 import http.server
 import json
@@ -610,7 +611,7 @@ class Failing(Case):
     self.assertIn("sw0rdfish", said)
     self.assertNotIn("sw0rdfish", error)
     with mock.patch.object(act, "_run", return_value=("", words + "\n", "")):
-      got = act._remote(os.path.join(self.at, "app"), dict(conf={}, common=os.path.join(self.at, "app", ".git")),
+      got = act._remote(os.path.join(self.at, "app"), dict(conf={}, common=os.path.join(self.at, "app", ".git"), names=["origin"]),
                         {"name": "origin", "url": "", "raw": "https://me:rejected@example.com/app", "refspecs": []}, act._Job(threading.Event()))
     self.assertEqual((got["ok"], got["error"]), (False, "... refs/remotes/origin/main because of sw0rdfish"))
 
@@ -629,10 +630,11 @@ class Failing(Case):
     def run(d, args, *rest):
       return ("", "", "no") if "ls-remote" in args else real(d, args, *rest)
 
-    r = self.scan()
+    r, before = self.scan(), self.refs()
     with mock.patch.object(act, "_run", run):
       remote, = act.fetch(r, self.stop)["remotes"]
-    self.assertEqual((remote["ok"], remote["heads"], remote["tags"]), (True, None, None))
+    self.assertEqual((remote["ok"], remote["error"], remote["heads"], remote["tags"]), (False, "no", None, None))
+    self.assertEqual((self.refs(), self.scan()["fetched"]), (before, r["fetched"]))  # nothing was fetched from it
 
   def test_an_exception_in_one_remote(self):
     self.app()
@@ -746,11 +748,17 @@ class Ssh(Case):
     os.environ["GIT_SSH_COMMAND"] = "ssh -i 'my key'"
     self.assertTrue(self.fetch()["ok"])
     said = self.said()
-    self.assertEqual(said.count("args "), 2)  # the fetch and the list
+    self.assertEqual(said.count("args "), 2)  # the list and the fetch
     self.assertRegex(said, "args -i my key -o BatchMode=yes -o ConnectTimeout=20 .*git@example.com git-upload-pack")
     for line in ("GIT_TERMINAL_PROMPT=0", "GIT_ASKPASS=", "SSH_ASKPASS_REQUIRE=never", "GCM_INTERACTIVE=never", "GIT_ALLOW_PROTOCOL=file:git:http:https:ssh"):
       self.assertIn("\n%s\n" % line, said)
     self.assertNotIn("SSH_ASKPASS=", said)
+
+  def test_one_that_refuses_is_asked_once(self):
+    self.script("ssh", SSH.replace('eval "$last"', 'echo "Permission denied (publickey)." >&2; exit 255'))
+    self.app()
+    self.assertIn("Permission denied", self.fetch()["remotes"][0]["error"])
+    self.assertEqual(self.said().count("args "), 1)
 
   def test_which_command(self):
     ours = " -o BatchMode=yes -o ConnectTimeout=20"
@@ -816,10 +824,10 @@ class Ssh(Case):
     """The fetch hangs and is stopped, as soon as the file `ready` has something in it."""
     class Popen(subprocess.Popen):
       def wait(self, timeout=None):
-        if not (ready and timeout and "--refmap=" in self.args):  # repos.git starts its own with the same class
+        if not (ready and timeout and {"--refmap=", "ls-remote"} & set(self.args)):  # repos.git starts its own with the same class
           return super().wait(timeout)
         until = time.monotonic() + 20
-        while time.monotonic() < until and not (os.path.exists(ready) and os.path.getsize(ready)):
+        while time.monotonic() < until and self.poll() is None and not (os.path.exists(ready) and os.path.getsize(ready)):
           time.sleep(0.02)
         return super().wait(0.1)
 
@@ -860,7 +868,7 @@ class Ssh(Case):
     with mock.patch.object(act, "_run", note):
       self.assertTrue(act.fetch(r, self.stop)["ok"])
     self.assertEqual(started, [(subprocess.DEVNULL, True)] * 2)
-    self.assertEqual(limits[0], limits[1])  # one limit for the fetch and the list
+    self.assertEqual(limits[0], limits[1])  # one limit for the list and the fetch
 
   def test_a_group_of_zombies(self):
     with mock.patch("lidless.act.os.killpg", side_effect=PermissionError):  # as macOS says it
@@ -924,7 +932,7 @@ class Ssh(Case):
     self.app("app", "hang.example.com"), self.app("lib", "hang.example.com")
     took, told = self.ending("app", "lib")
     self.assertLess(took, 1.5)
-    self.assertEqual(sorted(t["remotes"][0]["error"] for t in told), ["stopped before it was asked", "stopped before it was done"])
+    self.assertEqual(sorted(t["remotes"][0]["error"] for t in told), ["stopped before it was asked", "stopped before it was fetched"])
     # and nothing starts after it
     with mock.patch("lidless.act.subprocess.Popen", side_effect=AssertionError("started")):
       self.assertEqual(act.fetch(All.rs(self, "app")[0], threading.Event())["remotes"][0]["error"], "stopped before it was asked")
@@ -947,6 +955,23 @@ class Ssh(Case):
       return real(p)
     with mock.patch.object(act, "_branches", branches):
       self.assertEqual(self.fetch()["remotes"][0]["error"], "stopped before it was done")
+
+  def test_the_end_between_the_question_and_the_fetch(self):
+    self.app()
+    real, r, asked = act._run, self.scan(), []
+
+    def run(ends, d, args, env, until, job, url):
+      asked.append(1)
+      if len(asked) == 2:
+        return "", "", act.LATE
+      out = real(d, args, env, until, job, url)
+      job.ended = ends
+      return out
+
+    for ends, times in ((True, 1), (False, 2)):
+      del asked[:]
+      with mock.patch.object(act, "_run", functools.partial(run, ends)):
+        self.assertEqual((act.fetch(r, self.stop)["remotes"][0]["error"], len(asked)), ("stopped before it was fetched", times))
 
   def test_the_end_of_nothing(self):
     start = time.monotonic()

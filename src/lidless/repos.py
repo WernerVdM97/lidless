@@ -41,6 +41,7 @@ from collections import Counter, namedtuple
 from . import glyphs
 
 TIMEOUT = 60
+TAGS = 5000  # of a remote that add commits to its branches: with more none counts, as git gets each as an argument
 MANY = .5  # the share of remote branches gone for each one left, from which the others are named instead
 # git shrugs these off with exit status 0, but they mean that something was not read
 _ALARMS = ("could not open directory", "ignoring broken ref", "ignoring ref with broken name", "unable to access")
@@ -409,32 +410,41 @@ def _astray(ref, off):
   return "%s has moved %s" % (remote, name) if has else "%s no longer has %s" % (remote, name)
 
 
+def here(p, oids, run=git):
+  """Those of these ids that are in the clone."""
+  said = run(p, "cat-file", "--batch-check=%(objectname)", input="".join(o + "\n" for o in sorted(set(oids))).encode())
+  return {line for line in said.split("\n") if line and " " not in line}  # else "<id> missing"
+
+
 def _heard(r, refs, links, said):
   """Count with what the remotes said, see `remotes.py`: leaves in r["there"] what is on a remote. Gives the remote
   branches here that are not as it has them, {ref: (remote, the commit it has now or "" where that is not here, the same
-  also where it is not)}. One that has changed here since is newer than the answer, by a push for one, and counts as it is."""
-  p, off, more = r["path"], {}, set()
+  also where it is not)}. One that has changed here since is newer than the answer, by a push for one, and counts as it is.
+  What a remote has in its place counts as well, but only when it is here: else nobody can tell whether the old one is in it."""
+  p, off, tagged = r["path"], {}, set()
   for name, e in said.items():
-    more.update(e["tags"].values())
+    tagged.update(e["tags"].values())
     off.update((ref, (name, has)) for ref, (was, has) in e["off"].items() if refs.get(ref) == was)
   off.update({ref: off[to] for ref, to in links.items() if to in off})
   tips = {has for _, has in off.values() if has}
-  more |= tips
-  out, here = set(), set()
+  more = tagged | tips
+  out, found = set(), set()
   kept = {oid for ref, oid in refs.items() if ref.startswith("refs/remotes/") and ref not in off}
   asked = more - kept | {refs[ref] for ref in off}
   if asked:
     try:  # what the tags add to the branches, and what the branches that are gone had to themselves
       out = set(git(p, "rev-list", "--ignore-missing", "--stdin", input="".join(o + "\n" for o in sorted(asked) + ["^" + o for o in sorted(kept)]).encode()).split())
       if tips:
-        here = tips & set(git(p, "cat-file", "--batch-check=%(objectname)", input="".join(o + "\n" for o in sorted(tips)).encode()).split())
+        found = here(p, tips)
+      if len(tagged & out) > TAGS:
+        more = tips
     except GitError:  # then no tag counts, and no branch that is gone
-      out, here, more = {refs[ref] for ref in off}, set(), set()
+      out, found, more = {refs[ref] for ref in off}, set(), set()
     without = sorted(ref for ref in off if refs[ref] in out)
     # git holds every remote branch against every name left out, so with many it gets the ids of the others
     there = sorted(kept) if len(without) > MANY * len(kept) else ["--exclude=" + ref[len("refs/remotes/"):] for ref in without] + ["--remotes"]
     r["there"] = there + sorted(more & out)
-  return {ref: (name, has if has in here else "", has) for ref, (name, has) in off.items()}
+  return {ref: (name, has if has in found else "", has) for ref, (name, has) in off.items()}
 
 
 def new_repo(path, error="", name="", nested=False):

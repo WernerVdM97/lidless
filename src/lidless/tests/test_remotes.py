@@ -52,6 +52,27 @@ class Case(World):
   def branch(self, r, name="feature/x"):
     return next(b for b in r["branches"] if b["name"] == name)
 
+  def onto(self, name, parent=""):
+    """Somebody else's commit on a branch of the remote, or in its place on another parent. Gives it."""
+    who = {k % x: "sam@example.invalid" for k in ("GIT_%s_NAME", "GIT_%s_EMAIL") for x in ("AUTHOR", "COMMITTER")}
+    oid = sh(self.up, "git", "commit-tree", "-p", parent or name, "-m", "theirs", name + "^{tree}", **who)
+    sh(self.up, "git", "update-ref", "refs/heads/" + name, oid)
+    return oid
+
+  def between(self, do):
+    """A fetch, with this happening at the remote after the first time git asks it something."""
+    real, asked = act._run, []
+
+    def run(*args):
+      out = real(*args)
+      asked.append(1)
+      if len(asked) == 1:
+        do()
+      return out
+
+    with mock.patch.object(act, "_run", run):
+      return self.fetch()
+
 
 class Gone(Case):
   def test_a_branch_the_remote_lost_counts_again(self):
@@ -158,6 +179,115 @@ class Gone(Case):
     self.assertNotIn(stash, after)  # its commit is on no remote any more, and in no trunk
 
 
+class Moved(Case):
+  """What happens at the remote while it is asked, and branches there that no refspec writes here."""
+
+  def narrowed(self, *names):
+    for name in names:
+      self.pushed(name)
+    self.git("app", "remote", "set-branches", "origin", "main")
+
+  def test_a_push_to_the_trunk_meanwhile(self):
+    self.commit("app", "mine")
+    self.publish("app", "main")
+    self.between(lambda: self.onto("main"))
+    r = self.scan()
+    self.assertEqual((r["commit"], self.branch(r, "main")["astray"]), (0, ""))
+    self.assertEqual(r["origin"]["main"], sh(self.up, "git", "rev-parse", "main"))
+
+  def test_one_that_no_refspec_writes_and_that_moved_on(self):
+    self.narrowed("feature/x")
+    now = {n: self.onto(n) for n in ("develop", "feature/x")}
+    refs = self.git("app", "for-each-ref")
+    self.fetch()
+    r = self.scan()
+    self.assertEqual((r["commit"], self.branch(r)["commit"], self.git("app", "for-each-ref")), (0, 0, refs))
+    self.assertEqual({n: r["origin"][n] for n in now}, now)
+
+  def test_one_that_was_written_anew(self):
+    self.narrowed("feature/x")
+    self.onto("feature/x", "main")
+    self.fetch()
+    r = self.scan()
+    self.assertEqual((r["commit"], self.branch(r)["astray"]), (1, "origin has moved feature/x"))
+
+  def test_a_prune_takes_no_more_for_it(self):
+    self.narrowed("feature/x")
+    self.git("app", "config", "fetch.prune", "true")
+    self.onto("feature/x")
+    x, = self.fetch()["remotes"]
+    self.assertEqual((x["gone"], self.scan()["commit"]), ([], 0))
+    self.git("app", "rev-parse", X)
+
+  def test_a_commit_that_is_not_here_makes_nothing_safe(self):
+    self.narrowed("feature/x")
+    self.onto("feature/x")
+    self.onto("develop")
+    with mock.patch.object(act, "MOST", 0):
+      self.fetch()
+    r = self.scan()  # and it can be read
+    self.assertEqual((r["commit"], "develop" in r["origin"], self.branch(r)["astray"]), (1, False, "origin has moved feature/x"))
+
+  def test_so_many_at_a_time(self):
+    names = "feature/a", "feature/b", "feature/c"
+    self.narrowed(*names)
+    for name in names:
+      self.onto(name)
+    left = []
+    with mock.patch.object(act, "MOST", 2):
+      for _ in range(2):
+        self.fetch()
+        left.append(self.scan()["commit"])
+    self.assertEqual(left, [1, 0])
+
+  def test_a_fetch_that_fails_after_the_question(self):
+    self.fetch()
+    with open(remotes.cache_path()) as f:
+      was = f.read()
+    real = act._run
+    with mock.patch.object(act, "_run", lambda d, args, *rest: ("", "", "no") if "--refmap=" in args else real(d, args, *rest)):
+      got = act.fetch(self.scan(), threading.Event())
+    self.assertEqual((got["ok"], got["remotes"][0]["heads"], got["remotes"][0]["error"]), (False, None, "no"))
+    remotes.keep(got)
+    with open(remotes.cache_path()) as f:
+      self.assertEqual(f.read(), was)
+
+
+class Guards(Case):
+  def test_a_branch_whose_upstream_is_gone_is_not_new(self):
+    self.git("app", "branch", "feature/x", "main")
+    self.publish("app", "feature/x")
+    self.git("app", "branch", "-q", "-u", "origin/feature/x", "feature/x")
+    self.gone()
+    self.fetch()
+    self.assertFalse(self.branch(self.scan())["fresh"])
+
+  def test_two_worktrees_on_what_is_gone_name_each_other(self):
+    oid = self.pushed()
+    for name in "ab":
+      self.git("app", "worktree", "add", "-q", "--detach", "../" + name, oid)
+    self.git("app", "branch", "-D", "feature/x")
+    self.gone()
+    self.fetch()
+    self.assertEqual({t["name"]: t["twin"] for t in self.scan()["trees"] if t["name"] != "app"}, {"a": "b", "b": "a"})
+
+  def test_answers_kept_at_the_same_time(self):
+    got, real = self.fetch(), remotes._load
+
+    def load(*args):
+      out = real(*args)
+      time.sleep(.05)  # for the others to read the same
+      return out
+
+    with mock.patch.object(remotes, "_load", load):
+      threads = [threading.Thread(target=remotes.keep, args=(dict(got, path="/code/%d" % n),)) for n in range(3)]
+      for t in threads:
+        t.start()
+      for t in threads:
+        t.join()
+    self.assertEqual(len(remotes.known(14)), 4)
+
+
 class Tags(Case):
   def tagged(self, *args):
     """Two commits on a branch that is not pushed, the tag on the second one is."""
@@ -198,6 +328,23 @@ class Tags(Case):
     self.assertEqual(self.scan()["commit"], 0)
 
 
+  def test_too_many_of_them_count_for_nothing(self):
+    self.tagged()
+    self.git("app", "tag", "v0", "feature/x~1")
+    sh(self.up, "git", "fetch", "-q", os.path.join(self.at, "app"), "refs/tags/v0:refs/tags/v0")
+    self.fetch()
+    for most, commits in ((2, 0), (1, 2)):
+      with mock.patch.object(repos, "TAGS", most):
+        self.assertEqual(self.scan()["commit"], commits)
+
+  def test_they_expire(self):
+    self.tagged()
+    self.fetch()
+    now = time.time()
+    with mock.patch.object(remotes.time, "time", lambda: now + 3 * 86400):
+      self.assertEqual((self.scan(14)["commit"], self.scan(2)["commit"]), (0, 2))
+
+
 class Kept(Case):
   """When an answer counts."""
 
@@ -225,9 +372,17 @@ class Kept(Case):
     got["repos"][path]["origin"] = dict(e, seal=remotes._seal(path, "origin", e))
     self.put(got)
 
-  def test_for_as_long_as_the_setting_says(self):
-    self.aged(3 * 86400)
-    self.assertEqual((self.scan(14)["commit"], self.scan(2)["commit"]), (1, 0))
+  def test_what_is_gone_stays_gone(self):
+    for days in (3, 400):
+      self.aged(days * 86400)
+      self.assertEqual((self.scan(14)["commit"], self.scan(2)["commit"]), (1, 1), days)
+    # also when another repo is fetched, and then without what no longer counts
+    e, path = self.file()["repos"], os.path.join(self.at, "app")
+    remotes.keep({"path": "/code/b", "remotes": [dict(e[path]["origin"], name="origin", at=time.time())]})
+    self.assertEqual((self.scan()["commit"], self.file()["repos"][path]["origin"]["heads"]), (1, {}))
+    self.git("app", "update-ref", "-d", X)  # the ref here has moved
+    self.git("app", "update-ref", X, "main")
+    self.assertEqual(self.branch(self.scan())["astray"], "")
 
   def test_not_from_the_future(self):
     self.aged(-3600)
@@ -309,6 +464,9 @@ class Off(unittest.TestCase):
   def test_renamed_by_the_refspec(self):
     refs = {"refs/remotes/up/x-a": "1"}
     self.assertEqual(self.off(refs, {"x/a": "1"}, ("+refs/heads/x/*:refs/remotes/up/x-*",)), {})
+
+  def test_its_head_is_no_branch(self):
+    self.assertEqual(self.off({"refs/remotes/origin/tip": "1"}, {}, ("+HEAD:refs/remotes/origin/tip",)), {})
 
   def test_a_remote_whose_name_starts_with_this_one(self):
     self.assertEqual(self.off({"refs/remotes/origin/two/a": "1"}, {}, ("+refs/heads/main:refs/remotes/origin/main",), ("origin", "origin/two")), {})

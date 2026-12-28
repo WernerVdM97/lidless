@@ -13,7 +13,7 @@ jira_url=https://jira.example.com
 | `depth` | `4` | how many folders deep |
 | `skip` | empty | folder names never to look in, on top of `node_modules`, `.cache` and `.Trash` |
 | `emails` | empty | other addresses you commit with; the `user.email` git uses in each repo is always yours |
-| `stale_days` | `14` | after how many days without a fetch a repo counts as stale, and for how many days what a remote said at a [fetch](cli.md#fetch-all) counts |
+| `stale_days` | `14` | after how many days without a fetch a repo counts as stale, and for how many days the tags a remote had at a [fetch](cli.md#fetch-all) make commits safe |
 | `refresh` | `0` | seconds between automatic looks; `0` waits for <kbd>Ctrl</kbd> <kbd>r</kbd> |
 | `github` | `1` | ask GitHub through `gh` |
 | `tier` | `auto` | `nerd`, `plain`, or `auto`: plain under 63 columns |
