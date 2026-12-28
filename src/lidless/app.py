@@ -15,12 +15,13 @@ import sys
 import threading
 import time
 
-from . import deck, github, glyphs, landed, palette, repos, term, views
+from . import act, deck, github, glyphs, landed, palette, popup, remotes, report, repos, term, views
 
 KEYS = "ABCDEFGHIJKLMNOPRSTUVWXYZ"  # without Q, which quits
 # seconds in which a Tab after a click is the other half of a double tap, as a phone sends it, and a click after one that
 # changed the view the other half of a double click
 TWICE = .4
+UNREAD = .5  # seconds in which results that have just come up close on nothing: the key was meant for what was there before
 REST = .15  # seconds a selection has to hold still before git is asked about it
 
 
@@ -92,6 +93,7 @@ class State:
     self.message = ""
     # want: what the footer drawn needs, (key, ts, bases) of `repos.fork`. bases: {key: its answer}, of this scan
     self.want, self.bases = None, {}
+    self.box = None  # over the view: a popup.Ask, Busy or Done, which gets every key and click
 
   def repo_at(self, path):
     return next((r for r in self.repos if r["path"] == path), None)
@@ -216,6 +218,9 @@ class App:
     self._turned = None  # the last click that changed the view: (where, when), until a key follows
     # the look the bases belong to, whether git is being asked, and since when what has been wanted
     self.looks, self.asking, self.resting = 0, False, (None, 0)
+    # fetching: the act.job, its thread, what came of each repo, the names by path, and since when the box is there
+    self.job, self.fetcher, self.told, self.names, self.boxed = None, None, [], {}, None
+    self.stopped = 0  # when the hint was tapped
 
   # threads
   def start(self, fresh=False):
@@ -233,8 +238,8 @@ class App:
     try:
       found = repos.discover(self.roots, self.conf.number("depth"), self.conf.items("skip"))
       post("found", [(f.path, f.name) for f in found])
-      emails, rs = self.conf.items("emails"), []
-      for _, r in repos.each(lambda f: repos.scan(f, emails), found):
+      emails, rs, said = self.conf.items("emails"), [], remotes.known(self.s.stale)
+      for _, r in repos.each(lambda f: repos.scan(f, emails, said.get(f.path)), found):
         rs.append(repos.snapshot(r))
         post("scanned", r)
       both = Answers(rs, self._known(rs) if self.use_github else {}, landed.known(rs))
@@ -302,6 +307,73 @@ class App:
       for r in rs:
         if r["path"] not in done:
           both.take(post, both.proofs, r["path"], {})
+
+  # fetching
+  def ask_fetch(self):
+    """Open the question. What there is to ask is read off the drawing thread, until then there is no yes to it."""
+    s = self.s
+    box = popup.Ask("fetch all", "Fetch all repos?", ["looking at what to ask"], None, ready=False)
+    self._show(box)
+    threading.Thread(target=self._plan, args=(box, [repos.snapshot(r) for r in s.repos]), daemon=True).start()
+
+  def _show(self, box):
+    self.s.box, self.s.pointed, self.boxed = box, None, None  # when it was drawn first
+
+  def _plan(self, box, rs):
+    try:
+      plans = act.plans(rs)
+      self._post(None, "planned", box, report.question(plans, [r for r, what in plans if not what["left_out"]]))
+    except Exception as e:
+      self._post(None, "planned", box, popup.Done("nothing was fetched", ["%s: %s" % (type(e).__name__, e)]))
+
+  def _planned(self, box, question):
+    if self.s.box is box:  # else it was answered with a no
+      self._show(question)
+
+  def _fetch(self, rs):
+    """After a yes, and only then."""
+    self.job, self.told, self.names = act.job(), [], {r["path"]: r["name"] for r in rs}
+    self._show(popup.Busy("fetching", len(rs)))
+    self.fetcher = threading.Thread(target=self._fetching, args=(self.job, rs), daemon=True)
+    self.fetcher.start()
+
+  def _fetching(self, job, rs):
+    by, error = {r["path"]: r for r in rs}, ""
+
+    def tell(answer):
+      remotes.keep(answer)
+      self._post(None, "told", report.Told(by[answer["path"]], answer))
+
+    try:
+      act.fetch_all(rs, tell, job)
+    except Exception as e:
+      error = "%s: %s" % (type(e).__name__, e)
+    finally:
+      self._post(None, "fetched", error)
+
+  def _told(self, told):
+    self.told.append(told)
+    self.s.box.done += 1
+    self.s.box.failed += bool(told.failed or told.left_out)
+
+  def _fetched(self, error):
+    self._show(report.results(self.told, error))
+    self.job = None
+    self.start()
+
+  def _stop(self):
+    """The first time what waits is dropped, the second time what runs is ended too."""
+    if not self.s.box.stopping:
+      self.s.box.stopping = True
+      self.job.stop.set()
+    else:  # it waits for git to go
+      threading.Thread(target=self.job.end, daemon=True).start()
+
+  def end(self):
+    """For every way out: takes git with it, and gives the log a moment to say what was cut short."""
+    act.end()
+    if self.fetcher:
+      self.fetcher.join(1)
 
   def pump(self):
     while True:
@@ -398,6 +470,8 @@ class App:
   def handle(self, ev):
     """False when it is time to quit."""
     s = self.s
+    if s.box:
+      return self._answer_box(ev)
     if ev[0] in ("click", "hover"):
       # an earlier event may have opened another view, whose places nobody has seen yet
       act = self.frame.at(ev[2], ev[1]) if self.drawn == (s.view, s.open) else None
@@ -434,6 +508,37 @@ class App:
       return self._key(ev[1])
     return ev[0] != "eof"
 
+  def _answer_box(self, ev):
+    """What is under a box gets nothing of this. False when it is time to quit."""
+    s, box = self.s, self.s.box
+    if ev in (("key", "ctrl-c"), ("eof",)):
+      return False
+    if ev[0] == "hover":
+      s.pointed = self.frame.at(ev[2], ev[1]) if self.boxed else None
+    if ev[0] == "click":
+      self._tap = None, time.monotonic()
+    elif ev[0] == "key":
+      tap, self._tap = self._tap, None
+      if ev[1] == "tab" and tap and time.monotonic() - tap[1] < TWICE:
+        return True  # the other half of a double tap
+    if isinstance(box, popup.Ask):
+      said = popup.answer(box, ev)
+      if said:
+        self._fetch(box.action)
+      elif said is False:
+        self._show(None)
+    elif isinstance(box, popup.Busy):
+      if ev in (("key", "esc"), ("key", "q")):
+        self._stop()
+      elif ev[0] == "click" and self.boxed and self.frame.at(ev[2], ev[1]) == ("stop",) and time.monotonic() - self.stopped > TWICE:
+        self.stopped = time.monotonic()
+        self._stop()
+    elif popup.closes(ev) and self.boxed and time.monotonic() - self.boxed > UNREAD:
+      self._show(None)
+      if ev == ("key", "ctrl-f"):
+        self.ask_fetch()
+    return True
+
   def _click(self, act):
     s = self.s
     if act[0] == "url":
@@ -450,6 +555,8 @@ class App:
       self._copy_path(act[1])
     elif act[0] == "lazygit":
       self.open_lazygit(act[1] if len(act) > 1 else None)  # the one at the top of a page names none
+    elif act[0] == "fetch-all":
+      self.ask_fetch()
     elif act[0] == "help":
       s.view, s.under, s.help_top = "help", s.view, 0
     elif act[0] == "back":
@@ -490,7 +597,9 @@ class App:
       return k != "esc"
     scrolls = {"up": -1, "k": -1, "down": 1, "j": 1, "pgup": -s.help_page, "pgdn": s.help_page,
                "home": -10 ** 6, "g": -10 ** 6, "end": 10 ** 6, "G": 10 ** 6}
-    if s.view == "help" and k in scrolls:
+    if k == "ctrl-f":
+      self.ask_fetch()
+    elif s.view == "help" and k in scrolls:
       s.scroll_help(scrolls[k])
     elif k == "?" or s.view == "help":
       self._click(("back",) if s.view == "help" else ("help",))
@@ -577,8 +686,21 @@ class App:
     self.s.now = time.time()
     self.s.g = glyphs.Glyphs(glyphs.tier(self.s.tier, w))
     self.frame, self.drawn = views.draw(self.s, w, h), (self.s.view, self.s.open)
+    if self.s.box:
+      self._draw_box(self.s.box)
     self._wonder()
     return self.frame
+
+  def _draw_box(self, box):
+    s = self.s
+    self.boxed = self.boxed or time.monotonic()
+    if isinstance(box, popup.Ask):
+      popup.draw_ask(self.frame, box, s.pointed)
+    elif isinstance(box, popup.Busy):
+      box.running = [self.names[p] for p in self.job.running()]
+      popup.draw_busy(self.frame, box, s.now, s.g.tier)
+    else:
+      popup.draw_done(self.frame, box.title, box.lines, s.pointed, box.more, box.bad)
 
   def patience(self):
     """Seconds until the screen has to change by itself, or swarmdeck is to be asked again."""
@@ -590,6 +712,8 @@ class App:
       if time.time() - s.seen >= every:
         self.start()
       again = min(again, every)
+    if isinstance(s.box, popup.Busy):
+      return popup.FRAME_S if s.g.tier == "nerd" else 1  # the ring, or which repos it is at
     key, since = self.resting
     if key and not self.asking and key not in s.bases:
       again = min(again, max(.01, since + REST - time.monotonic()))
@@ -607,7 +731,10 @@ def run(app):
       return 129  # the terminal is gone
     raise
   finally:
-    app.deck.stop()
+    try:
+      app.end()
+    finally:
+      app.deck.stop()
 
 
 def _loop(app):

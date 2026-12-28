@@ -23,8 +23,9 @@ CLOSE = ("close", "ok", "fg", "surface_2", "surface_3")
 
 
 class Ask:
-  def __init__(self, title, question, notes, action):
+  def __init__(self, title, question, notes, action, ready=True):
     self.title, self.question, self.notes, self.action = title, question, list(notes), action
+    self.ready = ready  # else it is still being worked out what to ask, and there is no yes
     self.box, self.tiles = None, {}  # (x0, y0, x1, y1) as last drawn
 
 
@@ -87,7 +88,14 @@ def _wrap(text, n):
   return lines + [line] if line else lines
 
 
-def _fit(items, n):
+class Done:
+  """lines: the first ones are the last to go. more: what is said of those that do not fit, bad: whether something went
+  wrong or was lost, None for whenever there are lines."""
+  def __init__(self, title, lines=(), more="not shown", bad=None):
+    self.title, self.lines, self.more, self.bad = title, list(lines), more, bool(lines) if bad is None else bad
+
+
+def _fit(items, n, more="not shown"):
   """The lines of as many whole items as fit in n, the last saying how many do not."""
   whole = [line for item in items for line in item]
   if len(whole) <= n:
@@ -96,7 +104,7 @@ def _fit(items, n):
   while shown < len(items) and len(out) + len(items[shown]) < n:
     out += items[shown]
     shown += 1
-  return out + ["+%d more not shown" % (len(items) - shown)]
+  return out + ["+%d more %s" % (len(items) - shown, more)]
 
 
 # the question ------------------------------------------------------------
@@ -124,7 +132,7 @@ def draw_ask(c, ask, pointed=None):
   if ty + th <= y + h - 1 and 2 * tw + PAD <= w - 2:
     left = x + (w - 2 * tw - PAD) // 2
     for tile, tx in ((YES, left), (NO, left + tw + PAD)):
-      if tile is NO or seen and tw >= len(YES[1]):
+      if tile is NO or ask.ready and seen and tw >= len(YES[1]):
         ask.tiles[tile[0]] = _tile(c, tx, ty, tw, th, tile, pointed)
 
 
@@ -181,7 +189,7 @@ def draw_busy(c, state, now, tier=None):
   part = min(1, state.done / state.total) if state.total else 0
   count = "%d/%d" % (state.done, state.total)
   failed = "%d failed" % state.failed if state.failed else ""
-  hint = "stopping after the running ones" if state.stopping else "esc stops after the running ones"
+  hint = "stopping, esc ends them now" if state.stopping else "esc stops after the running ones"
   n = min(RING[1], c.h - 8)
   burns = (tier or pick("auto", c.w)) == "nerd" and n >= RING[0] and c.w >= 2 * n + 8
   w = min(c.w - 2, max(2 * n + 8, 46) if burns else 46)
@@ -196,8 +204,7 @@ def draw_busy(c, state, now, tier=None):
 
   said = [(count, {"bold": True})] + ([("  " + failed, {"fg": "red"})] if failed else [])
   rows = [said, [(_running(state.running, room), {"fg": "fg_mute"})],
-          [(cut(hint, room), {"fg": "orange" if state.stopping else "fg_mute", "italic": True,
-                              "act": None if state.stopping else ("stop",)})]]
+          [(cut(hint, room), {"fg": "orange" if state.stopping else "fg_mute", "italic": True, "act": ("stop",)})]]
   if burns:
     t = math.floor(now / FRAME_S) * FRAME_S
     _ring(c, y + 2, x + (w - 2 * n) // 2, n, part, t)
@@ -216,17 +223,17 @@ def draw_busy(c, state, now, tier=None):
 
 
 # what came of it ---------------------------------------------------------
-def draw_done(c, title, lines, pointed=None):
+def draw_done(c, title, lines, pointed=None, more="not shown", bad=None):
   widest = min(DONE_W, c.w - 2)
   room = max(1, widest - 2 - 2 * PAD)
   tall = c.h >= TALL
   th = 3 if tall else 1
   gap = [""] if tall else []
   free = c.h - 2 - th - (4 if tall else 0) - 1
-  body = _fit([[cut(t, room)] for t in lines], max(1, free)) if lines else []
+  body = [cut(t, room) for t in _fit([_wrap(t, room) for t in lines], max(1, free), more)] if lines else []
   said = gap + [(cut(title, room), "fg", True)] + (gap if body else []) + [(t, "fg", False) for t in body] + gap
   inner = max([TILE_W] + [cells(line[0]) for line in said if line])
-  x, y, w, h = _frame(c, min(inner + 2 * PAD + 2, widest), len(said) + th + 2 + bool(tall), "red" if lines else "green")
+  x, y, w, h = _frame(c, min(inner + 2 * PAD + 2, widest), len(said) + th + 2 + bool(tall), "red" if (lines if bad is None else bad) else "green")
   for r, line in enumerate(said[:max(0, h - 2)], y + 1):
     if line:
       c.put(r, x + 1 + PAD, cut(line[0], w - 2 - PAD), line[1], bold=line[2])

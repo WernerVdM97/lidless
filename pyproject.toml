@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "lidless"
 dynamic = ["version"]
-description = "A read-only dashboard of the git work that exists only on this machine."
+description = "A dashboard of the git work that exists only on this machine."
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.9"

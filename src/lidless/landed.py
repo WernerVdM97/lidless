@@ -390,9 +390,9 @@ def prove(path, tips, bases, nos=None):
                 set() if nos is None else nos)
 
 
-def prove_stashes(path, stashes, bases, nos=None, remote=None):
+def prove_stashes(path, stashes, bases, nos=None, remote=None, there=("--remotes",)):
   """The same for stashes, [(oid, [parents])]: every part that is not empty must be on the one base. remote:
-  all the remote bases there are, when `bases` is not all of them."""
+  all the remote bases there are, when `bases` is not all of them. there: as the repo has it."""
   def real(stash):
     oid, parents = stash
     if len(parents) not in (2, 3):
@@ -403,7 +403,7 @@ def prove_stashes(path, stashes, bases, nos=None, remote=None):
     return list(parents)
 
   found = _each(real, [(oid, tuple(parents)) for oid, parents in stashes])
-  unheld = _each(lambda head: _unheld(path, head, "--remotes"), list({p[0] for p in found.values()}))
+  unheld = _each(lambda head: _unheld(path, head, *there), list({p[0] for p in found.values()}))
   # commits on no remote may be held by the stash alone, so they have to be on a remote base themselves
   alone = [head for head, only in unheld.items() if only]
   remote = [b for b in bases if not b[2]] if remote is None else remote
@@ -608,6 +608,8 @@ class _Kept:
       c = _merge(data.get(self.path), _mem.get(self.path))
     self.c = c if c and self.depth is not None and c["depth"] == self.depth else {"bases": None, "answers": {}}
     self.refs = _refs(self.common) if stashed else None
+    if self.refs and r["there"] != ["--remotes"]:
+      self.refs = _seal(self.refs, r["there"])
     self.stashes = _stash_ids(self.common) if stashed else []
     local = sorted([b["name"], b["oid"]] for b in r["branches"]
                    if b["name"] in _TRUNKS or r["origin"].get(b["name"], 0) == r["origin"].get("HEAD"))  # or the default
@@ -746,7 +748,7 @@ def _look(r):
       proven = prove(kept.path, ids, ask, nos)
     else:
       log = _log(kept.path) if log is None else log
-      proven = prove_stashes(kept.path, [s for s in log if s[0] in ids], ask, nos, [b for b in found if not b[2]])
+      proven = prove_stashes(kept.path, [s for s in log if s[0] in ids], ask, nos, [b for b in found if not b[2]], r["there"])
     said = {(oid, b): ("", "") for oid, b in nos}
     said.update({(oid, b): (p["kind"], p["commit"]) for oid, p in proven.items() for b in ask if (b[0], b[2]) == (p["base"], p["local"])})
     have.update(said)

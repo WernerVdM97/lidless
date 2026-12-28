@@ -249,7 +249,7 @@ class Keymap(Case):
   def setUp(self):
     super().setUp()
     self.done = []
-    for name in ("browse", "copy", "start", "open_lazygit"):
+    for name in ("browse", "copy", "start", "open_lazygit", "ask_fetch"):
       p = mock.patch.object(self.app, name, lambda *a, _n=name, **k: self.done.append(_n))
       p.start()
       self.addCleanup(p.stop)

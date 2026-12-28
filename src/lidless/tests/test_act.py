@@ -542,7 +542,7 @@ class Failing(Case):
     self.assertIsNone(self.scan("new")["fetched"])
     got = self.fetch("new")  # the prune makes packed-refs
     self.assertEqual((got["ok"], len(got["remotes"][0]["gone"])), (False, 1))
-    self.assertGreater(time.time() - self.scan("new")["fetched"], 4000)
+    self.assertIsNone(self.scan("new")["fetched"])  # and not 1970
 
   def test_a_prune_and_a_rejected_branch(self):
     self.app()

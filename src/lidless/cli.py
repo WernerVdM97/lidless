@@ -6,7 +6,7 @@ import subprocess
 import sys
 import traceback
 
-from . import __version__, config, github, glyphs, landed, palette, repos, views
+from . import __version__, config, github, glyphs, landed, palette, remotes, repos, views
 
 USAGE = """usage: lidless [DIR...]             the dashboard; a list when the output is not a terminal
        lidless ls [--all] [--json] [DIR...]
@@ -14,7 +14,8 @@ USAGE = """usage: lidless [DIR...]             the dashboard; a list when the ou
        lidless doctor
 
 Shows which git repos under DIR hold work that exists only on this machine.
-Without DIR: the `roots` setting, else the current folder. Never writes to a repo, never fetches.
+Without DIR: the `roots` setting, else the current folder. Never touches your branches or files.
+The dashboard fetches when you ask it to and say yes, ls and check never do.
 
   --depth N          how many folders deep to look (4)
   --no-github        do not ask GitHub
@@ -83,7 +84,7 @@ def prove(r):
 
 def look(where, conf, use_github, others=False):
   """Every repo, once. What git can prove goes first, GitHub is asked only when it could still change the answer."""
-  rs = repos.load(where, conf.number("depth"), conf.items("emails"), conf.items("skip"))
+  rs = repos.load(where, conf.number("depth"), conf.items("emails"), conf.items("skip"), remotes.known(conf.number("stale_days", 1)))
   proofs = {r["path"]: got for r, got in repos.each(prove, rs, 4)}
   landed.save()
   # others' commits on a detached worktree never change the verdict, only the count of them

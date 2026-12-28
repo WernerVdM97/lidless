@@ -16,7 +16,7 @@ from urllib.parse import quote
 
 from . import config, repos
 from .canvas import Canvas
-from .glyphs import cells, clean, cut, spinner
+from .glyphs import NARROW, cells, clean, cut, spinner
 
 DAY = 86400
 HEAVY = 500 << 20
@@ -260,11 +260,16 @@ def totals(s, c, y):
            ("ok", here, "landed here", "green"),
            ("bad", t("fail"), "failing", "red"), ("pr", sum(len(r["mine"]) for r in s.repos), "your PR", "blue"),
            ("commit", t("other"), "not yours", "fg_mute")]
+  # about the whole wall, so here and not among the buttons of the footer
+  words = " fetch all "
+  end = c.w - 1 - len(words) if c.w >= NARROW else c.w
+  # beside the totals it would cost a phone the stashes; above them it is on the left, far from the cross
+  c.put(*(y, end) if c.w >= NARROW else (y - 1, 1), words, bg="surface_3" if s.pointed == ("fetch-all",) else "surface_2", bold=True, act=("fetch-all",))
   x = 1
   for i, (icon, n, word, colour) in enumerate(p for p in parts if p[1]):
     word = word if word in ("to clear", "landed here", "failing", "not yours") else many(n, word, word + "es" if word == "stash" else None).split(" ", 1)[1]
     icon = s.g[icon] + " " if s.g[icon] and s.g[icon] != "PR" else ""
-    if x + cells(icon) + len(str(n)) + 1 + len(word) > c.w - 1:
+    if x + cells(icon) + len(str(n)) + 1 + len(word) > end - 1:
       break
     x = c.put(y, x, icon, colour)
     x = c.put(y, x, n, bold=word != "not yours", italic=word == "not yours", fg="fg_mute" if word == "not yours" else "fg")
@@ -373,7 +378,7 @@ def standing(b, w):
 
 def keeping(r, b, w):
   """The footer line of a tag or another ref: that only it holds the commits, and what puts them on a branch, to
-  be pushed as any other. A pushed tag would not do: git keeps no note of the tags a remote has."""
+  be pushed as any other. A pushed tag would do only until the answer of the remote is too old: git keeps no note of the tags one has."""
   it = "it" if b["commit"] == 1 else "them"
   what = "only %s holds %s" % (("the tag " if b["kind"] == "tag" else "refs/") + b["name"], it)
   if not r["remotes"]:
@@ -454,6 +459,8 @@ def about(s, r, b, w):
   elif look(b) == "proving":
     here = [[(checked(g, b), {"fg": "red_soft"})]]
   lines = [state or (None if b["held"] else [(g("ok", "in sync"), {"fg": "green"})])] + here
+  if b["astray"]:
+    lines.append([(b["astray"], {"fg": "orange" if b["commit"] + b["other"] else "fg_mute"})])
   lines += keeping(r, b, w) if b["letter"] == "T" else saving(r, b, w) or standing(b, w)
   if b["doing"]:
     lines += stopped(g, b, w)
@@ -480,7 +487,7 @@ def about(s, r, b, w):
     links.append((g("ticket", t[0]), {"fg": "blue", "link": t[1]}))
   if b["kind"] == "branch":
     links.append((g("link", "remote"), {"fg": "blue", "link": branch_url(r, b)}) if b["up"] and r["web"] else
-                 ("" if b["up"] else "no upstream", dim))
+                 ("" if b["up"] or b["astray"] else "no upstream", dim))
   lines.append(links)
   if look(b) == "proving":
     for parts in filter(None, lines):
@@ -1038,9 +1045,9 @@ KEYMAP = (("a-z", "open that repo", "wall"),
           ("y", "copy the path", "repo"),
           ("esc left h backspace", "back; Esc unpins", "repo"),
           ("click", "pin, again opens", ""),
+          ("ctrl-f", "fetch all repos", ""),
           ("ctrl-r", "look again", ""),
-          ("ctrl-g", "open lazygit", ""),
-          ("?", "help", ""),
+          ("ctrl-g ?", "open lazygit, help", ""),
           ("q ctrl-c", "quit", ""),
           ("down up j k pgup pgdn home end g G wheel", "scroll; others close", "help"))
 WHERE = {"wall": "on the wall", "repo": "in a repo", "": "on both", "help": "in the help"}

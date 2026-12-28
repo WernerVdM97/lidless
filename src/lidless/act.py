@@ -10,11 +10,12 @@ The answer for one repo, see `fetch`:
   path ok        ok only when every remote that was asked has answered
   left_out       why nothing was asked, or ""
   skipped        [(remote, why)] of the remotes that were not asked, while others were
-  remotes        [name url ok error gone moved lost heads tags], url without what may be a password in it
+  remotes        [name url ok error gone moved lost heads tags at sign off], url without what may be a password in it
                  gone: [(ref, oid)] of the remote branches that prune took away
                  moved: [(ref, old oid)] of those whose old tip is not in the new one
                  lost: those of gone and moved with commits that no ref here holds any more
                  heads, tags: {name: oid} the remote has now, tags peeled, None when it did not say
+                 at, sign, off: with these, see `remotes.py`, which keeps them
 """
 import os
 import re
@@ -42,6 +43,8 @@ CONFIG = ("gc.auto=0", "maintenance.auto=false", "fetch.writeCommitGraph=false",
           "credential.interactive=false", "core.fsmonitor=false")
 # these know no -o
 PLAIN = {"plink", "putty", "tortoiseplink", "simple"}
+MIRROR = "+refs/*:refs/*"
+KINDS = ("submodule", "mirror", "no remote", "unreadable", "other")
 LATE = "stopped before it was asked"
 STOPPED = "stopped before it was done"
 
@@ -133,6 +136,33 @@ def _refs(p):
   return [row.split(" ") for row in rows if row]
 
 
+def _source(specs, ref):
+  """The ref of the remote that these refspecs write to this remote branch, "" for none."""
+  for spec in specs:
+    src, _, dst = spec.lstrip("+").partition(":")
+    head, star, tail = dst.partition("*")
+    if not star and dst == ref:
+      return src
+    if star and len(ref) >= len(head + tail) and ref.startswith(head) and ref.endswith(tail):
+      return src.replace("*", ref[len(head):len(ref) - len(tail)], 1)
+  return ""
+
+
+def _off(refs, todo, names, heads):
+  """{ref: [oid here, oid the remote has or ""]} of the remote branches of this remote that are not what it has. One that
+  no refspec writes any more is taken for the branch of its name, one that stands for no branch was not asked about."""
+  out, prefix = {}, OURS + todo["name"] + "/"
+  for ref, oid in refs.items():
+    source = _source(todo["refspecs"], ref)
+    if not source and ref.startswith(prefix) and not any(len(n) > len(todo["name"]) and ref.startswith(OURS + n + "/") for n in names):
+      source = "refs/heads/" + ref[len(prefix):]
+    if source and source != "HEAD" and not source.startswith("refs/"):
+      source = "refs/heads/" + source
+    if source.startswith("refs/heads/") and heads.get(source[len("refs/heads/"):], "") != oid:
+      out[ref] = [oid, heads.get(source[len("refs/heads/"):], "")]
+  return out
+
+
 def _itself(p, common, url):
   """Does this address lead to the clone it stands in, or to a worktree of it? Then a fetch would make remote
   branches of the user's own, and work that is only here would look safe."""
@@ -157,16 +187,18 @@ def _link(common):
 
 
 def plan(r):
-  """What `fetch` will ask: {left_out, skipped, remotes: [{name url host refspecs raw}], conf, common}. raw is the
-  address as git has it, not for the screen."""
-  out = {"left_out": "", "skipped": [], "remotes": []}
+  """What `fetch` will ask: {left_out, kind, skipped, remotes: [{name url host refspecs raw}], conf, common, names}. raw is
+  the address as git has it, not for the screen. kind: in a word why it is left out, one of KINDS."""
+  out = {"left_out": "", "kind": "other", "skipped": [], "remotes": []}
   if r["error"] or r["nested"]:
+    out["kind"] = "unreadable" if r["error"] else "submodule"
     out["left_out"] = "it could not be read: " + r["error"] if r["error"] else "it is a submodule"
     return out
   p = r["path"]
   conf = out["conf"] = _config(p)
   common = out["common"] = os.path.join(p, _git(p, "rev-parse", "--git-common-dir").rstrip("\n"))
   names = [k[len("remote."):-len(".url")] for k in conf if k.startswith("remote.") and k.endswith(".url") and len(k) > len("remote..url")]
+  out["names"] = names
   link = names and _link(common)
   if link:
     out["left_out"] = glyphs.clean("%s is a link that leads out of %s" % (link, OURS))
@@ -194,6 +226,7 @@ def plan(r):
     out["skipped"].append((name, glyphs.clean(why)))
   if not out["remotes"]:
     out["left_out"] = "; ".join("%s %s" % (glyphs.clean(n), why) for n, why in out["skipped"]) or "it has no remote"
+    out["kind"] = "no remote" if not names else "mirror" if any(_true(conf, "remote.%s.mirror" % n) or MIRROR in conf.get("remote.%s.fetch" % n, []) for n in names) else "other"
     return out
   version = re.search(r"(\d+)\.(\d+)\S*", _git(p, "version"))
   if version and (int(version[1]), int(version[2])) < (2, 29):  # --no-write-fetch-head
@@ -266,6 +299,10 @@ def _stop(some, grace):
       some = [p for p in some if p.poll() is None or _signal(p.pid, 0)]
 
 
+def over():
+  return _over.is_set()
+
+
 def end():
   """For when lidless quits: stops every fetch that runs, within 3 seconds, and lets nothing new start."""
   with _lock:
@@ -279,12 +316,18 @@ class _Job:
   the others, then ATONCE. The hosts know nothing of each other, so one that hangs holds up only its own."""
   def __init__(self, stop):
     self.stop, self.ended = stop, False
+    self.now = {}  # {path: how many of its remotes are being asked}, in the order they began
     self.change, self.opens, self.busy = threading.Condition(), {}, {}
 
   def dropped(self):
     return self.stop.is_set() or _over.is_set()
 
-  def take(self, host):
+  def running(self):
+    """The paths of the repos that are being asked."""
+    with self.change:
+      return list(self.now)
+
+  def take(self, host, path=""):
     """Waits for a turn. False when it was stopped meanwhile."""
     with self.change:
       while not self.dropped():
@@ -294,12 +337,16 @@ class _Job:
           self.opens[host] = now + ALONE if host else now  # a folder asks nobody for a yes
         if first or self.opens[host] <= now and self.busy[host] < ATONCE:
           self.busy[host] = self.busy.get(host, 0) + 1
+          self.now[path] = self.now.get(path, 0) + 1
           return True
         self.change.wait(0.2)  # nobody tells of a stop
     return False
 
-  def done(self, host):
+  def done(self, host, path=""):
     with self.change:
+      self.now[path] -= 1
+      if not self.now[path]:
+        del self.now[path]
       self.busy[host] -= 1
       self.opens[host] = 0
       self.change.notify_all()
@@ -419,14 +466,16 @@ def _remote(p, what, todo, job):
   out["moved"] = sorted((ref, oid) for ref, oid in before.items() if after.get(ref, oid) != oid and (oid[:40], after[ref][:40]) not in forward)
   out["lost"] = _lost(p, what["common"], sorted(out["gone"] + out["moved"]))
   if out["ok"]:
+    at = time.time()
     listed, _, error = _run(p, options + ["ls-remote", "--heads", "--tags", "--", todo["name"]], env, until, job, todo["raw"])
     if not error:
       out["heads"], out["tags"] = _answer(listed)
+      out.update(at=at, sign=repos.sign(todo["raw"]), off=_off(after, todo, what["names"], out["heads"]))
   return out
 
 
 def _result(todo, error=""):
-  return {"name": todo["name"], "url": todo["url"], "ok": False, "error": error, "gone": [], "moved": [], "lost": [], "heads": None, "tags": None}
+  return {"name": todo["name"], "url": todo["url"], "ok": False, "error": error, "gone": [], "moved": [], "lost": [], "heads": None, "tags": None, "at": 0, "sign": "", "off": {}}
 
 
 def _keep_age(common, heard):
@@ -455,13 +504,13 @@ def _fetch(r, what, job):
     return out
   for todo in what["remotes"]:
     got = _result(todo, LATE)
-    if job.take(todo["host"]):
+    if job.take(todo["host"], r["path"]):
       try:
         got = _remote(r["path"], what, todo, job)
       except Exception as e:  # the other remotes have their own turn
         got = _result(todo, STOPPED if _over.is_set() else _said(e))
       finally:
-        job.done(todo["host"])
+        job.done(todo["host"], r["path"])
     out["remotes"].append(got)
   out["ok"] = all(x["ok"] for x in out["remotes"])  # one that is silent is enough: what it has is not known
   if out["ok"]:
@@ -492,9 +541,41 @@ def fetch(r, stop):
   return _safely(r, lambda r: _fetch(r, plan(r), _Job(stop)))
 
 
+def job():
+  """For `fetch_all`: its `stop` is the event, `running` tells which repos are being asked and `end` stops them now."""
+  return _Job(threading.Event())
+
+
+def plans(rs):
+  """[(repo, plan)] in the same order, also for one that could not be planned."""
+  def one(i):
+    try:
+      return plan(rs[i])
+    except Exception as e:
+      return {"left_out": "it could not be read: " + _said(e), "kind": "unreadable", "skipped": [], "remotes": []}
+
+  got = dict(repos.each(one, range(len(rs)), ATONCE))
+  return [(r, got[i]) for i, r in enumerate(rs)]
+
+
+def yours(r, tips):
+  """Those of these (ref, oid) of `lost` that lead to a commit by an address of the user which no ref holds. In doubt
+  they are all theirs, as where git knows no address."""
+  if not tips or not r["me"]:
+    return list(tips)
+  try:
+    said = _git(r["path"], "log", "--ignore-missing", "--format=%H%x00%P%x00%ae", *(oid for _, oid in tips), "--not", "--all", "--")
+  except repos.GitError:
+    return list(tips)
+  rows = [line.split("\0") for line in said.split("\n") if line]
+  graph, by = {oid: parents.split() for oid, parents, _ in rows}, {oid: who.lower() for oid, _, who in rows}
+  return [(ref, oid) for ref, oid in tips if oid not in graph or any(by[x] in r["me"] for x in repos._reach(graph, oid))]
+
+
 def fetch_all(rs, tell, stop):
-  """`tell(answer)` for each repo, from this thread. They take turns by host, see _Job. When `tell` raises, all is stopped."""
-  rs, job = list(rs), _Job(stop)
+  """`tell(answer)` for each repo, from this thread. They take turns by host, see _Job. When `tell` raises, all is stopped.
+  stop: as with `fetch`, or the `job()` that tells what runs and can end it."""
+  rs, job = list(rs), stop if isinstance(stop, _Job) else _Job(stop)
   try:
     plans = dict(repos.each(lambda i: _safely(rs[i], _planned, job), range(len(rs)), ATONCE))
     for i in range(len(rs)):

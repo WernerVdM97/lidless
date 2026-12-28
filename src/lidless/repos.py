@@ -1,4 +1,4 @@
-"""Finds git repos and reads what they hold. Never writes, never fetches.
+"""Finds git repos and reads what they hold. Never writes, never fetches: `act.py` does, when asked to.
 
 The verdict rests on this file, so two rules. Whatever cannot be read is an error on the repo,
 never a clean repo. And the user's git config must not be able to hide work: status and log
@@ -14,11 +14,13 @@ worktrees lie about. The dict `scan` fills:
   remotes remote                      how many are set up, and whether one was ever heard from
   origin home default                 {branch: tip} of origin (or the first remote), as of the last fetch, that remote's
                                       name and its default branch
+  there                               what is on a remote, for rev-list after --not: the remote branches, and where the
+                                      remotes have been asked, less what they lack and with their tags
   keepers                             the git folders whose refs may count, none when there are no such refs
   commit edit new merge n             what is only on this machine, merge counts the checkouts with a merge
                                       not committed; n adds those and the stashes that have not landed
   other                               commits on no remote by somebody else, or merges git made alone
-  behind fetched                      as of the last fetch, which lidless never does itself
+  behind fetched                      as of the last fetch
   shallow                             history is cut off, so nothing is said of where a branch forked
   ignored                             [(bytes, path)], None until `sizes` has run
   ci prs mine fail                    from github.py
@@ -39,6 +41,7 @@ from collections import Counter, namedtuple
 from . import glyphs
 
 TIMEOUT = 60
+MANY = .5  # the share of remote branches gone for each one left, from which the others are named instead
 # git shrugs these off with exit status 0, but they mean that something was not read
 _ALARMS = ("could not open directory", "ignoring broken ref", "ignoring ref with broken name", "unable to access")
 # they would point every command at one repo when lidless runs from a git hook
@@ -358,7 +361,7 @@ def _quoted(path):
 def _written(r, revs):
   """For rev-list: what of revs is on no remote and may be yours. Without a remote every one is yours to lose."""
   me = ["--fixed-strings", "--regexp-ignore-case"] + ["--author=<%s>" % e for e in r["me"]] if r["remote"] and r["me"] else []
-  return me + list(revs) + ["--not", "--remotes"]
+  return me + list(revs) + ["--not"] + r["there"]
 
 
 def _solved(r, revs):
@@ -372,7 +375,7 @@ def unpushed(r, *revs):
   """(yours, other) commits on no remote."""
   if not revs:
     return 0, 0
-  every = int(git(r["path"], "rev-list", "--count", *revs, "--not", "--remotes"))
+  every = int(git(r["path"], "rev-list", "--count", *revs, "--not", *r["there"]))
   if not every or not r["remote"] or not r["me"]:
     return every, 0
   own = int(git(r["path"], "rev-list", "--count", "--no-merges", *_written(r, revs)))
@@ -388,11 +391,57 @@ def _yours(r, revs):
   return set(git(r["path"], "rev-list", "--no-merges", *_written(r, revs)).split()) | _solved(r, revs)
 
 
+def sign(url):
+  """A hash of an address, which may hold a password."""
+  return hashlib.sha256(os.fsencode(url)).hexdigest()
+
+
+def address(p, remote):
+  return maybe(p, "remote", "get-url", "--", remote).split("\n")[0]
+
+
+def _astray(ref, off):
+  if not ref:
+    return ""
+  remote, _, has = off[ref]
+  name = ref[len("refs/remotes/"):]
+  name = name[len(remote) + 1:] if name.startswith(remote + "/") else name
+  return "%s has moved %s" % (remote, name) if has else "%s no longer has %s" % (remote, name)
+
+
+def _heard(r, refs, links, said):
+  """Count with what the remotes said, see `remotes.py`: leaves in r["there"] what is on a remote. Gives the remote
+  branches here that are not as it has them, {ref: (remote, the commit it has now or "" where that is not here, the same
+  also where it is not)}. One that has changed here since is newer than the answer, by a push for one, and counts as it is."""
+  p, off, more = r["path"], {}, set()
+  for name, e in said.items():
+    more.update(e["tags"].values())
+    off.update((ref, (name, has)) for ref, (was, has) in e["off"].items() if refs.get(ref) == was)
+  off.update({ref: off[to] for ref, to in links.items() if to in off})
+  tips = {has for _, has in off.values() if has}
+  more |= tips
+  out, here = set(), set()
+  kept = {oid for ref, oid in refs.items() if ref.startswith("refs/remotes/") and ref not in off}
+  asked = more - kept | {refs[ref] for ref in off}
+  if asked:
+    try:  # what the tags add to the branches, and what the branches that are gone had to themselves
+      out = set(git(p, "rev-list", "--ignore-missing", "--stdin", input="".join(o + "\n" for o in sorted(asked) + ["^" + o for o in sorted(kept)]).encode()).split())
+      if tips:
+        here = tips & set(git(p, "cat-file", "--batch-check=%(objectname)", input="".join(o + "\n" for o in sorted(tips)).encode()).split())
+    except GitError:  # then no tag counts, and no branch that is gone
+      out, here, more = {refs[ref] for ref in off}, set(), set()
+    without = sorted(ref for ref in off if refs[ref] in out)
+    # git holds every remote branch against every name left out, so with many it gets the ids of the others
+    there = sorted(kept) if len(without) > MANY * len(kept) else ["--exclude=" + ref[len("refs/remotes/"):] for ref in without] + ["--remotes"]
+    r["there"] = there + sorted(more & out)
+  return {ref: (name, has if has in here else "", has) for ref, (name, has) in off.items()}
+
+
 def new_repo(path, error="", name="", nested=False):
   return {"path": path, "name": name or os.path.basename(path), "nested": nested, "key": "", "owner": "", "repo": "", "host": "", "web": "",
           "branches": [], "trees": [], "tags": [], "stashes": [], "bricks": [], "commit": 0, "edit": 0, "new": 0, "merge": 0, "n": 0, "other": 0,
           "behind": 0, "fetched": None, "shallow": False, "remotes": 0, "remote": False, "me": [], "ignored": None, "origin": {}, "ci": {}, "prs": 0, "mine": [],
-          "home": "", "default": "", "keepers": [], "fail": 0, "wall": None, "face": None, "error": error}
+          "home": "", "default": "", "there": ["--remotes"], "keepers": [], "fail": 0, "wall": None, "face": None, "error": error}
 
 
 def _item(kind, name, **k):
@@ -409,10 +458,11 @@ def _item(kind, name, **k):
          # a worktree and what lies in it: its folder in .git/worktrees, "" for the main one. keeps: commits its own refs hold,
          # keep: of one whose files are out of sight, the id to put on a branch next
          "folder": "", "keeps": 0, "keep": "",
+         # astray: a remote that no longer has the branch, in words
          # a worktree: the ids its commits are counted from, the main checkout, `worktree lock`, and without a branch
          # the remote or local branch, else the tag, else the second worktree that holds its commit, who wrote what
          # nothing holds, and that GitHub had no proof
-         "tips": [], "main": False, "locked": False, "upon": "", "local": "", "tag": "", "twin": "", "by": "", "unproven": False}
+         "tips": [], "main": False, "astray": "", "locked": False, "upon": "", "local": "", "tag": "", "twin": "", "by": "", "unproven": False}
   out.update(k)
   return out
 
@@ -600,8 +650,9 @@ def detached(t):
   return t["kind"] == "tree" and bool(t["path"] and t["oid"]) and not t["branch"]
 
 
-def holders(p, oid, remotes, default):
-  """(remote branch, local branch) that hold a commit, "" for none; of several the most telling one."""
+def holders(p, oid, remotes, default, off=()):
+  """(remote branch, local branch) that hold a commit, "" for none; of several the most telling one. off: the remote
+  branches that are not what the remote has."""
   best = {}
   fmt = "%(objectname)%00%(refname)%00%(symref)"
   for line in git(p, "for-each-ref", "--contains", oid, "--format=" + fmt, "refs/heads", "refs/remotes").split("\n"):
@@ -613,7 +664,7 @@ def holders(p, oid, remotes, default):
     if kind == "remotes":
       remote = max((x for x in remotes if name.startswith(x + "/")), key=len, default=name.partition("/")[0])
       branch = name[len(remote) + 1:]
-    if symref or kind == "remotes" and branch == "HEAD":
+    if symref or ref in off or kind == "remotes" and branch == "HEAD":
       continue
     rank = tip != oid, branch != default and branch not in TRUNK, branch != default, name
     best[kind] = min(rank, best.get(kind, rank))
@@ -638,14 +689,14 @@ def _reach(graph, start):
   return seen
 
 
-def _twins(p, trees):
+def _twins(r):
   """Name a second worktree on the commit or above it, for those whose commit nothing else holds. One with
   something unfinished will not stay where it is, so it is none."""
-  trees = [t for t in trees if detached(t) and not t["doing"]]
+  p, trees = r["path"], [t for t in r["trees"] if detached(t) and not t["doing"]]
   alone = [t for t in trees if not (t["upon"] or t["local"] or t["tag"])]
   if not alone or len(trees) < 2:
     return
-  lines = git(p, "log", "--format=%H %P", *_revs(t["oid"] for t in trees), "--not", "--branches", "--remotes", "--").split("\n")
+  lines = git(p, "log", "--format=%H %P", *_revs(t["oid"] for t in trees), "--not", "--branches", *r["there"], "--").split("\n")
   graph = {oid: parents for oid, *parents in map(str.split, filter(None, lines))}
   below = {t["path"]: _reach(graph, t["oid"]) for t in trees}
   for t in alone:
@@ -725,19 +776,20 @@ def _fresh(r, common, remotes, had):
         b["under"] += [t["name"]] if b["oid"] not in off else []
 
 
-def author(p, oid):
+def author(r, oid):
   """Who wrote most of the commits on no remote."""
-  names = Counter(git(p, "log", "--format=%an", oid, "--not", "--remotes", "--").rstrip("\n").split("\n")).most_common()
+  names = Counter(git(r["path"], "log", "--format=%an", oid, "--not", *r["there"], "--").rstrip("\n").split("\n")).most_common()
   more = len(names) - 1
   return glyphs.clean(names[0][0]) + (" and %s" % ("1 other" if more == 1 else "%d others" % more) if more else "")
 
 
-def scan(found, emails=()):
-  """Everything git knows about one clone. An error ends up in the dict, with what was read so far."""
+def scan(found, emails=(), said=None):
+  """Everything git knows about one clone. An error ends up in the dict, with what was read so far. said: what its
+  remotes answered, {remote: answer} from `remotes.known`."""
   r = new_repo(*found)
   if not found.error:
     try:
-      _scan(r, emails)
+      _scan(r, emails, said or {})
     except Exception as e:  # whatever it was, this repo has not been read
       r["error"] = r["error"] or (str(e) if isinstance(e, GitError) else "%s: %s" % (type(e).__name__, e))
   keep(r)
@@ -745,7 +797,7 @@ def scan(found, emails=()):
   return r
 
 
-def _scan(r, emails):
+def _scan(r, emails, said):
   p = r["path"]
   git(p, "rev-parse", "--git-dir")  # says why when git refuses the repo altogether
   bare = maybe(p, "config", "--type=bool", "core.bare") == "true"
@@ -753,13 +805,23 @@ def _scan(r, emails):
   r["remotes"] = len(remotes)
   origin = r["home"] = "origin" if "origin" in remotes or not remotes else remotes[0]
   if remotes:
-    r["host"], r["owner"], r["repo"] = web(maybe(p, "remote", "get-url", origin))
+    at = address(p, origin)
+    r["host"], r["owner"], r["repo"] = web(at)
     r["web"] = "https://%s/%s/%s" % (r["host"], r["owner"], r["repo"]) if r["host"] else ""
-  refs = {ref: oid for oid, _, ref in (line.partition(" ") for line in git(p, "for-each-ref", "--format=%(objectname) %(refname)").split("\n"))}
+  rows = [line.split(" ") for line in git(p, "for-each-ref", "--format=%(objectname) %(refname) %(symref)").split("\n") if line]
+  refs = {ref: oid for oid, ref, _ in rows}
   r["remote"] = any(ref.startswith("refs/remotes/") for ref in refs)
   prefix = "refs/remotes/%s/" % origin
   r["origin"] = {ref[len(prefix):]: oid for ref, oid in refs.items() if ref.startswith(prefix)}
   default = r["default"] = maybe(p, "symbolic-ref", "--quiet", prefix + "HEAD")[len(prefix):]
+  said = {name: e for name, e in said.items() if name in remotes and sign(at if name == origin else address(p, name)) == e["sign"]}
+  off = _heard(r, refs, {ref: to for _, ref, to in rows if to}, said) if said else {}
+  for ref in off:
+    if ref.startswith(prefix):
+      if off[ref][1]:
+        r["origin"][ref[len(prefix):]] = off[ref][1]
+      else:
+        del r["origin"][ref[len(prefix):]]
   where = [p]
   if maybe(p, "config", "--type=bool", "extensions.worktreeConfig") == "true":  # each may have its own
     where += [w for w in re.findall(r"^worktree (.+)$", maybe(p, "worktree", "list", "--porcelain"), re.M)[1:] if os.path.isdir(w)]
@@ -769,8 +831,9 @@ def _scan(r, emails):
 
   merged = set()
   for base in ("HEAD", "develop", "dev"):
-    if maybe(p, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/" + base):
-      merged |= set(git(p, "for-each-ref", "refs/heads", "--merged", "refs/remotes/origin/" + base, "--format=%(refname)").split())
+    at = off.get("refs/remotes/origin/" + base, ("", "refs/remotes/origin/" + base))[1]
+    if at and maybe(p, "rev-parse", "--verify", "--quiet", at):
+      merged |= set(git(p, "for-each-ref", "refs/heads", "--merged", at, "--format=%(refname)").split())
   fmt = "%00".join("%%(%s)" % f for f in ("refname", "objectname", "upstream", "upstream:track", "committerdate:unix", "worktreepath", "contents:subject"))
   had = set()  # branches whose remote has, or had, more than they do
   for line in git(p, "for-each-ref", "refs/heads", "--format=" + fmt).split("\n"):
@@ -778,13 +841,17 @@ def _scan(r, emails):
       continue
     ref, oid, up, track, ts, tree, subject = line.split("\0")
     name = ref[len("refs/heads/"):]
-    if up in ("refs/remotes/%s/%s" % (m, name) for m in remotes) and ("gone" in track or "behind" in track):
+    if up in ("refs/remotes/%s/%s" % (m, name) for m in remotes) and ("gone" in track or "behind" in track or up in off):
       had.add(name)
+    away = next((x for x in [up] + ["refs/remotes/%s/%s" % (m, name) for m in remotes] if x in off), "")
+    level = "ahead" not in track and up not in off
+    if up in off and not off[up][2]:
+      track = "gone"
     up = up.startswith("refs/remotes/") and "gone" not in track  # a branch may also track a local one
-    own, other = (0, 0) if up and "ahead" not in track else unpushed(r, oid)
+    own, other = (0, 0) if up and level else unpushed(r, oid)
     behind = re.search(r"behind (\d+)", track)
     r["branches"].append(_item("branch", name, letter=letter(name), oid=oid, up=up, ts=int(ts or 0), subject=subject,
-                               behind=int(behind[1]) if behind else 0, commit=own, other=other,
+                               behind=int(behind[1]) if behind else 0, commit=own, other=other, astray=_astray(away, off),
                                tree="" if bare and tree == p else tree,  # a bare clone's HEAD is no checkout
                                # checked out means in use, or only just made
                                clear=ref in merged and not trunk(r, name) and not own + other and (not tree or bare and tree == p)))
@@ -846,11 +913,11 @@ def _scan(r, emails):
               tips=loose + ([oid] if oid and not branch else []), locked="locked" in kv, folder=folder,
               main=os.path.basename(d) == "base" if bare else i == 0, **state)
     if detached(t) and not t["doing"]:
-      t["upon"], t["local"] = holders(p, oid, remotes, default)
+      t["upon"], t["local"] = holders(p, oid, remotes, default, off)
       if not t["upon"] and not t["local"]:
         t["tag"] = tag_on(p, oid)
       if other and not (t["upon"] or t["local"] or t["tag"]):
-        t["by"] = author(p, oid)
+        t["by"] = author(r, oid)
     r["trees"].append(t)
     for b in r["branches"]:
       if b["name"] == branch:
@@ -873,7 +940,7 @@ def _scan(r, emails):
     except GitError as e:
       _cannot(r, e)
 
-  _twins(p, r["trees"])
+  _twins(r)
   r["shallow"] = _there(os.path.join(common, "shallow"))
   _fresh(r, common, remotes, had)
   for b in r["branches"]:
@@ -955,11 +1022,11 @@ def tagged(r, safe=()):
   # most often it holds none, however many tags there are
   yours = _yours(whose, revs) if git(p, "rev-list", "--count", *_written(whose, revs)).strip() != "0" else set()
   if safe and apart != APART:  # what counted on the branch counts on a tag
-    yours |= set(git(p, "rev-list", *_revs(safe), *rest, "--not", "--remotes").split())
+    yours |= set(git(p, "rev-list", *_revs(safe), *rest, "--not", *r["there"]).split())
     revs, apart = refs(APART), APART
   if not yours:
     return []
-  lines = git(p, "log", "--date-order", "--format=%H%x00%P%x00%ct%x00%s", *revs, "--not", "--remotes").rstrip("\n").split("\n")
+  lines = git(p, "log", "--date-order", "--format=%H%x00%P%x00%ct%x00%s", *revs, "--not", *r["there"]).rstrip("\n").split("\n")
   log = {oid: rest for oid, *rest in (line.split("\0") for line in lines)}
   graph = {oid: parents.split() for oid, (parents, _, _) in log.items()}
   age = {ref: n for n, ref in enumerate(git(p, "for-each-ref", "--sort=creatordate", "--format=%(refname)").split())}
@@ -993,8 +1060,10 @@ def _fetched(common, dirs):
     return max(times) if times else None
 
   # a fresh clone has heard from its remote too, but writes no FETCH_HEAD
-  return (newest(os.path.join(d, "FETCH_HEAD") for d in dirs)
-          or newest(os.path.join(common, f) for f in ("refs/remotes/origin/HEAD", "packed-refs")))
+  heard = newest(os.path.join(d, "FETCH_HEAD") for d in dirs)
+  if heard is not None and heard <= 1:  # act.py made it for a first try that failed
+    return None
+  return heard or newest(os.path.join(common, f) for f in ("refs/remotes/origin/HEAD", "packed-refs"))
 
 
 def tips(r):
@@ -1169,5 +1238,5 @@ def order(rs):
                 key=lambda r: (-bool(r["error"]), -r["n"], r["name"].lower()))
 
 
-def load(roots, depth=4, emails=(), skip=()):
-  return order([r for _, r in each(lambda f: scan(f, emails), discover(roots, depth, skip))])
+def load(roots, depth=4, emails=(), skip=(), said=None):
+  return order([r for _, r in each(lambda f: scan(f, emails, (said or {}).get(f.path)), discover(roots, depth, skip))])

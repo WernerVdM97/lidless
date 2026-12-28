@@ -1,0 +1,102 @@
+"""What the remotes said when they were last fetched, kept in ~/.cache/lidless/remotes.json (600).
+
+git's own remote branches do not tell which tags a remote has, nor that a branch is gone from it unless `fetch.prune` is
+set. `act.py` asks a remote for both after every fetch, and `repos.scan` counts with the answer. One for a repo and remote:
+
+  at sign       when it was asked, and a hash of the address it was asked at
+  heads tags    {name: oid} it had then, tags peeled
+  off           {ref: [oid here, oid it has or ""]} of the remote branches here that are not what the remote has
+
+Nothing here runs git but `seen`.
+"""
+import hashlib
+import json
+import os
+import re
+import tempfile
+import threading
+import time
+
+from . import github, repos
+
+SHAPE = 1  # of the file: a new number drops the old answers
+KEEP_S = 30 * 86400
+DAY = 86400
+_ID = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?\Z")
+_lock = threading.Lock()
+
+
+def cache_path():
+  return os.path.join(os.path.dirname(github.cache_path()), "remotes.json")
+
+
+def _seal(*what):
+  """Over an answer and where it belongs: one that was damaged, edited or moved is dropped."""
+  return hashlib.sha256(json.dumps(what, sort_keys=True).encode()).hexdigest()
+
+
+def _names(d):
+  return isinstance(d, dict) and all(isinstance(oid, str) and _ID.match(oid) for oid in d.values())
+
+
+def _sound(path, name, e):
+  try:
+    return (type(e["at"]) in (int, float) and isinstance(e["sign"], str) and _names(e["heads"]) and _names(e["tags"])
+            and all(ref.startswith("refs/remotes/") and _ID.match(was) and (has == "" or _ID.match(has)) for ref, (was, has) in e["off"].items())
+            and e["seal"] == _seal(path, name, {k: v for k, v in e.items() if k != "seal"}))
+  except (KeyError, TypeError, ValueError, AttributeError):
+    return False
+
+
+def _load(keep):
+  """{path: {remote: answer}} of the sound ones not older than keep, and not from later than now."""
+  try:
+    with open(cache_path(), encoding="ascii") as f:
+      got = json.load(f)
+    stored = got["repos"].items() if got["shape"] == SHAPE else ()
+  except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+    return {}
+  now, out = time.time(), {}
+  for path, by in stored:
+    for name, e in by.items() if isinstance(by, dict) else ():
+      if _sound(path, name, e) and 0 <= now - e["at"] < keep:
+        out.setdefault(path, {})[name] = e
+  return out
+
+
+def known(days):
+  """What `repos.scan` counts with: the answers of the last so many days."""
+  return _load(days * DAY)
+
+
+def keep(answer):
+  """Add what `act.fetch` got from the remotes of one repo. Without a place to write, it is only not kept."""
+  new = {x["name"]: {k: x[k] for k in ("at", "sign", "heads", "tags", "off")} for x in answer["remotes"] if x["heads"] is not None}
+  if not new:
+    return
+  path, tmp = answer["path"], None
+  for name, e in new.items():
+    e["seal"] = _seal(path, name, dict(e))
+  with _lock:
+    data = _load(KEEP_S)
+    data.setdefault(path, {}).update(new)
+    try:
+      os.makedirs(os.path.dirname(cache_path()), mode=0o700, exist_ok=True)
+      fd, tmp = tempfile.mkstemp(prefix="remotes.", dir=os.path.dirname(cache_path()))  # 600, a name of its own
+      with os.fdopen(fd, "w", encoding="ascii") as f:
+        json.dump({"shape": SHAPE, "repos": data}, f)
+      os.replace(tmp, cache_path())
+    except OSError:
+      try:
+        os.remove(tmp or "")
+      except OSError:
+        pass
+
+
+def seen(r, now):
+  """{branch: oid} that the home remote of a repo had when it was asked in the last 24 hours, at the address it has
+  now. {} when nobody knows."""
+  e = _load(KEEP_S).get(r["path"], {}).get(r["home"])
+  if not e or not 0 <= now - e["at"] < DAY or repos.sign(repos.address(r["path"], r["home"])) != e["sign"]:
+    return {}
+  return e["heads"]

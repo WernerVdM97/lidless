@@ -68,7 +68,7 @@ Open pull requests and their checks, on the branch they belong to. Every link cl
 
 ### 🙈 Hands off
 
-It never writes to a repo and never fetches. If it cannot read one, it will not call you safe.
+It fetches when you say yes, and never touches your branches or files. If it cannot read a repo, it will not call you safe.
 
 </td>
 </tr>
@@ -98,7 +98,7 @@ Reading the script first, the dev channel, uninstalling: [docs/install.md](docs/
 | `lidless ls` | the same as a list, or `--json` |
 | `lidless check` | one line and an exit status, for scripts |
 
-In the dashboard: <kbd>A</kbd> to <kbd>Z</kbd> open a repo, <kbd>↑</kbd> <kbd>↓</kbd> move, <kbd>Enter</kbd> the web page, <kbd>y</kbd> copy the path, <kbd>Ctrl</kbd> <kbd>r</kbd> look again, <kbd>Ctrl</kbd> <kbd>g</kbd> lazygit, <kbd>?</kbd> help, <kbd>q</kbd> quit. The mouse works everywhere: a click pins an item in the footer, a second one opens it, and the footer has buttons for a phone.
+In the dashboard: <kbd>A</kbd> to <kbd>Z</kbd> open a repo, <kbd>↑</kbd> <kbd>↓</kbd> move, <kbd>Enter</kbd> the web page, <kbd>y</kbd> copy the path, <kbd>Ctrl</kbd> <kbd>r</kbd> look again, <kbd>Ctrl</kbd> <kbd>f</kbd> fetch all repos, <kbd>Ctrl</kbd> <kbd>g</kbd> lazygit, <kbd>?</kbd> help, <kbd>q</kbd> quit. The mouse works everywhere: a click pins an item in the footer, a second one opens it, and the footer has buttons for a phone.
 
 <table>
 <tr>
@@ -118,7 +118,7 @@ In the dashboard: <kbd>A</kbd> to <kbd>Z</kbd> open a repo, <kbd>↑</kbd> <kbd>
 </p>
 
 > [!NOTE]
-> "Pushed" means as of the last fetch, because lidless does not fetch. Files that git ignores are listed with their size, but never count as work. More of what it can and cannot see: [docs/architecture.md](docs/architecture.md#what-counts).
+> "Pushed" means as of the last fetch, and lidless fetches only when you ask it to: <kbd>Ctrl</kbd> <kbd>f</kbd>, then yes. Files that git ignores are listed with their size, but never count as work. More of what it can and cannot see: [docs/architecture.md](docs/architecture.md#what-counts).
 
 ## Works with
 

@@ -66,6 +66,7 @@ One line per repo that needs attention; `--all` adds the clean ones. After the n
 | <kbd>Tab</kbd> <kbd>Shift</kbd> <kbd>Tab</kbd> | next, previous repo | next, previous repo with work |
 | <kbd>y</kbd> | | copy the path |
 | <kbd>Ctrl</kbd> <kbd>r</kbd> | look again | look again |
+| <kbd>Ctrl</kbd> <kbd>f</kbd> | fetch all repos, after a question | fetch all repos, after a question |
 | <kbd>Ctrl</kbd> <kbd>g</kbd> | open lazygit for the repo or brick in the footer | open lazygit for the line in the footer |
 | <kbd>Esc</kbd> | drop the pin, without one quit | drop the pin, without one back to the wall; straight back: <kbd>←</kbd> <kbd>h</kbd> <kbd>Backspace</kbd> |
 | <kbd>?</kbd> | help | help |
@@ -87,6 +88,16 @@ Some phone clients send a <kbd>Tab</kbd> for a quick double tap. Within 0.4 seco
 
 In an old terminal that reports the mouse without SGR coordinates (mode 1006), clicks and the wheel work up to column and row 223, and hovering does nothing.
 
+## Fetch all
+
+<kbd>Ctrl</kbd> <kbd>f</kbd> on the wall, on a repo's page and in the help, or the button `fetch all` beside the totals of the wall (above them on a narrow screen), asks whether to fetch every repo that is listed. The question says how many that are and what is left out: submodules, mirrors, repos without a remote and those that could not be read. Only <kbd>y</kbd> or a click on `(y)es` fetches. lidless never fetches by itself, there is no setting for it, and `ls` and `check` never do.
+
+- What it changes: the remote branches in the repo (`origin/main`) follow the remote, and new tags come along. Your own branches and your files stay as they are. Where you have set `fetch.prune`, remote branches that are gone from the remote go here too. After a fetch, `git push --force-with-lease` without a value no longer protects commits of others that you have not looked at.
+- While it works, <kbd>Esc</kbd>, <kbd>q</kbd> or a click on the hint drops what still waits, and what runs ends by itself. The same again ends that too, within 3 seconds. <kbd>Ctrl</kbd> <kbd>c</kbd> quits, and takes the fetches with it.
+- The results name each remote that did not answer, and before those what was lost: the remote branches that went or were moved back while nothing else here held their commits, each with its last commit. Yours come one by one, those of others as a number. `git branch <name> <commit>` in that repo brings one back, as long as git has not cleaned up. All of it is in `~/.local/state/lidless/fetch.log`, the last 200 KB. Any key closes the results, once they have been there for half a second.
+
+What the remotes said then counts for `stale_days`, also for `ls` and `check` and without a network. A tag that the remote has makes its commits safe, and so all that lie below it. A branch that is still listed here but is gone from the remote does not make anything safe any more, and the footer says `origin no longer has feature/x`; for one that was moved, only what the remote has now counts. A remote branch that changed here after that fetch, by a push of yours for one, counts as it is. Without such an answer every remote branch counts as git has it.
+
 ## lazygit
 
 With [lazygit](https://github.com/jesseduffield/lazygit) installed, <kbd>Ctrl</kbd> <kbd>g</kbd>, or a button in the footer or at the top of a repo's page, opens it in the checkout of the item in the footer, else in the main checkout (in a bare repo the one named `base`, else the first). The dashboard looks again when it closes. lazygit is its own program: it can change the repo, and it fetches by itself unless its own setting `git.autoFetch` is off. `lidless doctor` says whether it is found.
@@ -107,7 +118,7 @@ Its second mark is the number of commits or files that are only here. Without an
 
 | Colour | Means |
 | --- | --- |
-| red | commits on no remote; the number counts them. For a tag or ref, and for a worktree that is gone, the footer has the command that puts them on a branch, to be pushed as any other. Pushing the tag alone saves them too, but git does not record which tags a remote has, so the brick stays |
+| red | commits on no remote; the number counts them. For a tag or ref, and for a worktree that is gone, the footer has the command that puts them on a branch, to be pushed as any other. Pushing the tag alone saves them too, but git does not record which tags a remote has: the brick stays until lidless has fetched |
 | muted red, marked `~` without a Nerd Font | commits still being checked for having landed. They count as red until then |
 | yellow | files or a merge that are not committed |
 | purple | stashes; the number counts those that have not landed. When all have, the brick is green with the mark of one to clear. On the repo's page each landed stash is green, and its footer names the proof. To drop several, start with the highest number: dropping one renumbers those above it |

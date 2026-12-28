@@ -140,6 +140,13 @@ class Question(unittest.TestCase):
     for word in ("fetch", "Fetch all 24 repos?", "one", "two"):
       self.assertIn(word, text(c))
 
+  def test_no_yes_before_it_is_known_what_to_ask(self):
+    a = popup.Ask("fetch", "Fetch all repos?", [], None, ready=False)
+    _, c = self.drawn(100, 30, a)
+    self.assertNotIn("(y)es", text(c))
+    self.assertIsNone(popup.answer(a, ("key", "y")))
+    self.assertIs(popup.answer(a, ("key", "n")), False)
+
   def test_the_pointer_lights_a_tile(self):
     for name in ("yes", "no"):
       a, c = self.drawn(100, 30)
@@ -161,8 +168,8 @@ class Working(unittest.TestCase):
         for word in ("fetching", "12/24", "2 failed", "app", "+", "esc stops after the running ones"):
           self.assertIn(word, said, (w, h, tier))
         said = text(self.drawn(w, h, busy(stopping=True, failed=0), tier=tier))
-        self.assertIn("stopping after the running ones", said)
-        self.assertNotIn("esc", said)
+        self.assertIn("stopping, esc ends them now", said)
+        self.assertNotIn("esc stops", said)
         self.assertNotIn("failed", said)
 
   def test_a_tap_on_the_hint_stops(self):
@@ -171,7 +178,7 @@ class Working(unittest.TestCase):
       y = next(i for i, line in enumerate(c.text()) if "esc stops" in line)
       x = c.text()[y].index("esc stops")
       self.assertEqual((c.at(y, x), c.at(y, x + 10)), (("stop",), ("stop",)), (w, h))
-      self.assertEqual(self.drawn(w, h, busy(stopping=True)).hits, [])  # once is enough
+      self.assertEqual({hit[3] for hit in self.drawn(w, h, busy(stopping=True)).hits}, {("stop",)})  # again, for a phone without Esc
 
   def test_a_narrow_or_low_screen_gets_a_bar_that_stands_still(self):
     for w, h, tier in ((50, 39, None), (40, 12, None), (100, 14, None), (148, 39, "plain")):
@@ -212,6 +219,23 @@ class Results(unittest.TestCase):
       self.assertIn("+%d more not shown" % (60 - shown), lines, (w, h))
       self.assertIn("0 fetched, 60 not", lines)
       self.assertEqual({a[0] for *_, a in c.hits}, {"close"}, (w, h))
+
+  def test_a_long_line_is_wrapped_and_not_cut(self):
+    line = "app: origin/feature/AB-123-login is gone, its last commit was 1a2b3c4d5e"
+    c = under(50, 39)
+    popup.draw_done(c, "1 fetched", [line])
+    self.assertIn(line, " ".join(" ".join(row.strip("\u2503 x") for row in c.text()).split()))
+
+  def test_where_the_rest_is(self):
+    c = under(148, 39)
+    popup.draw_done(c, "1 fetched", MANY, more="in the log")
+    self.assertRegex(text(c), r"\+\d+ more in the log")
+
+  def test_red_only_for_what_went_wrong(self):
+    for bad, want in ((None, "red"), (False, "green")):
+      c = under(100, 30)
+      popup.draw_done(c, "1 fetched", ["one"], bad=bad)
+      self.assertIn(want, {cell[1] for row in c.rows for cell in row})
 
   def test_any_key_or_click_closes(self):
     for event, closes in ((("key", "x"), True), (("key", "esc"), True), (("click", 0, 0), True), (("hover", 0, 0), False), (("wheel", 1), False)):
