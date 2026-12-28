@@ -102,7 +102,7 @@ What the remotes said then counts from there on, also for `ls` and `check` and w
 
 ## Clear
 
-<kbd>Ctrl</kbd> <kbd>x</kbd> on the wall, or a click on `to clear` in its totals, opens a page with the branches and stashes that have landed on a trunk of the remote, by repo; on a repo's page the key opens the same for that repo. You tick what may go, lidless asks, removes it with a backup, and lists what went.
+<kbd>Ctrl</kbd> <kbd>x</kbd> on the wall, or a click on `to clear` in its totals, or on `3 removed` when nothing is left to clear, opens a page with the branches and stashes that have landed on a trunk of the remote, by repo; on a repo's page the key opens the same for that repo. You tick what may go, lidless asks, removes it with a backup, and lists what went.
 
 | Key | On this page |
 | --- | --- |
@@ -115,21 +115,21 @@ What the remotes said then counts from there on, also for `ls` and `check` and w
 
 - What a line says: the name (of a stash its message), the proof and the age. `merged in #12`, `merged into origin/main` and `squashed into origin/main in 1a2b3c4` are exact. `weaker: every file reached origin/main` means that every version of its files was on the trunk at some time, but not the change as one: look at it first, <kbd>a</kbd> never ticks it. `nothing of its own, stands on origin/main` is a branch that was reset to the trunk.
 - Nothing is ticked beforehand. A tick belongs to the commit: when a branch moves, the tick goes.
-- The footer names the files that the branch added and dropped again and that no trunk ever had. No proof tells of those, and they go with the branch. The question names them again, and what rests on the weaker proof. Only <kbd>y</kbd> or a click on `(y)es` removes, and a <kbd>y</kbd> held down since before the question does not count.
-- Each item is checked again right before it goes. One that has moved, is checked out or is needed by a rebase, a worktree or another branch stays, and its line says why. In a repo where no fetch of the last 24 hours saw the trunk as it is here, nothing can go: its title says `fetch first`, and <kbd>Ctrl</kbd> <kbd>f</kbd> does that.
+- The footer names the files that the branch added and dropped again and that no trunk ever had. No proof tells of those, and they go with the branch. The question names them again, and what rests on the weaker proof by the look right before it, whatever the line said. Only <kbd>y</kbd> or a click on `(y)es` removes, and a <kbd>y</kbd> held down since before the question does not count: the box says `let go of y first`.
+- Each item is checked again right before it goes. One that has moved, is checked out or is needed by a rebase, a worktree or another branch stays, as does one whose proof has become weaker than the question said, and its line says why. In a repo where no fetch of the last 24 hours saw the trunk as it is here, nothing can go: its title says `fetch first`, and <kbd>Ctrl</kbd> <kbd>f</kbd> does that.
 - Never removed: worktrees (a line says how many are to clear too), branches with a checkout, trunks, new branches, anything with work that is not on the remote's trunk, and anything on the remote. Your files are not touched.
-- While it works, <kbd>Esc</kbd> stops after the item it is at. Quitting waits for that item too.
+- While it works, <kbd>Esc</kbd> stops after the item it is at. Quitting waits for that item too: when that takes a moment, a line on the normal screen says so, and <kbd>Ctrl</kbd> <kbd>c</kbd> ends the wait. After it lidless prints what stayed and why, and any command that is left to you.
 - It works without `gh` and with `--no-github`, by what git can prove. `ls` and `check` never remove anything.
 
-The backup of each is a ref below `refs/lidless/trash/` in the repo itself, so the commits stay, also those that only the reflog of the branch held. Below `REMOVED` the page lists them, also after a restart. They stay until you remove them: those older than 30 days get a tick box of their own, and going from there is for good. By hand, in the repo:
+The backup of each is a ref below `refs/lidless/trash/` in the repo itself, so the commits stay, also those that only the reflog of the branch held. Below `REMOVED` the page lists them, also after a restart. They stay until you remove them: those older than 30 days get a tick box of their own, and going from there is for good. The question names each of these, with the number of commits that only the reflog held; where the window has no room for that, it has no yes. By hand, in the repo:
 
 ```sh
 git for-each-ref refs/lidless/trash                                       # what is there
 git branch feature/x refs/lidless/trash/20270115-080000/branch/feature/x  # a branch back
-git stash store -m "my message" <the commit of the stash>                 # a stash back, on top of the list
+git stash store -m 'my message' <the commit of the stash>                 # a stash back, on top of the list
 ```
 
-A branch that <kbd>u</kbd> puts back has its settings again (its upstream, for one). By hand it has not: they are in `lidless/trash/20270115-080000.json` in the git folder, as is the message of a stash. A clone that you delete takes its backups along, and `git push --mirror` would publish them.
+A branch that <kbd>u</kbd> puts back has its settings again (its upstream, for one). By hand it has not: they are in `lidless/trash/20270115-080000.json` in the git folder, as is the message of a stash, for when the footer has no room for the command with it. A clone that you delete takes its backups along, and `git push --mirror` would publish them.
 
 ## lazygit
 

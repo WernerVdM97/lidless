@@ -1,4 +1,5 @@
 """The page that clears: what clean.py tells it, what may be ticked, what is handed over and the way back. Git runs only in throwaway repos."""
+import io
 import os
 import shutil
 import tempfile
@@ -72,12 +73,67 @@ class Dropped(Case):
     c.fetch("main")
     self.assertEqual(self.ask(), ["try.py"])
 
+  def test_the_settings_of_the_user_change_nothing(self):
+    c = self.c
+    c.g("checkout", "-qb", "side", "main")
+    self.file("merged away", "x\n")
+    c.g("checkout", "-q", "main")
+    self.file("other", "y\n")
+    c.g("checkout", "-q", "side")
+    c.g("merge", "-q", "--no-commit", "main")
+    c.g("rm", "-qf", "merged away")
+    c.g("commit", "-qm", "merge")
+    self.file("plain", "z\n")
+    self.drop("plain")
+    c.g("update-index", "--add", "--cacheinfo", "160000,%s,module" % c.rev("main"))
+    c.g("commit", "-qm", "a module")
+    c.g("rm", "-q", "--cached", "module")
+    c.g("commit", "-qm", "without it")
+    c.g("checkout", "-q", "--orphan", "lone")
+    c.g("rm", "-rqf", ".")
+    self.file("rooted", "r\n")
+    c.g("rm", "-q", "rooted")
+    c.g("commit", "-q", "--allow-empty", "-m", "drop")
+    c.g("checkout", "-qb", "accent", "main")
+    self.file("e\u0301t\u00e9", "both\n")
+    self.drop("e\u0301t\u00e9")
+    c.g("checkout", "-q", "main")
+    self.file("between", "or they would be the very same commits\n")
+    self.file("e\u0301t\u00e9", "both\n")
+    self.drop("e\u0301t\u00e9")
+    c.fetch("main")
+    want = {"side": ["merged away", "module", "plain"], "lone": ["rooted"], "accent": []}
+    for key, values in SETTINGS:
+      for value in values:
+        with self.subTest(key, value=value):
+          c.g("config", key, value)
+          try:
+            self.assertEqual({name: self.ask(name) for name in want}, want)
+          finally:
+            c.g("config", "--unset", key)
+    for name in ("LITERAL", "GLOB", "NOGLOB", "ICASE"):
+      with self.subTest(name), mock.patch.dict(os.environ, {"GIT_%s_PATHSPECS" % name: "1"}):
+        self.assertEqual({name: self.ask(name) for name in want}, want)
+
+  def test_without_a_trunk_it_cannot_be_told(self):
+    item = self.c.branch("topic")
+    for ref in self.c.refs("refs/remotes"):
+      self.c.g("update-ref", "--no-deref", "-d", ref)
+    with self.assertRaisesRegex(repos.GitError, "no trunk"):
+      clean.dropped(self.c.d, item)
+
   def test_what_cannot_be_read_is_an_error(self):
     item = self.c.branch("topic")
     with self.assertRaises(repos.GitError):
       clean.dropped("/nowhere", item)
     with self.assertRaises(repos.GitError):
       clean.dropped(self.c.d, dict(item, oid="1" * 40))
+
+
+SETTINGS = (("log.showRoot", ("false",)), ("log.diffMerges", ("off", "first-parent", "combined", "dense-combined", "remerge")), ("log.follow", ("true",)),
+            ("log.decorate", ("full",)), ("log.date", ("relative",)), ("log.abbrevCommit", ("true",)), ("diff.orderFile", ("/nowhere",)), ("diff.relative", ("true",)),
+            ("diff.ignoreSubmodules", ("all",)), ("diff.renames", ("copies",)), ("diff.noprefix", ("true",)), ("core.abbrev", ("5",)), ("core.quotePath", ("true", "false")),
+            ("core.precomposeUnicode", ("true", "false")), ("color.ui", ("always",)), ("format.pretty", ("oneline",)))
 
 
 class Told(Case):
@@ -104,6 +160,36 @@ class Told(Case):
     got = {i["name"]: i["why"] for i in clean.candidates([repos.scan(repos.Found(c.d))])}
     self.assertEqual(got.get("side"), "nothing of its own, stands on origin/main")
 
+  def test_a_reset_is_told_by_where_the_branch_is(self):
+    c = self.c
+    c.g("checkout", "-qb", "side", "main")
+    c.commit(90)
+    c.g("reset", "-q", "--hard", "origin/main")
+    r = repos.scan(repos.Found(c.d))
+    self.assertTrue(clean._reset(r, {"name": "side", "oid": c.rev("side")}, "origin/main"))
+    self.assertFalse(clean._reset(r, {"name": "side", "oid": c.rev("main~1")}, "origin/main"))  # moved without a word in the reflog
+
+  def test_how_many_commits_only_the_reflog_held(self):
+    c = self.c
+    c.g("checkout", "-qb", "side", "main")
+    for n in (90, 91, 92):
+      c.commit(n)
+    c.g("reset", "-q", "--hard", "origin/main")
+    c.g("checkout", "-q", "main")
+    self.goes(c.branch("topic"))
+    self.goes(c.branch("side"))
+    self.goes(c.stash(1))
+    count = lambda: {e["name"]: e["loose"] for e in clean.trash(c.d) if e["kind"] == "branch"}
+    self.assertEqual(count(), {"topic": 1, "side": 3})  # of side one ref holds all three
+    entries, before = [e for e in clean.trash(c.d) if e["name"] == "side"], c.held()
+    c.g("tag", "keep", entries[0]["refs"][1][1] + "~1")
+    self.assertEqual(count()["side"], 1)
+    c.g("tag", "-d", "keep")
+    self.assertTrue(clean.empty(c.d, entries, time.time() + 40 * clone.DAY)[0]["done"])
+    self.assertEqual(len(before - c.held()), 3)
+    with mock.patch.object(landed, "_git", side_effect=repos.GitError("odd")):
+      self.assertEqual(count(), {"topic": None})
+
   def test_when_the_rest_has_to_wait(self):
     say = lambda why, done=False: clean.halts({"item": {}, "done": done, "why": why, "undo": ""})
     self.assertTrue(say(clean._SWAPPED + "was put back on top"))
@@ -114,8 +200,8 @@ class Told(Case):
 A, B, C, D = ("%d" % n * 40 for n in range(1, 5))
 
 
-def gone(name, oid=A, age=60, kind="branch", folder="20270115-080000", message=""):
-  return {"repo": "/code/a", "folder": folder, "kind": kind, "name": name, "oid": oid, "at": NOW - age, "age": age, "message": message,
+def gone(name, oid=A, age=60, kind="branch", folder="20270115-080000", message="", loose=0):
+  return {"loose": loose, "repo": "/code/a", "folder": folder, "kind": kind, "name": name, "oid": oid, "at": NOW - age, "age": age, "message": message,
           "refs": [["refs/lidless/trash/%s/%s/%s" % (folder, kind, name), oid]]}
 
 
@@ -125,13 +211,13 @@ class Fake(test_app.Case):
   def setUp(self):
     super().setUp()
     self.later, self.scans, self.handed = Later(), [], []
-    self.weak, self.barred, self.no, self.files, self.trash = set(), {}, {}, {}, {}
+    self.weak, self.weaker, self.barred, self.no, self.files, self.trash = set(), set(), {}, {}, {}, {}
     self.result = {}
     do = lambda what: lambda path, items, *now: self.do(what, path, items)
     for p in [mock.patch("lidless.app.threading", self.later), mock.patch("lidless.repos.each", lambda fn, items, n=1: [(i, fn(i)) for i in items])] + [
         mock.patch.object(clean, name, fn) for name, fn in (
           ("candidates", self.candidates), ("barred", lambda path, now: self.barred.get(path, "")), ("trash", lambda path: list(self.trash.get(path, []))),
-          ("check", lambda path, item, now: self.no.get(item["name"], "")), ("dropped", lambda path, item: self.drop(item["name"])),
+          ("check", lambda path, item, now: (self.no.get(item["name"], ""), item["name"] not in self.weak | self.weaker)), ("dropped", lambda path, item: self.drop(item["name"])),
           ("remove", do("remove")), ("empty", do("empty")), ("restore", lambda path, e: self.do("restore", path, [e])[0]))]:
       p.start()
       self.addCleanup(p.stop)
@@ -268,6 +354,16 @@ class Ticks(Fake):
     self.click("tick-all")
     self.assertEqual(self.names(), ["x", "z"])
 
+  def test_all_with_one_ticked_already(self):
+    self.weak = {"y"}
+    for first, all_ in (("x", lambda: self.key("a")), ("y", lambda: self.key("a")), ("z", lambda: self.click("tick-all"))):
+      with self.subTest(first):
+        self.open()
+        self.click("item", "/code/a", "branch", first)
+        all_()
+        self.assertEqual(self.names(), sorted({"x", "z", first}))
+        self.key("esc")
+
   def test_it_belongs_to_the_item(self):
     self.open()
     self.key("a")
@@ -289,6 +385,28 @@ class Ticks(Fake):
     self.look()
     line, = self.s.page.chosen()
     self.assertEqual((line["item"]["name"], line["item"]["oid"]), ("stash@{0}", B))
+
+  def test_a_stash_with_one_commit_and_another_message_is_another(self):
+    def one(words):
+      r = repo("a", stashes=1)
+      r["stashes"][0].update(oid=A, subject=words)
+      return r
+    self.open(one("one"))
+    self.key("space")
+    self.load(one("one"))
+    self.look()
+    self.assertEqual(len(self.s.page.ticks), 1)
+    self.load(one("two"))
+    self.look()
+    self.assertEqual(self.s.page.ticks, {})
+
+  def test_a_commit_that_moved_is_no_longer_the_line(self):
+    self.open()
+    self.assertIn("merged into origin/main", self.said().partition("looking for files")[0][-60:])
+    self.load(repo("a", [branch("x", clear=True, oid=D)]))  # the lines are still those from before
+    self.key("space")
+    self.assertEqual(self.names(), [])
+    self.assertNotIn("looking for files", self.said())
 
   def test_a_proof_that_got_weaker_drops_it(self):
     self.open()
@@ -315,6 +433,19 @@ class Ticks(Fake):
     self.send("done")
     self.app._look()
     self.run_it("_looking")
+
+  def test_a_click_meant_for_another_page(self):
+    self.load(repo("a", [branch("x", clear=True, oid=A)]))
+    self.key("a", "ctrl-x")
+    self.look()
+    x, y = self.where("item")
+    for k in ("esc", "esc", "ctrl-x"):  # by way of the wall, all before the next frame
+      self.app.handle(("key", k))
+    self.assertEqual((self.s.view, self.s.open, self.s.page.only), ("clean", "/code/a", ""))
+    self.app._look()
+    self.run_it("_looking")
+    self.app.handle(("click", x, y))
+    self.assertEqual(self.names(), [])
 
   def test_a_repo_that_vanishes(self):
     self.open(repo("a", [branch("x", clear=True, oid=A)]), repo("b", [branch("y", clear=True, oid=B)]))
@@ -377,6 +508,25 @@ class Ticks(Fake):
       self.assertIn(words, self.said())
 
 
+  def test_files_are_looked_for_again_after_a_scan(self):
+    self.files = {"x": ["notes.txt"]}
+    self.open()
+    self.app.files.since -= 1
+    self.app.draw(100, 36)
+    late = self.later.waiting.pop("_ask_files")
+    self.load(repo("a", [branch("x", clear=True, oid=A)]))
+    self.look()
+    late()  # of the scan before
+    self.app.pump()
+    self.assertIn("looking for files it dropped", self.said())
+    self.app.files.since -= 1
+    self.app.draw(100, 36)
+    self.run_it("_ask_files")
+    self.assertIn("no trunk ever had: notes.txt", self.said())
+    self.load(repo("a", [branch("x", clear=True, oid=A)]))
+    self.assertIn("looking for files it dropped", self.look())
+
+
 class Asking(Fake):
   def test_the_question(self):
     self.weak, self.files = {"y"}, {"x": ["f%d" % n for n in range(10)]}
@@ -389,6 +539,52 @@ class Asking(Fake):
     for words in ("Remove 3 branches and 1 stash in 2 repos?", "1 rests on the weaker proof: a: y", "a: x dropped files", "f7 and 2 more", "Backups stay until you remove them, u puts one back"):
       self.assertIn(words, said)
     self.assertEqual(self.handed, [])
+
+  def test_the_kind_of_proof_the_check_found(self):
+    self.weaker = {"x"}
+    self.open()
+    self.assertNotIn("weaker", self.said())
+    self.key("a")
+    self.assertIn("1 rests on the weaker proof: a: x", self.ask())
+    with mock.patch.object(clean, "remove", side_effect=lambda path, items, now: self.do("remove", path, items)) as remove:
+      self.yes()
+      self.run_it("_cleaning")
+    self.assertEqual([(c[0][1][0]["name"], c[0][1][0]["exact"]) for c in remove.call_args_list], [("x", False), ("y", True), ("z", True)])
+
+  def test_a_y_that_is_swallowed_says_so(self):
+    words, clock = "let go of y first", [100.0]
+    with mock.patch("lidless.app.time.monotonic", lambda: clock[0]):
+      self.open()
+      for ask, ready in ((lambda: self.key("a", "enter"), lambda: self.run_it("_judge")),
+                         (lambda: self.key("ctrl-f"), lambda: self.app._show(popup.Ask("fetch all", "Fetch?", [], lambda: None)))):
+        clock[0] += 9
+        ask()
+        self.assertNotIn(words, self.said())
+        self.app.handle(("key", "y"))
+        self.assertIn(words, self.said())
+        ready()
+        self.assertIn(words, self.said())
+        clock[0] += HELD - .1
+        self.app.handle(("key", "y"))
+        self.assertIn(words, self.said())
+        self.assertLessEqual(self.app.patience(), HELD)  # it goes by itself
+        clock[0] += HELD + .1
+        self.assertNotIn(words, self.said())
+        self.app.handle(("key", "n"))
+
+  def test_judged_for_the_page_it_was_asked_on(self):
+    self.no = {"x": "it has moved since"}
+    self.open()
+    self.key("a", "enter")
+    late = self.later.waiting.pop("_judge")
+    self.key("n", "esc")
+    late()
+    self.app.pump()  # no page at all
+    self.key("ctrl-x")
+    self.look()
+    late()
+    self.app.pump()
+    self.assertNotIn("stays", self.said())
 
   def test_only_a_yes_and_only_what_was_ticked(self):
     self.open()
@@ -508,10 +704,54 @@ class Working(Fake):
   def test_quitting_waits_for_it(self):
     self.begin()
     self.app.worker = mock.Mock()
+    self.app.job.now = ["a: x"]
     self.assertFalse(self.app.handle(("key", "ctrl-c")))
-    self.app.finish()
+    with mock.patch("sys.stderr", io.StringIO()) as err:
+      self.app.finish()
     self.assertTrue(self.app.job.stop.is_set())
-    self.app.worker.join.assert_called_once_with()
+    self.assertEqual(self.app.worker.join.call_args, mock.call())  # without a limit
+    self.assertEqual(err.getvalue().splitlines()[0], "lidless: waiting until a: x is done, ctrl-c ends the wait")
+
+  def left(self):
+    """What quitting says when the work has come to its end."""
+    self.later.waiting.pop("_cleaning")()
+    self.app.worker = mock.Mock(**{"is_alive.return_value": False})
+    with mock.patch("sys.stderr", io.StringIO()) as err:
+      self.app.finish()
+    return err.getvalue().splitlines()
+
+  def test_quitting_says_what_stayed(self):
+    self.result = {"x": {"done": False, "undo": "", "why": clean._SWAPPED + "could not be put back: git stash store -m 'a  b' 123"},
+                   "y": {"why": "checked out in w; and putting it back failed: odd\nhook", "undo": "git update-ref x"}}
+    self.begin()
+    self.assertEqual(self.left(), ["lidless: a: x stays: another session changed the stashes, so another one went instead of it and could not be put back: git stash store -m 'a  b' 123",
+                                   "lidless: a: y is removed, but checked out in w; and putting it back failed: odd hook. To put it back: git update-ref x"])
+
+  def test_quitting_says_nothing_when_all_went_well(self):
+    self.begin()
+    self.assertEqual(self.left(), [])
+
+  def test_quitting_says_what_was_not_begun(self):
+    self.begin()
+    self.app.job.stop.set()
+    self.assertEqual(self.left(), ["lidless: 3 others were not begun"])
+
+  def test_quitting_after_an_error(self):
+    self.begin()
+    with mock.patch.object(sweep, "work", side_effect=ValueError("odd")):
+      self.assertEqual(self.left(), ["lidless: ValueError: odd", "lidless: 3 others were not begun"])
+
+  def test_the_page_is_gone_when_the_work_ends(self):
+    self.load(repo("a", [branch("x", clear=True, oid=A)]), repo("b"))
+    self.key("a", "ctrl-x")
+    self.look()
+    self.key("a")
+    self.ask()
+    self.yes()
+    self.load(repo("b"))
+    self.assertIsNone(self.s.page)
+    self.run_it("_cleaning")
+    self.assertIn("1 removed", self.said())
 
   def test_a_signal_lets_no_other_begin(self):
     self.begin()
@@ -601,6 +841,46 @@ class Trash(Fake):
     self.run_it("_cleaning")
     self.assertEqual(self.handed, [("empty", "/code/a", "branch", "feature/old", C)])
 
+  def test_for_good_names_the_commits_of_the_reflog(self):
+    old = lambda n: [gone("old", C, 31 * clone.DAY, folder="20261215-080000", loose=n), gone("plain", C, 31 * clone.DAY, folder="20261215-080001")]
+    self.trash = {"/code/a": old(1)}
+    self.open(repo("a"))
+    self.key("down", "space", "up", "space")
+    self.assertIn("1 commit that only its reflog held", self.said())
+    self.trash = {"/code/a": old(3)}  # by now
+    said = self.ask()
+    self.assertIn("with no way back: a: old, with 3 commits that only its reflog held a: plain (y)es", said)
+    self.app.draw(40, 14)
+    self.assertNotIn("yes", self.s.box.tiles)
+    self.assertIn("too small to name what goes for good", self.said(40, 14))
+    self.app.handle(("key", "y"))
+    self.assertEqual(self.later.waiting, {})
+    self.assertNotIn("let go of y", self.said(40, 14))
+    self.yes()
+    self.run_it("_cleaning")
+    said = self.said()
+    self.assertIn("a: old is gone for good, with 3 commits that only its reflog held", said)
+    self.assertIn("a: plain is gone for good", said)
+
+  def test_for_good_when_that_cannot_be_told(self):
+    self.trash = {"/code/a": [gone("old", C, 31 * clone.DAY, folder="20261215-080000", loose=None)]}
+    self.open(repo("a"))
+    self.key("space")
+    self.assertIn("a: old; whether commits go along that only its reflog held cannot be told", self.ask())
+
+  def test_by_hand(self):
+    for name, room, words in (("x", 80, "git branch x 1111111111"), ("x" * 90, 80, "git branch <name> 1111111111"), ("a\u202eb", 80, "git branch <name> 1111111111")):
+      self.assertEqual(sweep.by_hand(gone(name), room), "by hand: " + words)
+    for message, words in (("On main: it's  \"mine\"", "git stash store -m 'On main: it'\"'\"'s  \"mine\"' 1111111111"), ("", "git stash store 1111111111"),
+                           ("a\tb", "its message cannot be shown here"), ("a\u202eb", "its message cannot be shown here"), ("long " * 30, "the command is too long here")):
+      self.assertEqual(sweep.by_hand(gone(A, kind="stash", message=message), 80), "by hand: " + words)
+
+  def test_the_footer_says_what_by_hand_leaves_out(self):
+    self.trash = {"/code/a": [gone("x", A, kind="branch")]}
+    said = self.open(repo("a"))
+    self.assertIn("by hand: git branch x 1111111111", said)
+    self.assertIn("by hand its settings do not come back", said)
+
   def test_u_elsewhere_does_nothing(self):
     self.open()
     self.key("u")
@@ -610,6 +890,8 @@ class Trash(Fake):
   def test_what_is_there_again(self):
     self.trash = {"/code/a": [gone("x", A)]}
     self.assertIn("of a, is back", self.open(repo("a", [branch("x", oid=A)])))
+    self.key("esc")
+    self.assertNotIn("is back", self.open(repo("a", [branch("x", oid=B)])))  # another one of that name
 
 
 class Sizes(Fake):
@@ -687,7 +969,7 @@ class Real(Case):
     page, r = self.look()
     page.tick_all()
     self.assertEqual([line["name"] for line in page.chosen()], ["topic", "On main: landed"])
-    self.assertEqual([sweep.judge(line) for line in page.chosen()], [("", []), ("", [])])
+    self.assertEqual([sweep.judge(line) for line in page.chosen()], [("", [], True), ("", [], True)])
     told = self.work(*[("remove", line) for line in page.chosen()])
     self.assertEqual([t[2]["done"] for t in told], [True, True])
     self.assertNotIn("refs/heads/topic", c.refs())
@@ -700,13 +982,36 @@ class Real(Case):
 
   def test_the_command_of_the_footer(self):
     c, tip, idea = self.c, self.c.rev("topic"), self.c.stashes()[1]
+    c.g("stash", "drop", "-q", "stash@{1}")
+    words = "On main: it's \"mine\" $(touch odd) `touch odd` !! \\"
+    c.g("stash", "store", "-m", words, idea)
     page, r = self.look()
     self.work(*[("remove", line) for line in page.lines.values()])
     for line in self.look()[0].lines.values():
-      command = sweep.by_hand(line["entry"], 80)
+      command = sweep.by_hand(line["entry"], 140)
       self.assertTrue(command.startswith("by hand: git "))
       clone.sh(c.d, "sh", "-c", command[len("by hand: "):])
     self.assertEqual((c.rev("topic"), c.stashes()[0]), (tip, idea))
+    self.assertEqual(c.g("log", "-g", "-1", "--format=%gs", "refs/stash"), words)
+    self.assertFalse(os.path.exists(os.path.join(c.d, "odd")))
+
+  def test_one_commit_twice_is_the_first(self):
+    c = self.c
+    c.g("stash", "store", "-m", "second name", c.stashes()[1])
+    page, r = self.look()
+    line, = [line for line in page.lines.values() if line["item"]["kind"] == "stash"]
+    self.assertEqual((line["name"], line["item"]["name"], line["item"]["message"]), ("second name", "stash@{0}", "second name"))
+    c.edit(50)
+    c.g("stash", "push", "-qm", "another one")
+    self.assertTrue(self.work(("remove", line))[0][2]["done"])
+    self.assertIn("On main: landed", c.g("stash", "list"))
+    self.assertNotIn("second name", c.g("stash", "list"))
+
+  def test_the_scan_counts_what_was_removed(self):
+    page, r = self.look()
+    self.assertEqual(r["removed"], 0)
+    self.work(*[("remove", line) for line in page.lines.values()])
+    self.assertEqual(self.look()[1]["removed"], 2)  # not the commit of the reflog
 
   def test_what_moved_or_went_meanwhile_stays(self):
     c = self.c
@@ -777,9 +1082,10 @@ class Live(test_app.Live):
     os.write(self.fd, b"q")
     self.assertEqual(self.status(), 0)
 
-  def test_quitting_lets_it_finish(self):
+  def quits(self, then):
+    """Remove a branch with this in a hook, and ctrl-c while it runs. Gives the clone and what the normal screen says."""
     c, flag = self.start(), os.path.join(self.top, "busy")
-    c.hook("[ \"$1\" = prepared ] && grep -q refs/heads/topic && { touch '%s'; sleep 1; }\nexit 0\n" % flag)
+    c.hook("[ \"$1\" = prepared ] && grep -q refs/heads/topic && { touch '%s'; %s; }\nexit 0\n" % (flag, then))
     os.write(self.fd, b"\x18")
     self.seen("squashed into origin/main")
     os.write(self.fd, b" ")
@@ -792,6 +1098,17 @@ class Live(test_app.Live):
       time.sleep(.02)
     os.write(self.fd, b"\x03")
     self.assertEqual(self.status(), 0)
+    return c, self.out.rpartition("\033[?1049l")[2]
+
+  def test_quitting_while_a_hook_refuses(self):
+    c, said = self.quits("sleep 1; echo 'not this one' >&2; exit 1")
+    self.assertIn("refs/heads/topic", c.refs())
+    self.assertIn("lidless: waiting until app: topic is done, ctrl-c ends the wait", said)
+    self.assertRegex(said, "lidless: app: topic stays: .*not this one")
+
+  def test_quitting_lets_it_finish(self):
+    c, said = self.quits("sleep 1")
+    self.assertEqual(said.count("lidless:"), 1, said)  # that it waits
     self.assertNotIn("refs/heads/topic", c.refs())
     self.assertEqual(c.config(), [])  # its settings too, which go last
     self.assertEqual(len(clean.trash(c.d)), 1)

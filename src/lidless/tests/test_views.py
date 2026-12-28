@@ -658,6 +658,23 @@ class Landed(unittest.TestCase):
         self.assertNotIn("nothing on it that is not merged", "\n".join(c.text()), at)
         self.assertIn("1 to clear", c.text()[2], at)
 
+  def test_the_way_back_when_nothing_is_left_to_clear(self):
+    full = [branch("main", commit=12, edit=3, new=4), branch("x", other=20)]
+    for tier in ("nerd", "plain"):
+      for w, h in ((148, 39), (50, 39), (40, 14)):
+        for items in ([branch("main")], full):
+          at, stashes = (tier, w, len(items)), 3 if items is full else 0
+          c, was = (views.draw(state([repo("app", items, stashes=stashes, removed=n)], tier), w, h) for n in (12, 0))
+          self.assertEqual(c.over, [], at)
+          self.assertIn(("clear",), [a for *_, a in c.hits], at)
+          self.assertIn("12 removed", "\n".join(c.text()), at)
+          self.assertEqual(self.fg(c, " removed"), "fg_mute", at)
+          self.assertNotIn(("clear",), [a for *_, a in was.hits], at)
+          for y in (1, 2):  # nothing else gave way
+            self.assertTrue(c.text()[y].startswith(was.text()[y][:w - 14].rstrip()), at)
+    c = views.draw(state([repo("app", [branch("x", clear=True)], removed=12)]), 148, 39)
+    self.assertNotIn("removed", "\n".join(c.text()))
+
   def test_a_merged_pull_request_keeps_its_words(self):
     p = {"number": 12, "url": "https://example.com/12", "state": "merged", "base": "main", "title": "t", "checks": {}}
     for at, (s, c) in self.every([branch("x", clear=True, landed=landed(), pr=p, merged=p)], hot="x"):

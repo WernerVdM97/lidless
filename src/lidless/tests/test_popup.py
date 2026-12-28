@@ -147,6 +147,35 @@ class Question(unittest.TestCase):
     self.assertIsNone(popup.answer(a, ("key", "y")))
     self.assertIs(popup.answer(a, ("key", "n")), False)
 
+  def test_no_yes_where_what_has_to_be_named_does_not_fit(self):
+    say = "too small to name what goes for good"
+    a, c = self.drawn(148, 39, popup.Ask("clear", "Remove?", MANY[:3] + ["other"], "go", must=3))
+    self.assertIn("yes", a.tiles)
+    self.assertNotIn(say, text(c))
+    for w, h in ((40, 14), (100, 12), (148, 10)):
+      with self.subTest(h=h):
+        room = {14: 4, 12: 8, 10: 6}[h]
+        a, c = self.drawn(w, h, popup.Ask("clear", "Remove?", MANY[:room + 1], "go", must=room + 1))
+        said = " ".join(text(c).replace("\u2503", " ").replace("x", " ").split())
+        self.assertIn(say, said)
+        self.assertNotIn("yes", a.tiles)
+        self.assertIsNone(popup.answer(a, ("key", "y")))
+        self.assertIs(popup.answer(a, ("key", "n")), False)
+        fits, _ = self.drawn(w, h, popup.Ask("clear", "Remove?", MANY[:room], "go", must=room))
+        self.assertIn("yes", fits.tiles)
+        cut, _ = self.drawn(w, h, popup.Ask("clear", "Remove?", MANY[:room + 1], "go", must=room))  # its place goes to `+2 more`
+        self.assertNotIn("yes", cut.tiles)
+
+  def test_a_word_about_a_y_that_is_held_moves_nothing(self):
+    for w, h in SIZES:
+      a, b = ask(), ask()
+      b.held = True
+      _, one = self.drawn(w, h, a)
+      _, two = self.drawn(w, h, b)
+      self.assertEqual((a.box, a.tiles), (b.box, b.tiles))
+      self.assertIn("let go of y first", text(two))
+      self.assertNotIn("let go of y first", text(one))
+
   def test_the_pointer_lights_a_tile(self):
     for name in ("yes", "no"):
       a, c = self.drawn(100, 30)

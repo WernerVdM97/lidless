@@ -2,7 +2,7 @@
 
 `Page` is what is on it, `App` runs the threads. A line is an item of `clean.candidates` or an entry of `clean.trash` with
 what is drawn beside it. Its key names the repo, the kind, the name and the commit, never a place: a tick belongs to that,
-and that is what `clean.remove` gets. Nothing here writes, but `work`, which runs after a yes.
+and that is what `clean.remove` gets. Nothing here writes, but `work`, which runs after a yes, or for `u`, which only adds.
 """
 import shlex
 import threading
@@ -57,11 +57,11 @@ def removed(path, name):
 
 
 def judge(line, files=None):
-  """(why an item would stay or "", the files it dropped, None when that cannot be told). Runs git."""
-  why = clean.check(line["item"]["repo"], line["item"], time.time())
+  """(why an item would stay or "", the files it dropped, None when that cannot be told, is its proof exact). Runs git."""
+  why, exact = clean.check(line["item"]["repo"], line["item"], time.time())
   if not why and files is None:
     files = dropped(line)
-  return why, files
+  return why, files, exact
 
 
 def dropped(line):
@@ -138,7 +138,8 @@ class Page:
     self.keys = list(self.lines)
     if self.at not in self.lines:
       self.at = self.keys[min(was, len(self.keys) - 1)] if self.keys else None
-    self.ticks = {k: self.lines[k] for k, line in self.ticks.items() if self.may(k) and (
+    # one commit may be stashed under two messages
+    self.ticks = {k: self.lines[k] for k, line in self.ticks.items() if self.may(k) and self.lines[k]["name"] == line["name"] and (
       "entry" in line or self.lines[k]["item"]["exact"] or not line["item"]["exact"])}
 
   # ticks
@@ -163,14 +164,14 @@ class Page:
   def tick_all(self):
     """Those with an exact proof, or with all of these ticked none at all."""
     sure = {k: line for k, line in self.lines.items() if "item" in line and line["item"]["exact"] and self.may(k)}
-    self.ticks = {} if set(sure) <= set(self.ticks) else dict(sure, **self.ticks)
+    self.ticks = {} if set(sure) <= set(self.ticks) else {**sure, **self.ticks}
 
   def chosen(self):
     """The ticked lines, as they stand on the page."""
     return [self.ticks[k] for k in self.keys if k in self.ticks]
 
   def judged(self, got, rs):
-    for line, (why, files) in got:
+    for line, (why, files, _) in got:
       if why:
         self.stays[line["key"]] = why
       else:
@@ -276,9 +277,8 @@ class Page:
       e, mute = line["entry"], {"fg": "fg_mute"}
       lines = [[("removed %s from %s" % (since(line["ts"], s.now) if line["ts"] else "at a time not known", line["at"]), {}), ("it is back" if back(s, line) else "", {"fg": "green"})],
                [("u puts it back", {"bold": True}), ("tick it to remove it for good" if old(line) else "", mute)],
-               [(by_hand(e, room), mute)], [("the backup is " + e["refs"][0][0], mute)]]
-      if len(e["refs"]) > 1:
-        lines.append([("and %s of its reflog" % many(len(e["refs"]) - 1, "commit"), mute)])
+               [(by_hand(e, room), mute)], [("by hand its settings do not come back" if e["kind"] == "branch" else "", mute)],
+               [("the backup is " + e["refs"][0][0], mute)], [(loose(line).lstrip(",; "), mute)]]
       return footer(s, c, fh, act, line["name"], "fg", pack(lines, fh - 3, c.w))
     title, colour, rest = about(s, r, b, c.w)
     item, why, lines = line["item"], self.why_not(key), []
@@ -324,9 +324,12 @@ def back(s, line):
 
 
 def by_hand(e, room):
-  """The git command that puts it back. The name goes before the command is cut."""
+  """The git command that puts it back, whole or not at all. The name of a branch may be left to fill in."""
   if e["kind"] == "stash":
-    return "by hand: git stash store " + e["oid"][:10]
+    said = "by hand: git stash store %s%s" % ("-m %s " % shlex.quote(e["message"]) if e["message"] else "", e["oid"][:10])
+    if plain(e["message"]) != e["message"]:
+      return "by hand: its message cannot be shown here"
+    return said if cells(said) <= room else "by hand: the command is too long here"
   names = [shlex.quote(e["name"])] if e["kind"] == "branch" and plain(e["name"]) == e["name"] else []
   said = ["by hand: git branch %s %s" % (name, e["oid"][:10]) for name in names + ["<name>"]]
   return next((t for t in said if cells(t) <= room), said[-1])
@@ -351,18 +354,33 @@ def named(line):
   return "%s: %s%s" % (line["at"], "stash " if line["key"][1] == "stash" or "entry" in line and line["entry"]["kind"] == "stash" else "", cut(line["name"], 60))
 
 
+def loose(line):
+  """What goes with an old backup and was on no branch, to follow its name."""
+  n = line["entry"]["loose"]
+  if n is None:
+    return "; whether commits go along that only its reflog held cannot be told"
+  return ", with %s that only its reflog held" % many(n, "commit") if n else ""
+
+
+def again(olds):
+  """The old backups as they are now: what else holds their commits may have changed. Runs git."""
+  now = {line["key"]: line for path, at in {(line["key"][0], line["at"]) for line in olds} for line in removed(path, at)}
+  return [now.get(line["key"], line) for line in olds]
+
+
 def question(got, olds, action):
-  """The box for what `judge` gave, [(line, (why, files))], and the old backups. action: what a yes calls, with
-  [("remove" or "empty", line)]."""
-  go = [line for line, (why, _) in got if not why]
-  stay = ["%s stays: %s" % (named(line), why) for line, (why, _) in got if why]
+  """The box for what `judge` gave, [(line, (why, files, exact))], and the old backups. action: what a yes calls, with
+  [("remove" or "empty", line)], each with the proof that is named here."""
+  go = [dict(line, item=dict(line["item"], exact=exact)) for line, (why, _, exact) in got if not why]
+  stay = ["%s stays: %s" % (named(line), why) for line, (why, *_) in got if why]
   if not go + olds:
     return popup.Done("nothing can go", stay, bad=False)
-  notes = ["For good, with no way back: %s" % named(line) for line in olds]
+  notes = ["For good, with no way back:"] * bool(olds) + [named(line) + loose(line) for line in olds]
+  must = len(notes)
   weak = [named(line) for line in go if not line["item"]["exact"]]
   if weak:
     notes.append("%s on the weaker proof: %s" % ("1 rests" if len(weak) == 1 else "%d rest" % len(weak), ", ".join(weak)))
-  for line, (why, files) in got:
+  for line, (why, files, _) in got:
     if not why and files:
       more = " and %d more" % (len(files) - NAMES) if len(files) > NAMES else ""
       notes.append("%s dropped files that no trunk ever had: %s%s" % (named(line), ", ".join(files[:NAMES]), more))
@@ -372,7 +390,7 @@ def question(got, olds, action):
   if go:
     notes.append("Backups stay until you remove them, u puts one back.")
   todo = [("remove", line) for line in go] + [("empty", line) for line in olds]
-  return popup.Ask("clear", ask(go + olds), notes, lambda: action(todo))
+  return popup.Ask("clear", ask(go + olds), notes, lambda: action(todo), must=must)
 
 
 # working ----------------------------------------------------------------
@@ -411,15 +429,26 @@ def work(todo, job, tell):
     tell(what, line, got)
 
 
+VERB = {"remove": ("stays", "is removed"), "empty": ("stays in the trash", "is gone for good"), "restore": ("is not put back", "is back")}
+
+
+def open_ends(told, total, error="", undo=False):
+  """What stayed and why, what is left to know, with the way back when asked, and how many were not begun."""
+  stay = ["%s %s: %s" % (named(line), VERB[what][0], result["why"]) for what, line, result in told if not result["done"]]
+  know = ["%s %s, but %s%s" % (named(line), VERB[what][1], result["why"], ". To put it back: " + result["undo"] if undo and result["undo"] else "")
+          for what, line, result in told if result["done"] and result["why"]]
+  left = total - len(told)
+  return [error] * bool(error) + stay + know + ["%s not begun" % many(left, "other was", "others were")] * bool(left)
+
+
 def results(told, total, error=""):
   """The box after it: what stayed and why, what is left to know, what went. told: [(what, line, result)]"""
   done = lambda *whats: sum(result["done"] for what, _, result in told if what in whats)
-  verb = {"remove": ("stays", "is removed"), "empty": ("stays in the trash", "is gone for good"), "restore": ("is not put back", "is back")}
-  stay = ["%s %s: %s" % (named(line), verb[what][0], result["why"]) for what, line, result in told if not result["done"]]
-  know = ["%s %s, but %s" % (named(line), verb[what][1], result["why"]) for what, line, result in told if result["done"] and result["why"]]
-  fine = ["%s %s" % (named(line), verb[what][1]) for what, line, result in told if result["done"] and not result["why"]]
-  left = total - len(told)
-  lines = [error] * bool(error) + stay + know + ["%s not begun" % many(left, "other was", "others were")] * bool(left)
+  gone_first = sorted(told, key=lambda one: one[0] != "empty")  # those are not on the page behind it
+  fine = ["%s %s%s" % (named(line), VERB[what][1], loose(line) if what == "empty" else "") for what, line, result in gone_first if result["done"] and not result["why"]]
+  stay, left = sum(not result["done"] for *_, result in told), total - len(told)
+  lines = open_ends(told, total, error)
+  bad = len(lines) > bool(left)
   lines += ["Select one below REMOVED, and u puts it back."] * bool(done("remove"))
-  counts = [(done("remove"), "removed"), (done("empty"), "gone for good"), (done("restore"), "put back"), (len(stay), "not"), (left, "not begun")]
-  return popup.Done(", ".join("%d %s" % c for c in counts if c[0]) or "nothing was done", lines + fine, "on the page behind this", bool(stay or know or error))
+  counts = [(done("remove"), "removed"), (done("empty"), "gone for good"), (done("restore"), "put back"), (stay, "not"), (left, "not begun")]
+  return popup.Done(", ".join("%d %s" % c for c in counts if c[0]) or "nothing was done", lines + fine, "on the page behind this", bad)

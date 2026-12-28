@@ -19,13 +19,16 @@ FRAME = "\u250f\u2501\u2513\u2503\u2517\u251b"
 BG = "on_accent"  # the ground: dark in a dark theme, light in a light one
 YES = ("yes", "(y)es", "on_accent", "red", "orange")  # act, label, text, fill, fill when pointed
 NO = ("no", "(n)o", "fg", "surface_2", "surface_3")
+SMALL = "The window is too small to name what goes for good.", "Make it larger, or tick fewer."
 CLOSE = ("close", "ok", "fg", "surface_2", "surface_3")
 
 
 class Ask:
-  def __init__(self, title, question, notes, action, ready=True):
+  """must: how many of the notes, the first ones, have to be read before a yes: without room for them there is none."""
+  def __init__(self, title, question, notes, action, ready=True, must=0):
     self.title, self.question, self.notes, self.action = title, question, list(notes), action
     self.ready = ready  # else it is still being worked out what to ask, and there is no yes
+    self.must, self.held = must, False  # held: a y was swallowed just now
     self.box, self.tiles = None, {}  # (x0, y0, x1, y1) as last drawn
 
 
@@ -120,7 +123,14 @@ def draw_ask(c, ask, pointed=None):
   free = c.h - 2 - pads - th
   seen = len(question) + bool(notes) <= free  # the question, and the notes or how many there are
   question = question[:max(0, free)]
-  notes = _fit(notes, max(0, free - len(question))) if seen else []
+  left = max(0, free - len(question))
+  if len(sum(notes[:ask.must], [])) + (len(notes) > ask.must) > left and ask.must:
+    seen, notes = False, [_wrap(t, room) for t in SMALL]
+    while len(sum(notes, [])) > left:
+      notes.pop()
+    notes = sum(notes, [])
+  else:
+    notes = _fit(notes, left) if seen else []
   gap = [""] if tall else []
   lines = gap + [(t, "fg", True) for t in question] + (gap if notes else []) + [(t, "fg_mute", False) for t in notes] + gap
   tw = min(TILE_W, max(1, (room - PAD) // 2))
@@ -136,6 +146,8 @@ def draw_ask(c, ask, pointed=None):
     for tile, tx in ((YES, left), (NO, left + tw + PAD)):
       if tile is NO or ask.ready and seen and tw >= len(YES[1]):
         ask.tiles[tile[0]] = _tile(c, tx, ty, tw, th, tile, pointed)
+  if ask.held and ("yes" in ask.tiles or not ask.ready):  # on the frame, where it moves nothing
+    c.put(y + h - 1, x + 2, cut(" let go of y first ", w - 4), "orange", bold=True)
 
 
 def _inside(rect, x, y):

@@ -22,7 +22,7 @@ from . import github, repos
 _TRUNKS = ("main", "master", "develop", "dev", "trunk")  # repos.TRUNK, in the order they are asked
 # every setting that changes what a patch looks like is spelled out, here or in _DIFF
 # the setting for replace refs wins from GIT_NO_REPLACE_OBJECTS
-_CONFIG = ("-c", "diff.suppressBlankEmpty=false", "-c", "core.useReplaceRefs=false")
+_CONFIG = ("-c", "diff.suppressBlankEmpty=false", "-c", "core.useReplaceRefs=false", "-c", "log.showRoot=true", "-c", "log.diffMerges=separate")
 _DIFF = ("diff-tree", "-r", "-z", "--no-renames", "--full-index", "--no-color", "--no-ext-diff", "--no-textconv",
          "--ignore-submodules=none", "--submodule=short", "-O" + os.devnull)
 _PATCH = ("-p", "-U3", "--inter-hunk-context=0", "--diff-algorithm=myers", "--no-indent-heuristic", "--src-prefix=a/", "--dst-prefix=b/")
@@ -32,7 +32,7 @@ _HEADER = re.compile(rb"(?m)^([0-9a-f]{40}(?:[0-9a-f]{24})?)\0")
 
 def _git(d, *args, input=b""):
   """`repos.git` in bytes, and blind to replace refs and grafts, which can both fake a proof."""
-  env = {k: v for k, v in os.environ.items() if k not in repos._LOCAL and k != "GIT_DIFF_OPTS"}
+  env = {k: v for k, v in os.environ.items() if k not in repos._LOCAL and k != "GIT_DIFF_OPTS" and not k.endswith("_PATHSPECS")}
   env.update(GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0", GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="none", LC_ALL="C",
              GIT_NO_REPLACE_OBJECTS="1", GIT_GRAFT_FILE="",
              GIT_INDEX_FILE="/nowhere/index")  # with one, diff-tree may read a file of the checkout in place of its blob

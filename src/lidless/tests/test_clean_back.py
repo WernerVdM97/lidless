@@ -405,6 +405,41 @@ class Stashes(Case):
         if not n:  # git writes nothing when the same commit is on top already
           self.assertEqual(words(), before)
 
+  def test_the_entry_with_the_message_goes(self):
+    """One commit twice, and another session's stash that moved the numbers."""
+    c = self.c
+    c.g("stash", "store", "-m", "newer words", c.stashes()[1])
+    r = repos.scan(repos.Found(c.d))
+    proofs = landed.look(r)
+    github.apply(r, None, github.recount(r, None, proofs), proofs)
+    item = next(i for i in clean.candidates([r]) if i["name"] == "stash@{0}")
+    self.assertEqual(item["message"], "newer words")
+    c.edit(50)
+    c.g("stash", "push", "-qm", "another one")
+    self.goes(item)
+    self.assertEqual([line.partition(": ")[2] for line in c.g("stash", "list").split("\n")], ["On main: another one", "On main: keep", "On main: landed"])
+    self.stays("has this message", item)
+    self.assertEqual(len(clean.trash(c.d)), 1)
+
+  def test_the_backup_of_one_that_stayed(self):
+    c = self.c
+    lock = os.path.join(c.d, ".git", "refs", "stash.lock")
+    for n in (1, 0):  # several in the list, and the last one
+      item = c.stash(n)
+      open(lock, "w").close()
+      got, = self.remove(item)
+      os.remove(lock)
+      self.assertFalse(got["done"])
+      self.assertIn(item["oid"], c.stashes())
+      self.assertEqual((clean.trash(c.d), os.listdir(os.path.join(c.d, ".git", "lidless", "trash"))), ([], []), got["why"])
+      c.g("stash", "drop", "-q", "stash@{0}")
+
+  def test_the_backup_stays_in_doubt(self):
+    c, item = self.c, self.c.stash(1)
+    with mock.patch.object(clean, "_drop", side_effect=lambda r, *a: (c.g("stash", "drop", "-q", "stash@{1}"), ("odd", ""))[1]):
+      self.assertFalse(self.remove(item)[0]["done"])
+    self.assertEqual([e["oid"] for e in clean.trash(c.d)], [item["oid"]])
+
   def test_not_known_is_not_done(self):
     c, before, real = self.c, self.c.stashes(), clean._act
 

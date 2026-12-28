@@ -161,7 +161,7 @@ class Case(unittest.TestCase):
   def stays(self, why, item=None, c=None):
     c, before = c or self.c, (c or self.c).refs()
     item = item or c.branch("topic")
-    self.assertRegex(clean.check(c.d, item, time.time()), why)
+    self.assertRegex(clean.check(c.d, item, time.time())[0], why)
     got, = self.remove(item, c=c)
     self.assertEqual((got["done"], got["undo"]), (False, ""))
     self.assertRegex(got["why"], why)
@@ -170,7 +170,7 @@ class Case(unittest.TestCase):
   def goes(self, item=None, c=None):
     c = c or self.c
     item = item or c.branch("topic")
-    self.assertEqual(clean.check(c.d, item, time.time()), "")
+    self.assertEqual(clean.check(c.d, item, time.time())[0], "")
     got, = self.remove(item, c=c)
     self.assertEqual((got["done"], got["why"]), (True, ""))
     self.assertTrue(got["undo"])

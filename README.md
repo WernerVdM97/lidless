@@ -11,7 +11,7 @@ See what was never pushed before you close the lid.
 
 <img alt="Python 3.9 or later" src="https://img.shields.io/badge/python-3.9%2B-89b4fa?style=flat-square&labelColor=1e1e2e">
 <img alt="No dependencies" src="https://img.shields.io/badge/dependencies-none-a6e3a1?style=flat-square&labelColor=1e1e2e">
-<img alt="Asks before it writes" src="https://img.shields.io/badge/your%20repos-asks%20before%20it%20writes-a6e3a1?style=flat-square&labelColor=1e1e2e">
+<img alt="Asks before it removes" src="https://img.shields.io/badge/your%20repos-asks%20before%20it%20removes-a6e3a1?style=flat-square&labelColor=1e1e2e">
 <img alt="Runs on macOS and Linux" src="https://img.shields.io/badge/runs%20on-macOS%20%C2%B7%20Linux-cba6f7?style=flat-square&labelColor=1e1e2e">
 <a href="LICENSE"><img alt="MIT licence" src="https://img.shields.io/badge/licence-MIT-fab387?style=flat-square&labelColor=1e1e2e"></a>
 
@@ -68,7 +68,7 @@ Open pull requests and their checks, on the branch they belong to. Every link cl
 
 ### 🙈 Hands off
 
-It writes only after your yes: to fetch, and to remove branches and stashes that have landed, each with a backup. It never touches your files. If it cannot read a repo, it will not call you safe.
+It writes only when you tell it to. A fetch asks first, and so does removing branches and stashes that have landed, each with a backup; putting one back only adds. It never touches your files. If it cannot read a repo, it will not call you safe.
 
 </td>
 </tr>

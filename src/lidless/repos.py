@@ -451,7 +451,7 @@ def new_repo(path, error="", name="", nested=False):
   return {"path": path, "name": name or os.path.basename(path), "nested": nested, "key": "", "owner": "", "repo": "", "host": "", "web": "",
           "branches": [], "trees": [], "tags": [], "stashes": [], "bricks": [], "commit": 0, "edit": 0, "new": 0, "merge": 0, "n": 0, "other": 0,
           "behind": 0, "fetched": None, "shallow": False, "remotes": 0, "remote": False, "me": [], "ignored": None, "origin": {}, "ci": {}, "prs": 0, "mine": [],
-          "home": "", "default": "", "there": ["--remotes"], "keepers": [], "fail": 0, "wall": None, "face": None, "error": error}
+          "home": "", "default": "", "there": ["--remotes"], "keepers": [], "removed": 0, "fail": 0, "wall": None, "face": None, "error": error}
 
 
 def _item(kind, name, **k):
@@ -825,6 +825,7 @@ def _scan(r, emails, said):
   rows = [line.split(" ") for line in git(p, "for-each-ref", "--format=%(objectname) %(refname) %(symref)").split("\n") if line]
   refs = {ref: oid for oid, ref, _ in rows}
   r["remote"] = any(ref.startswith("refs/remotes/") for ref in refs)
+  r["removed"] = sum(ref.startswith("refs/lidless/trash/") and ref.split("/")[4:5] != ["reflog"] for ref in refs)  # see clean.py
   prefix = "refs/remotes/%s/" % origin
   r["origin"] = {ref[len(prefix):]: oid for ref, oid in refs.items() if ref.startswith(prefix)}
   default = r["default"] = maybe(p, "symbolic-ref", "--quiet", prefix + "HEAD")[len(prefix):]

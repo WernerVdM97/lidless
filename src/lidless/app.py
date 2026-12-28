@@ -22,6 +22,7 @@ KEYS = "ABCDEFGHIJKLMNOPRSTUVWXYZ"  # without Q, which quits
 # changed the view the other half of a double click
 TWICE = .4
 HELD = 1  # a y this soon after one that answered nothing is the same key still held down
+AT_ONCE = .3  # seconds that quitting may wait for an item without a word
 UNREAD = .5  # seconds in which results that have just come up close on nothing: the key was meant for what was there before
 REST = .15  # seconds a selection has to hold still before git is asked about it
 
@@ -74,6 +75,14 @@ def run_lazygit(command, folder):
   if ended:
     raise SystemExit(128 + ended[0])
   return "lazygit exited with status %d" % code if code else ""
+
+
+def say(text):
+  """A line on the normal screen, which may be gone."""
+  try:
+    print("lidless: " + glyphs.clean(text.replace("\n", " ")), file=sys.stderr, flush=True)
+  except (OSError, ValueError):
+    pass
 
 
 class State:
@@ -413,10 +422,24 @@ class App:
       self.worker.join(1)
 
   def finish(self):
-    """After the user has quit: the item that is being removed comes to its end first, and no other begins."""
-    if isinstance(self.job, sweep.Job):
-      self.job.stop.set()
+    """After the user has quit: the item that is being removed comes to its end first, and no other begins. What nobody can
+    read on the page any more goes to the normal screen."""
+    if not isinstance(self.job, sweep.Job):
+      return
+    self.job.stop.set()
+    self.worker.join(AT_ONCE)
+    if self.worker.is_alive():
+      say("waiting until %s is done, ctrl-c ends the wait" % (", ".join(self.job.now) or "it"))
       self.worker.join()
+    error = ""
+    while not self.inbox.empty():
+      _, kind, *rest = self.inbox.get()
+      if kind == "told":
+        self.told.append(rest[0])
+      elif kind == "cleaned":
+        error = rest[2]
+    for line in sweep.open_ends(self.told, self.s.box.total, error, undo=True):
+      say(line)
 
   # clearing
   def open_page(self):
@@ -462,8 +485,8 @@ class App:
     threading.Thread(target=self._judge, args=(box, page, lines, dict(page.files)), daemon=True).start()
 
   def _judge(self, box, page, lines, files):
-    olds = [line for line in lines if "entry" in line]
     try:
+      olds = sweep.again([line for line in lines if "entry" in line])
       items = [line for line in lines if "item" in line]
       done = dict(repos.each(lambda i: sweep.judge(items[i], files.get(items[i]["key"])), range(len(items)), 4))
       got = [(line, done[i]) for i, line in enumerate(items)]
@@ -896,6 +919,7 @@ class App:
     s = self.s
     self.boxed = self.boxed or time.monotonic()
     if isinstance(box, popup.Ask):
+      box.held = time.monotonic() - self._early < HELD
       popup.draw_ask(self.frame, box, s.pointed)
     elif isinstance(box, popup.Busy):
       box.running = self.running()
@@ -915,6 +939,8 @@ class App:
       again = min(again, every)
     if isinstance(s.box, popup.Busy):
       return popup.FRAME_S if s.g.tier == "nerd" else 1  # the ring, or which repos it is at
+    if isinstance(s.box, popup.Ask) and s.box.held:
+      again = min(again, max(.01, self._early + HELD - time.monotonic()))
     again = min(again, self.fork.wait(s.bases), self.files.wait(s.page.files if s.page else ()))
     # the loading sign turns on the wall as often as the scan view's eye, and only while it has something to say
     return .1 if s.view == "wall" and s.g.tier == "nerd" and views.proving(s.repos) else again

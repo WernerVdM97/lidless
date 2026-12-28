@@ -169,7 +169,7 @@ class Stays(Case):
       t = self.tree("w", "--detach")
       c.fetch("main")
       os.rename(os.path.join(c.d, ".git", "FETCH_HEAD"), os.path.join(t.g("rev-parse", "--absolute-git-dir"), "FETCH_HEAD"))
-      self.assertEqual(clean.check(c.d, c.branch("topic"), time.time()), "")
+      self.assertEqual(clean.check(c.d, c.branch("topic"), time.time())[0], "")
 
   def test_a_fetch_head_that_was_not_written_whole(self):
     c, path = self.c, os.path.join(self.c.d, ".git", "FETCH_HEAD")
@@ -181,7 +181,7 @@ class Stays(Case):
                       (side + main, "fetch first"), (main + main, "fetch first"), (main + "what is this\n", "fetch first")):
       with open(path, "w") as f:
         f.write(text)
-      self.assertRegex(clean.check(c.d, c.branch("topic"), time.time()), "^%s" % why if not why else why, text)
+      self.assertRegex(clean.check(c.d, c.branch("topic"), time.time())[0], "^%s" % why if not why else why, text)
 
   def test_a_real_append(self):
     c, up, fork = self.c, os.path.join(self.top, "up.git"), os.path.join(self.top, "fork.git")
@@ -189,7 +189,7 @@ class Stays(Case):
       sh(self.top, "git", "clone", "-q", "--bare", c.d, d)
     c.g("config", "remote.origin.url", up)
     c.g("fetch", "-q")
-    self.assertEqual(clean.check(c.d, c.branch("topic"), time.time()), "")
+    self.assertEqual(clean.check(c.d, c.branch("topic"), time.time())[0], "")
     os.utime(os.path.join(c.d, ".git", "FETCH_HEAD"), (time.time() - 9 * DAY,) * 2)
     self.stays("fetch first")
     c.g("fetch", "-q", "--append", fork, "main")
@@ -396,7 +396,7 @@ class Stays(Case):
     os.symlink(c.d, link)
     open(os.path.join(c.d, ".git", "FETCH_HEAD"), "w").close()
     self.told({"main": c.rev("origin/main")}, path=link)
-    self.assertEqual(clean.check(link, c.branch("topic"), time.time()), "")
+    self.assertEqual(clean.check(link, c.branch("topic"), time.time())[0], "")
 
   def test_what_the_remote_denied_is_no_trunk(self):
     """The time of FETCH_HEAD is new after a fetch by lidless, what it says is not."""
@@ -407,6 +407,58 @@ class Stays(Case):
       self.stays("no fetch", c.branch("topic"))
     self.told({}, {ref: [c.rev("main~1"), ""]})  # a git fetch since has moved it
     self.goes(c.branch("topic"))
+
+  def test_an_answer_that_was_denied_since_is_no_trunk(self):
+    """The heads of the last whole answer, and a newer one that says the trunk is gone."""
+    c, ref = self.c, "refs/remotes/origin/main"
+    main = c.rev(ref)
+    open(os.path.join(c.d, ".git", "FETCH_HEAD"), "w").close()
+    self.told({"main": main}, {ref: [main, ""]})
+    self.stays("no fetch", c.branch("topic"))
+    self.told({"main": main}, {ref: [c.rev("main~1"), ""]})  # it has moved here since
+    self.goes(c.branch("topic"))
+
+  def weaker(self):
+    """side is squashed into main; every version of its file was on develop, which alone the last fetch saw."""
+    c = self.c
+    c.g("checkout", "-qb", "side", "main~1")
+    c.commit(100)
+    c.commit(110)
+    c.g("branch", "develop", "main~1")
+    c.g("checkout", "-q", "main")
+    c.g("merge", "-q", "--squash", "side")
+    c.g("commit", "-qm", "squash side")
+    c.g("checkout", "-q", "develop")
+    c.g("checkout", "-q", "side", "--", "f")
+    c.edit(111, "x")
+    c.g("commit", "-qam", "odd")
+    c.g("checkout", "-q", "side", "--", "f")
+    c.g("commit", "-qm", "the version itself")
+    c.g("checkout", "-q", "main")
+    c.fetch("develop", "main")
+    c.fetch("develop")
+    return c.branch("side")
+
+  def test_the_kind_of_proof(self):
+    c = self.c
+    self.assertEqual(clean.check(c.d, c.branch("topic"), time.time()), ("", True))
+    item = self.weaker()
+    self.assertEqual(clean.check(c.d, item, time.time()), ("", False))
+    got, = self.remove(dict(item, exact=True))
+    self.assertFalse(got["done"])
+    self.assertIn("its proof is weaker by now", got["why"])
+    self.assertEqual((c.rev("side"), clean.trash(c.d)), (item["oid"], []))
+    got, = self.remove(dict(item, exact=False))
+    self.assertTrue(got["done"])
+
+  def test_a_stash_whose_proof_got_weaker(self):
+    c, real = self.c, landed.prove_stashes
+    weak = lambda *a: {oid: dict(proof, kind="content") for oid, proof in real(*a).items()}
+    with mock.patch.object(landed, "prove_stashes", weak):
+      got, = self.remove(dict(c.stash(1), exact=True))
+      self.assertIn("its proof is weaker by now", got["why"])
+      self.assertEqual((len(c.stashes()), clean.trash(c.d)), (2, []))
+      self.assertTrue(self.remove(dict(c.stash(1), exact=False))[0]["done"])
 
   def test_one_that_only_moved_may_be_new(self):
     c = self.c
@@ -517,10 +569,10 @@ class Stays(Case):
       self.stays("where the backup would be")
     for spec in ("refs/heads/*:refs/copy/*", "refs/heads/main", "^refs/heads/x"):
       c.g("config", "remote.copy.fetch", spec)
-      self.assertEqual(clean.check(c.d, c.branch("topic"), time.time()), "")
+      self.assertEqual(clean.check(c.d, c.branch("topic"), time.time())[0], "")
 
   def test_no_repo_and_no_such_kind(self):
-    self.assertIn("no git repo", clean.check(self.top, self.c.branch("topic"), time.time()))
+    self.assertIn("no git repo", clean.check(self.top, self.c.branch("topic"), time.time())[0])
     self.stays("only branches and stashes", dict(self.c.branch("topic"), kind="tree"))
 
   def test_an_autostash_or_a_stash_that_is_gone(self):

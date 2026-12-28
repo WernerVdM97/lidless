@@ -260,6 +260,9 @@ def totals(s, c, y):
            ("ok", here, "landed here", "green"),
            ("bad", t("fail"), "failing", "red"), ("pr", sum(len(r["mine"]) for r in s.repos), "your PR", "blue"),
            ("commit", t("other"), "not yours", "fg_mute")]
+  # what opens the page that clears: with nothing left to clear the way back, last, so that it pushes nothing off
+  way = (clear, "to clear", "green") if clear else (t("removed"), "removed", "fg_mute")
+  parts += [("broom",) + way] * (not clear)
   # about the whole wall, so here and not among the buttons of the footer
   words = " fetch all "
   end = c.w - 1 - len(words) if c.w >= NARROW else c.w
@@ -267,20 +270,21 @@ def totals(s, c, y):
   c.put(*(y, end) if c.w >= NARROW else (y - 1, 1), words, bg="surface_3" if s.pointed == ("fetch-all",) else "surface_2", bold=True, act=("fetch-all",))
   x = 1
   for i, (icon, n, word, colour) in enumerate(p for p in parts if p[1]):
-    word = word if word in ("to clear", "landed here", "failing", "not yours") else many(n, word, word + "es" if word == "stash" else None).split(" ", 1)[1]
+    word = word if word in ("to clear", "landed here", "failing", "not yours", "removed") else many(n, word, word + "es" if word == "stash" else None).split(" ", 1)[1]
     icon = s.g[icon] + " " if s.g[icon] and s.g[icon] != "PR" else ""
-    size, act = cells(icon) + len(str(n)) + 1 + len(word), ("clear",) if word == "to clear" else None
+    size, act = cells(icon) + len(str(n)) + 1 + len(word), ("clear",) if word == way[1] else None
     if x + size > end - 1:
       break
     if act and s.pointed == act:
       c.fill(y, x, size, "surface_2")
     c.hits += [(y, x, x + size, act)] * bool(act)
     x = c.put(y, x, icon, colour)
-    x = c.put(y, x, n, bold=word != "not yours", italic=word == "not yours", fg="fg_mute" if word == "not yours" else "fg")
+    quiet = word in ("not yours", "removed")
+    x = c.put(y, x, n, bold=not quiet, italic=quiet, fg="fg_mute" if quiet else "fg")
     x = c.put(y, x, " " + word, "fg_mute") + 2
-  if clear and not any(act == ("clear",) for *_, act in c.hits):  # a thumb has no other way to that page
+  if way[0] and not any(act == ("clear",) for *_, act in c.hits):  # a thumb has no other way to that page
     x, act = len(words) + 3 if c.w < NARROW else 1, ("clear",)
-    for text, style in ((s.g["broom"] + " ", {"fg": "green"}), (clear, {"bold": True}), (" to clear", {"fg": "fg_mute"})):
+    for text, style in ((s.g["broom"] + " ", {"fg": way[2]}), (way[0], {"bold": True} if clear else {"fg": "fg_mute", "italic": True}), (" " + way[1], {"fg": "fg_mute"})):
       x = c.put(y - 1, x, text, act=act, bg="surface_2" if s.pointed == act else None, **style)
 
 
