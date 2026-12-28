@@ -462,7 +462,7 @@ def apply(r, data, counts, proofs=None):
   """Put the answers on the repo, in place of any earlier ones. counts: of `recount` with the same two. data None:
   GitHub has said nothing, proofs None: they are still being worked out."""
   if data:
-    r["ci"], r["prs"] = data["checks"], data["prs"]
+    r["ci"], r["ci_on"], r["prs"] = data["checks"], data["default"], data["prs"]
     r["mine"] = [p for p in data["open"] if p["mine"]]
     r["fail"] = sum("failed" in p["checks"] for p in r["mine"])
   if proofs is not None:

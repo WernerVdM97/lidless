@@ -37,7 +37,7 @@ repos.py   git, read only      -> one dict per clone
 act.py     git fetch           -> remote branches brought up to date after a yes, one answer per clone
 remotes.py those answers       -> the branches and tags each remote has; kept in a cache, repos.py counts with them
 report.py  those answers       -> the question before a fetch, the results after it and the log
-github.py  gh api graphql      -> pull requests, checks, merged commits; cached 10 minutes, shown for a week
+github.py  gh api graphql      -> pull requests, checks, merged commits; cached 10 minutes unless you look again or fetch, shown for a week
 landed.py  git, read only      -> what has reached a trunk in another form; kept in a cache, checked after every scan
 clean.py   git, writes too     -> removes branches and stashes that have landed after a yes, with a backup of each, and puts them back
 sweep.py   clean.py's offers   -> the page that clears: its lines and ticks, the question, the work, the results
@@ -75,7 +75,7 @@ tabname.py the tmux tab name   -> reads `lidless`, not `python`, while the dashb
 - What is hovered over, selected and pinned are three things in `State`. All name the item, never its place: the lines move when an answer comes, several events may be handled against one frame, and `stash@{0}` is another stash after a drop. So does the action of each button in the footer, which acts on what that footer showed. A click against a frame of another view than the open one does nothing, and neither does one at the same place within 0.4 seconds of a click that changed the view, or opened, changed or closed a box. A click never scrolls a page, or the second one would hit another line; a heading just above the first item comes back with a key or the wheel.
 - How far the branch or detached worktree in the footer is behind its base, and when it forked, is asked off the drawing thread once the footer has rested on it for 150 ms, one at a time, and kept until the next scan. The base is the trunk of the remote, or without one a local trunk, with the fewest commits on the branch's side since, the default branch on a tie. A shallow clone, no merge base or a failing git leave the line empty.
 - The palette is read again for every frame, which is why a theme change shows at once. Only changed rows are written, so it is light over SSH.
-- While bricks are being checked for having landed, the wall redraws ten times a second, as the scan view does, for the loading sign alone. The plain sign stands still, so nothing redraws for it.
+- While a scan runs, GitHub is asked or, on the wall, bricks are being checked for having landed, the screen redraws ten times a second, as the scan view does, for the loading sign alone. It has the free cell before the `×`, so that it moves nothing; on the wall it stands left of the count of repos, where there is room for that. The plain sign stands still, so nothing redraws for it.
 - The launcher is stdlib-only Python 3.9+ and resolves its own real path, so a symlink to `bin/lidless` finds `src/lidless/`.
 
 ## Files

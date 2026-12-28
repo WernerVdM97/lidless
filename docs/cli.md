@@ -65,7 +65,7 @@ One line per repo that needs attention; `--all` adds the clean ones. After the n
 | <kbd>Enter</kbd> | open the repo in the footer | open its web page: the pull request, else the branch, else the repo; <kbd>o</kbd> too |
 | <kbd>Tab</kbd> <kbd>Shift</kbd> <kbd>Tab</kbd> | next, previous repo | next, previous repo with work |
 | <kbd>y</kbd> | | copy the path |
-| <kbd>Ctrl</kbd> <kbd>r</kbd> | look again | look again |
+| <kbd>Ctrl</kbd> <kbd>r</kbd> | look again and ask GitHub again; `⠋ 12/33` in the top right, the repos looked at, stays until both are done | the same |
 | <kbd>Ctrl</kbd> <kbd>f</kbd> | fetch all repos, after a question | fetch all repos, after a question |
 | <kbd>Ctrl</kbd> <kbd>x</kbd> | what can be cleared, of all repos | the same, of this repo |
 | <kbd>Ctrl</kbd> <kbd>g</kbd> | open lazygit for the repo or brick in the footer | open lazygit for the line in the footer |
@@ -97,6 +97,8 @@ In an old terminal that reports the mouse without SGR coordinates (mode 1006), c
 - While it works, <kbd>Esc</kbd>, <kbd>q</kbd> or a click on the hint drops what still waits, and what runs ends by itself. The same again ends that too, within 3 seconds. <kbd>Ctrl</kbd> <kbd>c</kbd> quits, and takes the fetches with it.
 - Each remote is first asked which branches and tags it has. One that does not answer that is not fetched from, and only what was both asked and fetched is called fetched.
 - The results name each remote that did not answer, and before those what was lost: the remote branches that went or were moved back while nothing else here held their commits, each with its last commit. Yours come one by one, those of others as a number. `git branch <name> <commit>` in that repo brings one back, as long as git has not cleaned up. All of it is in `~/.local/state/lidless/fetch.log`, the last 200 KB. Any key closes the results, once they have been there for half a second.
+
+When it is done lidless looks again and asks GitHub again, so that the checks and pull requests are new too.
 
 What the remotes said then counts from there on, also for `ls` and `check` and without a network. A tag that the remote has makes its commits safe, and so all that lie below it, for `stale_days`, since it may be deleted there; where a remote has more than 5,000 tags beside its branches, none of them does. A branch that is still listed here but is gone from the remote does not make anything safe any more, and the footer says `origin no longer has feature/x`; for one that was moved, only what the remote has now counts. That holds until the remote branch changes here or lidless fetches again, however long ago it was. A remote branch that changed here after that fetch, by a push of yours for one, counts as it is. Without such an answer every remote branch counts as git has it.
 
@@ -148,6 +150,8 @@ A brick is a branch, a worktree without one, or a tag or other ref that alone ho
 | `•` | any other name |
 
 Its second mark is the number of commits or files that are only here. Without any it is about the pull request: the checks of an open one, as the worst group and its count (`+` from ten on), else the state. A landed brick without a pull request has the mark of a merged one to clear (`✓`).
+
+The mark after a repo's name is that of the checks on its default branch, whatever branch you are on: the footer says `4 checks on main`. GitHub counts a cancelled one as failed, and so does lidless. A commit that was pushed to two branches has the checks of both.
 
 | Colour | Means |
 | --- | --- |

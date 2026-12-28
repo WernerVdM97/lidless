@@ -99,6 +99,7 @@ class State:
     self.rows, self.row, self.top, self.height = [], 0, 0, 10
     self.help_top, self.help_max, self.help_page = 0, 0, 1  # the last two are of the frame drawn
     self.busy, self.found, self.partial, self.total, self.scanned = False, [], {}, 0, 0
+    self.asking = False  # GitHub, from the start of a scan until its last answer is in
     self.now = self.seen = time.time()
     self.message = ""
     # want: what the footer drawn needs, (key, ts, bases) of `repos.fork`. bases: {key: its answer}, of this scan
@@ -262,7 +263,8 @@ class App:
   def start(self, fresh=False):
     s = self.s
     self.run_id += 1
-    s.busy, s.found, s.partial, s.total, s.scanned = True, [], {}, 0, 0
+    s.busy, s.found, s.partial, s.scanned = True, [], {}, 0  # the total stays until there is a new one
+    s.asking = self.use_github
     threading.Thread(target=self._work, args=(self.run_id, fresh), daemon=True).start()
 
   def _post(self, run_id, *message):
@@ -325,6 +327,8 @@ class App:
         both.take(post, both.said, path, data)
     except Exception:
       post("note", "GitHub did not answer")
+    finally:
+      post("asked")
 
   def _prove(self, run_id, post, both, rs):
     """Look for what has landed, also where the kept answers told: no git has checked those. Every repo gets an
@@ -404,7 +408,7 @@ class App:
   def _fetched(self, error):
     self._show(report.results(self.told, error))
     self.job = None
-    self.start()
+    self.start(fresh=True)
 
   def _stop(self):
     """The first time what waits is dropped, the second time what runs is ended too, if the job can."""
@@ -557,7 +561,7 @@ class App:
     for path, r in s.partial.items():
       was = old.get(path)
       if was:  # what GitHub said stands until it speaks again
-        for k in ("ci", "prs", "mine", "fail"):
+        for k in ("ci", "ci_on", "prs", "mine", "fail"):
           r[k] = was[k]
       if known and path in known:
         github.apply(r, *known[path])  # before the order, which follows the counts
@@ -629,6 +633,9 @@ class App:
     self.fork.busy = False
     if looks == self.looks:
       self.s.bases[key] = found
+
+  def _asked(self):
+    self.s.asking = False
 
   def _note(self, text):
     self.s.message = text
@@ -939,7 +946,7 @@ class App:
     if s.view == "scan":
       return .1 if s.g.tier == "nerd" else 1
     every = self.conf.number("refresh")
-    if every and not s.busy:
+    if every and not (s.busy or s.asking):
       if time.time() - s.seen >= every:
         self.start()
       again = min(again, every)
@@ -949,7 +956,7 @@ class App:
       again = min(again, max(.01, self._early + HELD - time.monotonic()))
     again = min(again, self.fork.wait(s.bases), self.files.wait(s.page.files if s.page else ()))
     # the loading sign turns on the wall as often as the scan view's eye, and only while it has something to say
-    return .1 if s.view == "wall" and s.g.tier == "nerd" and views.proving(s.repos) else again
+    return .1 if s.g.tier == "nerd" and (views.looking(s) or s.view == "wall" and views.proving(s.repos)) else again
 
 
 

@@ -56,6 +56,148 @@ class Case(unittest.TestCase):
     return x, y
 
 
+class Checks(Case):
+  def test_the_footer_says_which_branch_they_are_of(self):
+    """Those of the default branch, while another one may well have passed since."""
+    data = {"checks": {"failed": 4, "passed": 4}, "default": "main", "prs": 0, "open": [], "branches": {}}
+    rs = lambda: repo("a", [branch("dev"), branch("main")], web="https://example.com/a")
+    said = lambda: " ".join(part[0] for part in views.about_repo(self.s, self.s.repos[0])[2][1])
+    self.load(rs())
+    self.send("answer", "/code/a", data, (0, 0, [], {}), {})
+    self.assertIn("4 checks on main", said())
+    self.load(rs())  # the next look, before GitHub speaks again
+    self.assertIn("4 checks on main", said())
+    for name, words in (("", "4 checks"), ("ma\x1bin", "4 checks on ma?in")):
+      self.send("answer", "/code/a", dict(data, default=name), (0, 0, [], {}), {})
+      self.assertTrue(said().endswith(words), said())
+
+
+class Looking(Case):
+  """A sign beside the cross, and nothing else, says that a look is under way."""
+
+  def setUp(self):
+    super().setUp()
+    self.app.use_github = True
+    self.load(repo("a", [branch("x", commit=1)]), repo("b", [branch("main")]))
+    self.was = {}
+    for view in ("wall", "tree"):
+      self.at(view)
+      self.was[view] = self.frame()
+
+  def at(self, view):
+    self.s.view, self.s.open = view, "/code/a" if view == "tree" else ""
+    self.app._relist()
+
+  def frame(self, w=100):
+    return [line[:] for line in self.app.draw(w, 36).text()]
+
+  def signs(self, view):
+    """The sign, or " ". The rest of the frame is as it was, but for what the wall's bar says before the cross."""
+    self.at(view)
+    now = self.frame()
+    self.assertEqual(now[1:], self.was[view][1:])
+    top, sign = now[0][:97], now[0][97]
+    if view == "wall" and (self.s.busy or self.s.asking):
+      self.assertEqual((sign, self.s.total), (" ", 2))  # the total of the last look, until this one has its own
+      top, sign, count = re.fullmatch("(.*)  (.) (./.)", top).groups()
+      self.assertEqual(count, "%d/2" % self.s.scanned)
+    self.assertEqual((top.rstrip(), now[0][98:]), (self.was[view][0][:97].rstrip(), self.was[view][0][98:]))
+    return sign
+
+  def test_from_the_key_to_the_last_answer(self):
+    self.assertEqual([self.signs(v) for v in self.was], [" ", " "])
+    self.assertGreater(self.app.patience(), 1)
+    with mock.patch("threading.Thread"):
+      self.app.handle(("key", "ctrl-r"))
+    run = self.app.run_id
+    a, b = repo("a", [branch("x", commit=1)]), repo("b", [branch("main")])
+    for message in (("found", [("/code/a", "a"), ("/code/b", "b")]), ("scanned", a), ("scanned", b), ("done",)):
+      for view in self.was:
+        self.assertIn(self.signs(view), glyphs.SPIN, (message, view))
+        self.assertLessEqual(self.app.patience(), .1)
+      self.send(*message, run_id=run)
+    self.assertFalse(self.s.busy)
+    self.assertIn(self.signs("wall"), glyphs.SPIN)  # GitHub has not answered yet
+    self.assertLessEqual(self.app.patience(), .1)
+    self.send("asked", run_id=run - 1)
+    self.assertIn(self.signs("wall"), glyphs.SPIN)
+    self.send("asked", run_id=run)
+    self.assertEqual([self.signs(v) for v in self.was], [" ", " "])
+    self.assertGreater(self.app.patience(), 1)
+
+  def test_a_look_by_itself_waits_for_github(self):
+    self.app.conf = config.Settings({"refresh": "1"})
+    self.s.seen, ran = 0, []
+    with mock.patch.object(self.app, "start", lambda fresh=False: ran.append(fresh)):
+      for self.s.busy, self.s.asking in ((True, True), (False, True), (False, False)):
+        self.assertEqual(ran, [])
+        self.app.patience()
+        if self.s.asking:
+          self.app.handle(("key", "ctrl-r"))  # a key does not wait
+          self.assertEqual(ran, [] if self.s.busy else [True])
+          ran.clear()
+    self.assertEqual(ran, [False])
+
+  def test_the_scan_view_has_its_own_sign(self):
+    self.s.view, self.s.busy, self.s.asking = "scan", True, True
+    self.assertEqual(self.frame()[0][97], " ")
+
+  def test_without_github_it_ends_with_the_scan(self):
+    self.app.use_github = False
+    with mock.patch("threading.Thread"):
+      self.app.start()
+    self.assertIn(self.signs("wall"), glyphs.SPIN)
+    self.send("found", [("/code/a", "a")], run_id=self.app.run_id)
+    self.send("scanned", repo("a", [branch("x", commit=1)]), run_id=self.app.run_id)
+    self.send("done", run_id=self.app.run_id)
+    self.assertFalse(self.s.asking)
+
+  def test_the_sign_stands_left_of_the_count_and_keeps_its_place(self):
+    """What else the bar says moves over once, and gives way first where there is little room."""
+    self.load(repo("a", [branch("x", commit=1)], [tree("w", doing="merge")]))
+    self.at("wall")
+    self.assertIn("1 half done ", self.frame()[0])
+    where = set()
+    self.s.total = 33
+    for self.s.scanned, self.s.busy, self.s.asking in ((0, True, True), (9, True, True), (33, True, False), (33, False, True)):
+      top = self.frame()[0]
+      self.assertRegex(top, "1 half done  [%s] %2d/33 " % (glyphs.SPIN, self.s.scanned))
+      self.assertEqual(top[96:98], "3 ")
+      where.add(top.index("1 half done"))
+    self.assertEqual(len(where), 1)
+    top = self.frame(60)[0]
+    self.assertRegex(top[:58], "machine +[%s] 33/33 $" % glyphs.SPIN)
+
+  def test_one_sign_while_work_is_checked_too(self):
+    self.s.asking = True
+    self.load(repo("a", [branch("x", commit=1, proving=True)]))
+    self.at("wall")
+    self.s.scanned, self.s.total = 1, 1
+    for w, said in ((100, "checking 1  [%s] 1/1 "), (50, "[%s]1 ")):
+      top = self.frame(w)[0]
+      self.assertEqual(sum(top.count(c) for c in glyphs.SPIN), 1)
+      self.assertRegex(top, said % glyphs.SPIN)
+    self.s.asking = False
+    self.assertRegex(self.frame()[0], "[%s] checking 1 " % glyphs.SPIN)
+
+  def test_on_a_narrow_and_a_plain_screen(self):
+    self.s.asking, self.s.total = True, 33
+    self.at("wall")
+    top = self.frame(46)[0]  # no room for the count
+    self.assertIn(top[43], glyphs.SPIN)
+    self.assertNotIn("/33", top)
+    self.s.tier = "plain"
+    self.assertEqual(self.frame(46)[0][43], glyphs.spinner(0, "plain"))
+    self.assertGreater(self.app.patience(), 1)
+
+  def test_github_that_does_not_answer_ends_it(self):
+    for broken in (mock.Mock(side_effect=OSError), mock.Mock(return_value={})):
+      said = []
+      with mock.patch("lidless.github.fetch", broken):
+        self.app._ask_github(lambda *m: said.append(m[0]), mock.Mock(rs={}), True)
+      self.assertEqual(said[-1], "asked")
+
+
 class Proving(Case):
   """The screen moves by itself only while the sign turns."""
 

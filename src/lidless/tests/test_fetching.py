@@ -254,7 +254,7 @@ class Work(Case):
   def test_one_scan_at_the_end(self):
     self.begin()
     self.run_it("_fetching")
-    self.assertEqual(self.scans, [False])
+    self.assertEqual(self.scans, [True])  # GitHub too, however new its last answer is
 
   def test_a_fetch_that_breaks_ends_all_the_same(self):
     def fetch(rs, tell, job):

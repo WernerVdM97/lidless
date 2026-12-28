@@ -217,10 +217,17 @@ def eye(c, y, x, h, w, look=0.0, hues=("yellow", "orange", "red")):
   pixels(c, y, x, h, w, pixel)
 
 
-def exit_button(s, c, fg="fg_mute"):
-  """Three cells in the top right corner, the last one included, so that a thumb hits it."""
+def looking(s):
+  """Is a scan under way or GitHub being asked. The scan view has a sign of its own."""
+  return (s.busy or s.asking) and s.view != "scan"
+
+
+def exit_button(s, c, fg="fg_mute", alone=True):
+  """Three cells in the top right corner, the last one included, so that a thumb hits it. The first one has the sign of a
+  look that is under way, where it moves nothing, unless there is one beside it already."""
   on = s.pointed == ("quit",)
-  c.put(0, c.w - 3, " %s " % s.g["quit"], "fg" if on else fg, "surface_2" if on else None, bold=True, act=("quit",))
+  sign = spinner(s.now, s.g.tier) if looking(s) and alone else " "
+  c.put(0, c.w - 3, "%s%s " % (sign, s.g["quit"]), "fg" if on else fg, "surface_2" if on else None, bold=True, act=("quit",))
 
 
 def headline(s, c):
@@ -232,10 +239,11 @@ def headline(s, c):
   short = "%s%d" % (sign, left) if left else ""
   # the sign has its room also where the verdict has to give some up
   end = c.put(0, 1, cut(s.g("ok" if safe else "warn", text), c.w - 4 - (left and cells(short) + 2)), "on_accent", bold=True) + 2
-  notes = ["%s checking %d" % (sign, left)] if left else []
-  if s.busy:
-    notes.append("%d/%d" % (s.scanned, s.total))
-  elif s.now - s.seen >= 60:
+  notes, count = ["%s checking %d" % (sign, left)] if left else [], None
+  if looking(s):  # until GitHub has answered too, and as wide all the time, so that the sign stays in its place
+    count = "%s %*d/%d" % (sign, len(str(s.total)), s.scanned, s.total)
+    notes = ["checking %d" % left] * bool(left) + [count]
+  if s.now - s.seen >= 60:
     notes.append("seen %s ago" % ago(s.seen, s.now))
   broken = sum(1 for r in s.repos if r["error"])
   if broken and any(r["n"] for r in s.repos):
@@ -251,8 +259,10 @@ def headline(s, c):
       notes[0] = short
     else:
       notes.pop()
+  if count in notes:  # it was the last to give way, and stands last
+    notes.append(notes.pop(notes.index(count)))
   c.right(0, c.w - 3, "  ".join(notes), fg="on_accent")
-  exit_button(s, c, "on_accent")
+  exit_button(s, c, "on_accent", sign not in "".join(notes))
 
 
 def totals(s, c, y):
@@ -549,7 +559,7 @@ def about_repo(s, r):
     links.append((("%d PRs open%s" if g.tier == "plain" else g("pr", "%d open%s")) % (r["prs"], yours), {"fg": "blue", "link": r["web"] + "/pulls"}))
   if r["ci"]:
     icon, n, colour = groups(s, r["ci"])[0]
-    links.append(("%s%d checks" % (icon, n), {"fg": colour, "link": r["web"] + "/actions"}))
+    links.append(("%s%d checks" % (icon, n) + (" on %s" % clean(r["ci_on"]) if r["ci_on"] else ""), {"fg": colour, "link": r["web"] + "/actions"}))
   disk = [(g("clock", "fetched %s" % ago(r["fetched"], s.now)) if r["remote"] else "never pushed or fetched" if r["remotes"] else "no remote", dim)]
   weight = sum(n for n, _ in r["ignored"] or ())
   if weight > 5 << 20:
