@@ -51,7 +51,7 @@ _LOCAL = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_O
 _ALWAYS = ("-c", "core.fsmonitor=false", "-c", "log.showSignature=false", "-c", "log.mailmap=false")
 _MADE = "branch: Created from "  # the reflog's words
 # those of a move that makes no commit, the last for a move without a word
-_MOVED = re.compile(r"(pull|merge|fetch)\b.*: fast-forward$|(pull|rebase)\b.*\(finish\): |rebase finished: |reset: moving to |branch: Reset to |$", re.I)
+_MOVED = re.compile(r".*: fast-forward$|(pull|rebase)\b.*\(finish\): |rebase finished: |reset: moving to |branch: Reset to |$", re.I)
 _COMMITTED = re.compile(r"commit\b|cherry-pick\b|revert\b|am\b|(merge|pull)\b.*: Merge made by ")
 WORKED, UNSURE = "worked", "unsure"  # of _reflog, which gives them in a tuple of one
 SKIP = {"node_modules", ".git", ".cache", ".Trash"}
@@ -708,28 +708,32 @@ def _reflog(common, name, oid):
   """What the reflog of a branch at oid tells of a branch that never held work of its own: what it was made from, or None
   when only its place can tell, as it has no reflog, has moved along with others, or may well be an old one put back.
   Else (WORKED,) when a commit was made on it, and (UNSURE,) when nothing can be told."""
-  moved = unsure = False
+  moved = unsure = worked = copied = False
   try:
     with open(os.path.join(common, "logs", "refs", "heads", name), encoding="utf-8", errors="surrogateescape") as f:
       first = last = f.readline()
       for last in f:
         ids, _, said = last.rstrip("\n").partition("\t")
         old, new = ids.split(" ", 2)[:2]
-        if old != new:  # a rename writes a line too, and moves nothing
+        if said.startswith("Branch: copied "):  # what stands before it is of the other branch
+          moved, unsure, worked, copied = True, False, False, True
+        elif old != new and _MOVED.match(said):  # a rename writes a line too, and moves nothing
           moved = True
-          if _COMMITTED.match(said):
-            return WORKED,
-          unsure = unsure or not _MOVED.match(said)
+        elif old != new:
+          moved = True
+          worked, unsure = (True, unsure) if _COMMITTED.match(said) else (worked, True)
   except (FileNotFoundError, NotADirectoryError):
     return None
   except (OSError, ValueError):
     return UNSURE,
+  if worked:
+    return WORKED,
   if not first:
     return None
   ids, _, said = first.rstrip("\n").partition("\t")
   if unsure or ids.split(" ")[0].strip("0") or last.split(" ")[1:2] != [oid]:  # its creation has expired, or it moved without a word
     return UNSURE,
-  if said.startswith("clone:"):
+  if copied or said.startswith("clone:"):
     return None
   if not said.startswith(_MADE):
     return UNSURE,

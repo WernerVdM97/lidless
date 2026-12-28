@@ -143,12 +143,25 @@ class Fresh(Case):
     moves = {"merge": lambda: self.git("app", "merge", "-q", "--ff-only", "main"),
              "pull": lambda: self.git("app", "pull", "-q", "--ff-only", ".", "main"),
              "rebase": lambda: self.git("app", "rebase", "-q", "main"),
+             "cherry-pick": lambda: self.git("app", "cherry-pick", "--ff", "main"),
              "reset": lambda: self.git("app", "reset", "-q", "--hard", "main")}
     for name, move in moves.items():
       with self.subTest(name):
         self.git("app", "switch", "-q", "-c", name, "main~1")
         move()
         self.assertTrue(self.fresh(name))
+
+  def test_a_copy_has_the_reflog_of_another(self):
+    self.commit("app", msg="third")
+    self.publish("app", "main")
+    self.git("app", "branch", "-c", "main", "x")
+    self.assertTrue(self.fresh())
+    self.git("app", "switch", "-q", "x")
+    self.commit("app", msg="fourth")
+    self.git("app", "switch", "-q", "main")
+    self.git("app", "merge", "-q", "--ff-only", "x")
+    self.publish("app", "main")
+    self.assertFalse(self.fresh())
 
   def test_moved_onto_what_was_merged_it_is_not(self):
     self.git("app", "switch", "-q", "-c", "side", "main")
