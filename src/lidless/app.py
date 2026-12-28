@@ -799,7 +799,8 @@ class App:
     found = self.s.find(act)
     if found:
       where = views.place(*found)
-      self.copy(where, "copied %s" % views.home(where))
+      room = self.frame.w - 6 - len("copied ")  # what views.footer has for a message
+      self.copy(where, "copied %s" % views.tail(views.home(where), room))
 
   def _key(self, k):
     s = self.s

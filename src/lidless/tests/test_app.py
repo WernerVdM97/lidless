@@ -642,7 +642,10 @@ class Input(Case):
     super().setUp()
     self.load(repo("a", [branch("x", commit=3), branch("y", commit=2, up=False)], [tree("w", new=1)]), repo("b", [branch("x", commit=1)]), repo("clean"))
     self.opened, self.copied = [], []
-    for name, to in (("browse", self.opened.append), ("copy", lambda text, message: self.copied.append(text))):
+    def copy(text, message):
+      self.copied.append(text)
+      self.s.message = message
+    for name, to in (("browse", self.opened.append), ("copy", copy)):
       p = mock.patch.object(self.app, name, to)
       p.start()
       self.addCleanup(p.stop)
@@ -677,6 +680,19 @@ class Input(Case):
     self.key("a", "enter", "y", "down", "enter", "down", "y")
     self.assertEqual(self.opened, ["https://github.com/acme/a/tree/x", "https://github.com/acme/a"])
     self.assertEqual(self.copied, ["/code/a", "/code/x/w"])
+
+  def test_a_long_path_that_is_copied_keeps_its_end(self):
+    path = "/srv/" + "deep-folder/" * 14 + "code/app"
+    self.load(repo("app", [branch("x", commit=1)], path=path))
+    for w in (148, 50):
+      self.s.message = ""
+      self.app.draw(w, 39)
+      self.app._copy_path(("repo", path))
+      said = self.s.message
+      self.assertRegex(said, "^copied \u2026.*/code/app$")
+      self.assertEqual(len(said), w - 6)  # all the room the message has
+      self.assertIn(said, "".join(cell[0] for cell in self.app.draw(w, 39).rows[-1]))
+    self.assertEqual(self.copied[-2:], [path, path])
 
   def test_a_click_on_the_cross_quits_from_any_view(self):
     for keys in ((), ("a",), ("?",)):
