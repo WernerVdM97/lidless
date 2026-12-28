@@ -413,6 +413,8 @@ def _run(d, args, env, until, job, url):
 
 
 _NOISE = re.compile(r"(warning|hint):|From |Please make sure|and the repository exists|[*+=t-] |\W*\Z", re.I)
+# git 2.47 and later use the second wording where, as here, credential.interactive is false
+_LOGIN = re.compile(r"fatal: (could not read (Username|Password) .*terminal prompts disabled|unable to get (username|password) from user)\Z")
 _VAGUE = re.compile(r"fatal: (Could not read from remote repository|the remote end hung up|early EOF|protocol error)", re.I)
 
 
@@ -423,6 +425,8 @@ def _why(said):
   lines = [line for line in lines if not _NOISE.match(line)]
   own = [line for line in lines if re.match(r"fatal:|error:|! ", line)]
   line = own[0] if own else lines[-1] if lines else "git failed and did not say why"
+  if any(map(_LOGIN.match, own)):  # a helper may have failed with words of its own before it
+    return "the remote wants a login: run git fetch <remote> there once by hand"
   if _VAGUE.match(line):
     line = ([""] + lines[:lines.index(line)])[-1] or line
   return glyphs.cut(bare_url(re.sub(r"\A(?:fatal|error|remote): *", "", line, flags=re.I)), 200)

@@ -621,7 +621,8 @@ class Failing(Case):
                 "http://127.0.0.1:1/a.git?a=b c=hunter2", "ssh://me:hun/ter2@example.com/x", "me:hunter2@example.com:x", "https:/me:hunter2@127.0.0.1:1/a", "//me:hunter2@example.com/a"):
       with self.subTest(url):
         self.git("app", "config", "remote.origin.url", url)
-        self.assertNotRegex(json.dumps(self.fails("...")), "hun|ter2")
+        said = dict(self.fails("..."), path="")  # its folder has a random name
+        self.assertNotRegex(json.dumps(said), "hun|ter2")
 
   def test_a_list_that_fails(self):
     self.app()
@@ -708,7 +709,7 @@ class Failing(Case):
     self.git("app", "config", "credential.helper", helper)
     self.git("app", "config", "core.askPass", os.environ["GIT_ASKPASS"])
     self.git("app", "config", "remote.origin.url", "http://127.0.0.1:%d/a.git" % server.server_port)
-    self.fails("could not read Username .*terminal prompts disabled")
+    self.fails("wants a login")
     self.assertTrue(os.path.exists(ran))
 
   def test_git_does_not_start(self):
@@ -731,6 +732,15 @@ class Failing(Case):
                       ("remote: Not found.\nfatal: repository 'https://a:b@example.com/x/' not found\n", "repository 'https://example.com/x/' not found"),
                       ("\x1b[31mfatal:\x1b[m bad\x1b[K\n", "bad"), ("", "git failed and did not say why")):
       self.assertEqual(act._why(said), why)
+    login = "the remote wants a login: run git fetch <remote> there once by hand"
+    for said in ("fatal: could not read Username for 'https://example.com': terminal prompts disabled\n",
+                 "fatal: could not read Password for 'https://me@example.com': terminal prompts disabled\n",
+                 "fatal: unable to get username from user\n", "fatal: unable to get password from user\n",
+                 "fatal: no store here\nfatal: unable to get password from user\n"):
+      self.assertEqual(act._why(said), login, said)
+    other = "fatal: could not read Username for 'https://example.com': No such device or address\n"
+    self.assertEqual(act._why(other), "could not read Username for 'https://example.com': No such device or address")
+    self.assertEqual(act._why("remote: unable to get password from user\nfatal: repository not found\n"), "repository not found")
 
 
 class Ssh(Case):
