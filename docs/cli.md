@@ -104,7 +104,7 @@ What the remotes said then counts from there on, also for `ls` and `check` and w
 
 ## Clear
 
-<kbd>Ctrl</kbd> <kbd>x</kbd> on the wall, or a click on `to clear` in its totals, or on `3 removed` when nothing is left to clear, opens a page with the branches and stashes that have landed on a trunk of the remote, by repo; on a repo's page the key opens the same for that repo. You tick what may go, lidless asks, removes it with a backup, and lists what went.
+<kbd>Ctrl</kbd> <kbd>x</kbd> on the wall, or a click on `to clear` in its totals, or on `3 removed` when nothing is left to clear, opens a page with the branches and stashes that have landed on a trunk of the remote, by repo, and below them the worktrees that can go; on a repo's page the key opens the same for that repo. You tick what may go, lidless asks, removes it with a backup, and lists what went. Worktrees it names, with the command, and leaves to you.
 
 | Key | On this page |
 | --- | --- |
@@ -112,6 +112,7 @@ What the remotes said then counts from there on, also for `ls` and `check` and w
 | <kbd>a</kbd>, `all` | tick all with an exact proof; with all of these ticked, none |
 | <kbd>Enter</kbd>, `remove` | ask about what is ticked |
 | <kbd>u</kbd>, `put back` | put back the removed branch or stash in the footer |
+| <kbd>y</kbd>, `copy command` | copy the command that removes the worktree in the footer |
 | <kbd>↓</kbd> <kbd>↑</kbd> <kbd>j</kbd> <kbd>k</kbd> wheel, <kbd>PgUp</kbd> <kbd>PgDn</kbd>, <kbd>Home</kbd> <kbd>End</kbd> <kbd>g</kbd> <kbd>G</kbd> | move |
 | <kbd>Esc</kbd> <kbd>←</kbd> <kbd>h</kbd> <kbd>Backspace</kbd> | back, which drops the ticks |
 
@@ -119,9 +120,17 @@ What the remotes said then counts from there on, also for `ls` and `check` and w
 - Nothing is ticked beforehand. A tick belongs to the commit: when a branch moves, the tick goes.
 - The footer names the files that the branch added and dropped again and that no trunk ever had. No proof tells of those, and they go with the branch. The question names them again, and what rests on the weaker proof by the look right before it, whatever the line said. Only <kbd>y</kbd> or a click on `(y)es` removes, and a <kbd>y</kbd> held down since before the question does not count: the box says `let go of y first`.
 - Each item is checked again right before it goes. One that has moved, is checked out or is needed by a rebase, a worktree or another branch stays, as does one whose proof has become weaker than the question said, and its line says why. In a repo where no fetch of the last 24 hours saw the trunk as it is here, nothing can go: its title says `fetch first`, and <kbd>Ctrl</kbd> <kbd>f</kbd> does that. After a push of your own the trunk you pushed needs a new fetch as well: what is only in there stays until then, and its line says so.
-- Never removed: worktrees (a line says how many are to clear too), branches with a checkout, trunks, new branches, anything with work that is not on the remote's trunk, and anything on the remote. Your files are not touched.
+- Never removed: worktrees (see below), branches with a checkout, trunks, new branches, anything with work that is not on the remote's trunk, and anything on the remote. Your files are not touched.
 - While it works, <kbd>Esc</kbd> stops after the item it is at. Quitting waits for that item too: when that takes a moment, a line on the normal screen says so, and <kbd>Ctrl</kbd> <kbd>c</kbd> ends the wait. After it lidless prints what stayed and why, and any command that is left to you.
 - It works without `gh` and with `--no-github`, by what git can prove. `ls` and `check` never remove anything.
+
+### Worktrees
+
+Below the branches and stashes of a repo stands each worktree that can go: a detached one that is green, and one whose branch is. Its line has no box: the name of its folder, why it can go, the branch and the age. The footer gives the command, `git -C <repo> worktree remove <folder>`, which <kbd>y</kbd> or `copy command` copies, also over SSH. What it says of the folder is read when the cursor comes to rest on the line, and <kbd>y</kbd> and `copy command` read it once more and copy only what that answer allows; when you have moved on by then, nothing is copied. What happens between the copy and your paste lidless does not see, so paste it soon. In a window too narrow for all of it the command is not shown, only copied, and one too low says `and more: open a larger window` when it has to leave out something that goes. The branch stays, and can be ticked here after <kbd>Ctrl</kbd> <kbd>r</kbd>. A detached worktree may hold the last name of its commit: the footer says when that commit is then on no branch, though its work is on the trunk, and names the files that its commits added and dropped again, as for a branch. Commits that only the reflog of its `HEAD` holds, as after a checkout away from a commit on no branch, go with it too: the footer says how many of yours there are.
+
+Git refuses that command where there are edits or new files, but deletes ignored files without a word. So the footer names them under `goes for good`: all but symlinks and files that the main checkout (in a bare layout `base`) has with the same content. An ignored folder is named as `log/` and not looked into: look yourself before you remove it. Where the names cannot be read there is no command. A repo that was made in there since the last scan, or lies deeper than lidless looks or in a hidden folder, is not known to it.
+
+There is no command for the main checkout (switch it to another branch), for a locked worktree, for one with submodules, for one with a ref of its own (below `refs/worktree/`, `refs/bisect/` or `refs/rewritten/`), for one with another repo or worktree in its folder (also the `.git` of one in a folder that git tracks), where no fresh fetch lets anything go, or where the folder has changed since the scan. Where `status.showUntrackedFiles=no` would let git delete new files without asking, the command sets it back to `normal`.
 
 The backup of each is a ref below `refs/lidless/trash/` in the repo itself, so the commits stay, also those that only the reflog of the branch held. Below `REMOVED` the page lists them, also after a restart. They stay until you remove them: those older than 30 days get a tick box of their own, and going from there is for good. The question names each of these, with the number of commits that only the reflog held; where the window has no room for that, it has no yes. By hand, in the repo:
 
@@ -159,7 +168,7 @@ The mark after a repo's name is that of the checks on its default branch, whatev
 | muted red, marked `~` without a Nerd Font | commits still being checked for having landed. They count as red until then |
 | yellow | files or a merge that are not committed |
 | purple | stashes; the number counts those that have not landed. When all have, the brick is green with the mark of one to clear. On the repo's page each landed stash is green, and its footer names the proof. To drop several, start with the highest number: dropping one renumbers those above it |
-| green | merged into a trunk, itself or with the branch it was merged into, or landed there in another form, with nothing left to lose: can be deleted, by hand or on [the page that clears](#clear). Its worktree, if it has one, goes first and takes the ignored files in it along, so look at those. The footer names the proof of a landed one: `landed in origin/main as 3b8f21a`, or `landed in origin/main, in several commits` |
+| green | merged into a trunk, itself or with the branch it was merged into, or landed there in another form, with nothing left to lose: can be deleted, by hand or on [the page that clears](#clear). Its worktree, if it has one, goes first, by your own hand: that page gives the command and names the ignored files it takes along. The footer names the proof of a landed one: `landed in origin/main as 3b8f21a`, or `landed in origin/main, in several commits` |
 | half grey, half green with `✓` | landed on your local main only. It is still work: it counts as commits on no remote until main is pushed, and the footer says `landed in main here, main is not pushed`. The totals count these as `landed here` |
 | grey | nothing to do. With the mark of a merged pull request it is usually in another branch and not in main yet |
 | grey with a green sprout (`*` without a Nerd Font) | a branch that was just made and holds nothing yet. The footer says `new, nothing committed yet`. It is not one of the totals' `to clear`. Made from a trunk that is not pushed yet, the trunk is red and the new branch is not |
@@ -206,6 +215,6 @@ The footer of a worktree without a branch says where its commit stands. The firs
 
 When the commit belongs to a pull request that is open, closed, or merged into a branch that is no trunk, the footer and the row on the repo's page show that one.
 
-A green one counts as "to clear". `git worktree remove` takes its ignored files with it, so look at those first. On a narrow screen words are left out and branch names cut, never the command.
+A green one counts as "to clear", and [the page that clears](#clear) names it with the command and its ignored files, which `git worktree remove` takes with it. On a narrow screen words are left out and branch names cut, never the command.
 
 A `!` before the letter says that a merge, rebase, cherry-pick, revert or bisect is not finished in its checkout. The footer names it and what ends it.

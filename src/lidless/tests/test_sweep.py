@@ -1,7 +1,9 @@
 """The page that clears: what clean.py tells it, what may be ticked, what is handed over and the way back. Git runs only in throwaway repos."""
+import base64
 import io
 import os
 import shutil
+import subprocess
 import tempfile
 import time
 import unittest
@@ -10,6 +12,7 @@ from unittest import mock
 from lidless import clean, github, landed, popup, repos, sweep
 from lidless.app import HELD, TWICE, UNREAD
 from lidless.glyphs import TIERS
+from lidless.views import ago
 
 from . import ROOT, clone, test_app
 from .clone import Case
@@ -205,6 +208,9 @@ def gone(name, oid=A, age=60, kind="branch", folder="20270115-080000", message="
           "refs": [["refs/lidless/trash/%s/%s/%s" % (folder, kind, name), oid]]}
 
 
+NOTHING = {"why": "", "quiet": False, "goes": [], "alone": False, "dropped": [], "reflog": 0}
+
+
 class Fake(test_app.Case):
   """The dashboard with the threads of the test and a clean.py that writes down what it was handed."""
 
@@ -212,19 +218,20 @@ class Fake(test_app.Case):
     super().setUp()
     self.later, self.scans, self.handed = Later(), [], []
     self.weak, self.weaker, self.barred, self.no, self.files, self.trash = set(), set(), {}, {}, {}, {}
-    self.result = {}
+    self.result, self.disk = {}, {}  # disk: {path of a worktree: what differs from one with nothing to say}
     do = lambda what: lambda path, items, *now: self.do(what, path, items)
     for p in [mock.patch("lidless.app.threading", self.later), mock.patch("lidless.repos.each", lambda fn, items, n=1: [(i, fn(i)) for i in items])] + [
         mock.patch.object(clean, name, fn) for name, fn in (
           ("candidates", self.candidates), ("barred", lambda path, now: self.barred.get(path, "")), ("trash", lambda path: list(self.trash.get(path, []))),
           ("check", lambda path, item, now: (self.no.get(item["name"], ""), item["name"] not in self.weak | self.weaker)), ("dropped", lambda path, item: self.drop(item["name"])),
+          ("worktree", lambda item, main, near=(): dict(NOTHING, **self.disk.get(item["path"], {}))),
           ("remove", do("remove")), ("empty", do("empty")), ("restore", lambda path, e: self.do("restore", path, [e])[0]))]:
       p.start()
       self.addCleanup(p.stop)
     self.app.start = lambda fresh=False: self.scans.append(fresh)
 
   def candidates(self, rs):
-    return [clean._item(r, b, "merged into origin/main", b["name"] not in self.weak) for r in rs for b in r["branches"] + r["stashes"] if (b["clear"] or b["kind"] == "stash") and b["oid"]]
+    return [clean._item(r, b, "merged into origin/main", b["name"] not in self.weak) for r in rs for b in r["branches"] + r["stashes"] if (b["clear"] or b["kind"] == "stash") and b["oid"] and not b["tree"]]
 
   def drop(self, name):
     if name in self.files and self.files[name] is None:
@@ -307,11 +314,6 @@ class Opening(Fake):
       self.key("ctrl-x")
       self.assertIn("looking at what can go", self.said())
       self.assertEqual(list(self.later.waiting), ["_looking"])
-
-  def test_worktrees_are_counted_and_not_listed(self):
-    said = self.open(repo("a", [branch("x", clear=True, oid=A), branch("wt", clear=True, oid="", tree="/code/wt")], [tree("w%d" % n, clear=True) for n in range(2)]))
-    self.assertIn("3 worktrees are not cleaned here yet", said)
-    self.assertNotIn(" w0 ", said)
 
   def test_a_line_says_what_it_is(self):
     self.weak = {"y"}
@@ -895,6 +897,320 @@ class Trash(Fake):
     self.assertNotIn("is back", self.open(repo("a", [branch("x", oid=B)])))  # another one of that name
 
 
+def trees(*more, **k):
+  """A repo with a detached worktree and one on a merged branch, both to go."""
+  return repo("a", [branch("feature/done", clear=True, oid=A, tree="/code/x/wt", **k)],
+              [tree("base", main=True, branch="main", path="/code/a"), tree("det", clear=True, oid=B, landed=dict(PROOF)),
+               tree("wt", branch="feature/done", oid=A)] + list(more))
+
+
+PROOF = {"kind": "patch", "commit": C, "base": "origin/main", "local": False}
+REMOVE = "git -C /code/a worktree remove /code/x/"
+
+
+class Worktrees(Fake):
+  """The worktrees that can go: named, with the command, and never removed here."""
+
+  def read(self, *keys):
+    self.key(*keys)
+    self.app.files.since -= 1
+    self.app.draw(100, 36)
+    self.run_it("_ask_files")
+    return self.said()
+
+  def test_they_are_listed_below_the_items(self):
+    said = self.open(repo("a", [branch("x", clear=True, oid=A), branch("feature/done", clear=True, oid=B, tree="/code/x/wt")],
+                          [tree("det", clear=True, oid=C, landed=dict(PROOF)), tree("wt", branch="feature/done", oid=B)]))
+    self.assertNotIn("cleaned here", said)
+    rows = [line["name"] for _, key, line in self.s.page.rows if key]
+    self.assertEqual((rows[0], sorted(rows[1:])), ("x", ["det", "wt"]))
+    self.assertIn("squashed into origin/main in 3333333", said)
+    self.assertIn("merged into origin/main, on feature/done", said)
+    text = self.app.draw(100, 36).text()
+    det = next(line for line in text if " det " in line)
+    self.assertNotIn("[", det)
+    self.assertIn(self.s.g["worktree"], det)
+    self.assertTrue(det.rstrip().endswith(ago(NOW - 7200, self.s.now)))
+
+  def test_one_that_merged_a_pull_request(self):
+    pr = {"number": 12, "base": "main", "oid": B, "url": "https://example.com/12"}
+    self.assertIn("merged in #12", self.open(repo("a", [], [tree("det", clear=True, oid=B, merged=pr)], default="main", origin={"main": D})))
+
+  def test_nothing_else_to_clear_still_shows_them(self):
+    said = self.open(trees())
+    self.assertNotIn("nothing here can go", said)
+    self.assertIn(" a ", said)
+
+  def test_they_are_never_ticked(self):
+    self.open(trees())
+    for way in (("space",), ("a",)):
+      self.key(*way)
+      self.assertEqual(self.names(), [])
+    self.key("space")
+    self.assertIn("lidless removes no worktree", self.s.message)
+    self.click("item", "/code/a", "tree")
+    self.assertEqual(self.names(), [])
+    self.key("enter")
+    self.assertIsNone(self.s.box)
+
+  def test_the_footer_has_the_command(self):
+    self.disk = {"/code/x/det": {"goes": [".env", "log/"]}}
+    self.open(trees())
+    self.assertIn("looking at what is in the folder", self.said())
+    self.assertNotIn("worktree remove", self.said())
+    said = self.read("home")
+    for words in (REMOVE + "det", "goes for good: .env, log/", "copy command", "/code/x/det"):
+      self.assertIn(words, said)
+    self.assertNotIn("stays: ctrl-r", said)
+    said = self.read("down")
+    for words in (REMOVE + "wt", "nothing ignored goes along", "the branch feature/done stays: ctrl-r, then tick it here"):
+      self.assertIn(words, said)
+    self.assertEqual(self.handed, [])
+
+  def test_copy_command_as_copy_path_goes(self):
+    self.open(trees())
+    self.key("y")
+    self.assertEqual(self.app.raw, [])
+    self.read("home")
+    self.app.raw.clear()
+    want = "\033]52;c;%s\a" % base64.b64encode((REMOVE + "det").encode()).decode()
+    self.key("y")
+    self.assertEqual(self.app.raw, [])  # not before the folder is read again
+    self.run_it("_ask_copy")
+    self.assertEqual(self.app.raw, [want])
+    self.app.raw.clear()
+    self.click("copy-command")
+    self.run_it("_ask_copy")
+    self.assertEqual(self.app.raw, [want])
+    self.assertEqual(self.s.message, "copied the command")
+
+  def test_no_command(self):
+    for disk, words in (({"why": "it is locked: on a stick"}, "no command: it is locked: on a stick"),
+                        ({"why": "it has submodules", "goes": None}, "no command: it has submodules")):
+      self.disk = {"/code/x/det": disk}
+      self.open(trees())
+      said = self.read("home")
+      self.assertIn(words, said)
+      self.assertNotIn("worktree remove", said)
+      self.assertNotIn("copy command", said)
+      self.key("y", "space")
+      self.assertIn(disk["why"], self.s.message)
+      self.assertEqual(self.app.raw, [])
+      self.key("esc")
+
+  def test_where_nothing_may_go(self):
+    self.barred = {"/code/a": "no fetch of the last 24 hours saw it: fetch first (git fetch origin)"}
+    self.assertIn("fetch first, ctrl-f", self.open(trees()))
+    said = self.read("home")
+    self.assertIn("no command: no fetch of the last 24 hours", said)
+    self.assertNotIn("worktree remove", said)
+
+  def test_new_files_that_git_would_not_see(self):
+    self.disk = {"/code/x/det": {"quiet": True}}
+    self.open(trees())
+    self.assertIn("git -C /code/a -c status.showUntrackedFiles=normal worktree remove /code/x/det", self.read("home"))
+
+  def test_what_cannot_be_read_is_never_nothing(self):
+    path = "/code/x/det"
+    self.disk = {path: {"why": "what goes along for good cannot be read", "goes": None}}
+    self.open(trees())
+    said = self.read("home")
+    self.assertIn("no command: what goes along for good cannot be read", said)
+    self.assertNotIn("nothing ignored", said)
+    self.assertNotIn("worktree remove", said)
+
+  def test_many_names_and_narrow_windows(self):
+    self.disk = {"/code/x/det": {"goes": ["ignored-%02d.log" % n for n in range(20)]}}
+    self.open(trees())
+    self.read("home")
+    self.assertRegex(self.said(), r"goes for good: ignored-00\.log, .* and \d+ more")
+    for tier in TIERS:
+      self.s.tier = tier
+      for w, h in ((148, 39), (50, 39), (50, 20), (40, 14)):
+        c = self.app.draw(w, h)
+        self.assertEqual(c.over, [], (tier, w, h))
+        said = self.said(w, h)
+        self.assertIn("goes for good", said, (tier, w, h))
+        # the command whole or not at all
+        fits = len(REMOVE + "det") <= w - 4
+        self.assertIn(REMOVE + "det" if fits else "too long to show here, y copies it", said, (tier, w, h))
+        self.assertEqual("git -C" in said, fits, (tier, w, h))
+
+  def test_a_name_that_needs_quoting(self):
+    path = "/code/x/it's \"a\"\nb"
+    r = repo("a", [], [tree("det", path=path, clear=True, oid=B, landed=dict(PROOF))])
+    self.open(r)
+    self.read("home")
+    self.app.raw.clear()
+    self.key("y")
+    self.run_it("_ask_copy")
+    self.assertEqual(base64.b64decode(self.app.raw[0].split(";")[2][:-1]).decode(), clean._shell(("-C", "/code/a", "worktree", "remove", path)))
+
+  def test_a_commit_that_is_then_on_no_branch(self):
+    said = ("its commit 2222222222 is then on no branch",)
+    for k, told in ((dict(), True), (dict(local="topic"), False), (dict(tag="v1"), False), (dict(landed=dict(PROOF, kind="ancestor")), False)):
+      self.open(repo("a", [], [tree("det", **dict({"clear": True, "oid": B, "landed": dict(PROOF)}, **k))]))
+      self.assertEqual(said[0] in self.read("home"), told, k)
+      self.key("esc")
+
+  def test_a_low_window_still_says_what_is_lost(self):
+    self.open(repo("a", [], [tree("det", clear=True, oid=B, landed=dict(PROOF))]))
+    self.read("home")
+    said = self.said(50, 20)
+    for words in ("git -C /code/a", "nothing ignored goes along", "is then on no branch"):
+      self.assertIn(words, said)
+
+  def test_a_read_that_fails_has_no_command(self):
+    self.open(trees())
+    with mock.patch.object(clean, "worktree", side_effect=repos.GitError("odd")):
+      said = self.read("home")
+    self.assertIn("no command: whether it can go cannot be told", said)
+    self.key("y")
+    self.assertEqual((self.app.raw, self.s.message), ([], "no command: whether it can go cannot be told"))
+
+  def test_the_weaker_proof(self):
+    self.open(repo("a", [], [tree("det", clear=True, oid=B, landed=dict(PROOF, kind="content"))]))
+    said = self.read("home")
+    self.assertIn("weaker: every file reached origin/main", said)
+
+
+  def copied(self):
+    return [base64.b64decode(x.split(";")[2][:-1]).decode() for x in self.app.raw]
+
+  def pressed(self, **disk):
+    """y on a footer that was read, with the folder changed before the second read ends."""
+    self.disk = {}
+    self.open(trees())
+    self.read("home")
+    self.app.raw.clear()
+    self.key("y")
+    self.disk = {"/code/x/det": disk}
+
+  def test_y_copies_only_what_the_folder_allows_now(self):
+    self.pressed(why="it has moved since the scan")
+    self.run_it("_ask_copy")
+    self.assertEqual((self.app.raw, self.s.message), ([], "no command: it has moved since the scan"))
+    self.assertIn("no command: it has moved", self.said())
+
+  def test_y_says_when_more_goes_than_was_shown(self):
+    self.pressed(goes=[".env"])
+    self.run_it("_ask_copy")
+    self.assertEqual(self.copied(), [REMOVE + "det"])
+    self.assertIn("has changed", self.s.message)
+    self.assertIn("goes for good: .env", self.said())
+
+  def test_one_read_at_a_time(self):
+    self.pressed()
+    first = self.later.waiting["_ask_copy"]
+    self.key("y")
+    self.assertIs(self.later.waiting["_ask_copy"], first)
+    self.run_it("_ask_copy")
+    self.assertEqual(self.copied(), [REMOVE + "det"])
+
+  def test_nothing_is_copied_after_moving_on(self):
+    for way in (("down",), ("down", "up"), ("esc",), ("?",)):
+      self.pressed()
+      self.key(*way)
+      self.app.draw(100, 36)
+      self.run_it("_ask_copy")
+      self.assertEqual(self.app.raw, [], way)
+      self.assertIn("nothing was copied", self.s.message)
+      if self.s.view == "help":
+        self.key("esc")
+      if self.s.view == "clean":
+        self.key("esc")
+
+  def test_nothing_is_copied_after_a_scan(self):
+    self.pressed()
+    self.load(trees())
+    self.assertEqual(self.s.view, "clean")
+    self.run_it("_ask_copy")
+    self.assertEqual(self.app.raw, [])
+    self.assertIn("nothing was copied", self.s.message)
+
+  def test_the_footer_is_read_again_when_the_cursor_comes_back(self):
+    self.open(trees())
+    self.assertIn(REMOVE + "det", self.read("home"))
+    self.key("down")
+    self.disk = {"/code/x/det": {"why": "it is locked"}}
+    self.key("up")
+    said = self.said()
+    self.assertIn("looking at what is in the folder", said)
+    self.assertNotIn("worktree remove", said)
+    self.assertIn("no command: it is locked", self.read())
+
+  def test_a_new_scan_throws_the_answers_away(self):
+    self.open(trees())
+    self.read("home")
+    self.load(trees())
+    self.look()
+    said = self.said()
+    self.assertIn("looking at what is in the folder", said)
+    self.assertNotIn("worktree remove", said)
+
+  def test_the_folders_of_the_whole_scan_are_asked_about(self):
+    asked = []
+    with mock.patch.object(clean, "worktree", lambda item, main, near=(): asked.append(near) or dict(NOTHING)):
+      self.open(trees(), repo("b", [], path="/code/x/det/vendor"))
+      self.read("home")
+    self.assertIn("/code/x/det/vendor", asked[-1])
+    self.assertIn("/code/x/wt", asked[-1])
+
+  def test_what_is_not_green_is_not_listed(self):
+    for r in (repo("a", [], [tree("det", oid=B, landed=dict(PROOF))]),
+              repo("a", [branch("topic", oid=B, tree="/code/x/wt")], [tree("wt", branch="topic", oid=B)]),
+              repo("a", [], [tree("det", clear=True, oid=B, landed=dict(PROOF))], error="odd")):
+      self.open(r)
+      self.assertEqual([k for k in self.s.page.keys if k[1] == "tree"], [], r["trees"])
+      self.key("esc")
+
+  def test_the_weaker_proof_in_the_footer(self):
+    self.open(repo("a", [], [tree("det", clear=True, oid=B, landed=dict(PROOF, kind="content"))]))
+    self.assertIn("weaker proof: every version", self.read("home"))
+
+  def test_what_else_is_lost(self):
+    self.disk = {"/code/x/det": {"alone": True, "dropped": ["notes", "try.py"], "reflog": 2}}
+    self.open(repo("a", [], [tree("det", clear=True, oid=B, landed=dict(PROOF))]))
+    said = self.read("home")
+    for words in ("dropped on the way: notes, try.py", "2 commits that only its reflog holds go too", "is then on no branch", REMOVE + "det"):
+      self.assertIn(words, said)
+    for tier in TIERS:
+      self.s.tier = tier
+      for w, h in ((50, 20), (40, 14)):
+        self.assertEqual(self.app.draw(w, h).over, [])
+        said = self.said(w, h)
+        self.assertIn("goes for good", said, (w, h))
+        self.assertIn("and more: open a larger window", said, (w, h))
+    self.assertIn("dropped on the way: notes, try.py; 2 commits", self.said(148, 20))
+
+  def test_what_the_disk_says_is_held_by_nothing_now(self):
+    self.disk = {"/code/x/det": {"alone": True}}
+    self.open(repo("a", [], [tree("det", clear=True, oid=B, landed=dict(PROOF), local="topic")]))
+    self.assertIn("is then on no branch", self.read("home"))
+
+  def test_what_cannot_be_told_still_has_the_command(self):
+    self.disk = {"/code/x/det": {"alone": True, "dropped": None, "reflog": None}}
+    self.open(repo("a", [], [tree("det", clear=True, oid=B, landed=dict(PROOF))]))
+    said = self.read("home")
+    for words in ("cannot tell what files it dropped", "cannot tell what its reflog holds", REMOVE + "det"):
+      self.assertIn(words, said)
+
+  def test_one_commit_of_the_reflog(self):
+    self.disk = {"/code/x/det": {"reflog": 1}}
+    self.open(trees())
+    self.assertIn("1 commit that only its reflog holds goes too", self.read("home"))
+
+  def test_thousands_of_names_are_quick(self):
+    names = ["src/app/module%04d.js" % i for i in range(4000)]
+    at = time.monotonic()
+    said = sweep._goes(names, 144)
+    self.assertLess(time.monotonic() - at, .1)
+    self.assertRegex(said, r"^goes for good: src/app/module0000\.js, .* and \d+ more$")
+    self.assertLessEqual(len(said), 144)
+    self.assertEqual(sweep._goes(["a", "b"], 40), "goes for good: a, b")
+    self.assertEqual(sweep._goes(["x" * 50, "b"], 40), "goes for good: 2 ignored names")
+
+
 class Sizes(Fake):
   def test_every_size(self):
     long = "feature/" + "long-name-" * 9
@@ -1028,6 +1344,357 @@ class Real(Case):
     got = self.work(("remove", lines[1]))
     self.assertFalse(got[0][2]["done"])
     self.assertIn("no git repo", got[0][2]["why"])
+
+
+def files(top):
+  """Every file and link below top."""
+  return {os.path.relpath(os.path.join(at, f), top) for at, dirs, names in os.walk(top) for f in names + [d for d in dirs if os.path.islink(os.path.join(at, d))]}
+
+
+class RealWorktrees(Case):
+  """Real git: what the disk says of a worktree, and the command followed as it is printed."""
+  look = Real.look
+
+  def add(self, name="wt", *args):
+    path = os.path.join(os.path.realpath(self.top), name)
+    self.c.g("worktree", "add", "-q", *(args or ("--detach",)), path, "topic")
+    return path
+
+  def write(self, path, name, text="x\n"):
+    at = os.path.join(path, name)
+    os.makedirs(os.path.dirname(at), exist_ok=True)
+    with open(at, "w") as f:
+      f.write(text)
+
+  def ignore(self, *patterns):
+    self.write(self.c.common(), "info/exclude", "".join(p + "\n" for p in patterns))
+
+  def read(self, name="wt"):
+    """(the page, the line of that worktree, what was read of it)"""
+    page, r = self.look()
+    line, = [line for line in page.lines.values() if "tree" in line and line["name"] == name]
+    page.files[line["key"]] = sweep.dropped(line)
+    return page, line, page.files[line["key"]]
+
+  def test_detached_and_merged(self):
+    path = self.add()
+    page, line, got = self.read()
+    self.assertEqual((line["why"], line["branch"], line["tree"]["path"]), ("squashed into origin/main in %s" % self.c.rev("main~1")[:7], "", path))
+    self.assertEqual(got, NOTHING)
+    self.assertEqual(page.command(line["key"]), "git -C %s worktree remove %s" % (os.path.realpath(self.c.d), path))
+
+  def test_on_a_merged_branch(self):
+    self.add("wt", "-f")
+    page, line, got = self.read()
+    self.assertEqual((line["branch"], got["why"]), ("topic", ""))
+    self.assertIn("squashed into origin/main", line["why"])
+    self.assertIn("worktree remove", page.command(line["key"]))
+
+  def test_the_main_checkout_on_a_merged_branch(self):
+    self.c.g("checkout", "-q", "topic")
+    page, line, got = self.read("app")
+    self.assertIn("switch it to another branch", got["why"])
+    self.assertEqual(page.command(line["key"]), "")
+
+  def test_locked_with_and_without_a_reason(self):
+    path = self.add("wt", "-f")
+    for args, words in ((("--reason", "on a stick"), "it is locked: on a stick"), ((), "it is locked")):
+      self.c.g("worktree", "lock", *args, path)
+      page, line, got = self.read()
+      self.assertEqual((got["why"], page.command(line["key"])), (words, ""))
+      self.c.g("worktree", "unlock", path)
+
+  def test_submodules(self):
+    path = self.add("wt", "-f")
+    self.c.g("-C", path, "update-index", "--add", "--cacheinfo", "160000,%s,module" % self.c.rev("main"))
+    self.c.g("-C", path, "commit", "-qm", "a module")
+    self.c.fetch("main", "topic")
+    self.write(path, "module/stray", "mine\n")
+    read = lambda: clean.worktree(repos._item("tree", "wt", path=path, branch="topic", oid=self.c.rev("topic")), os.path.realpath(self.c.d))
+    got = read()
+    self.assertEqual((got["why"], got["goes"]), ("", ["module/"]))  # git removes it, and whatever lies in there
+    self.c.g("worktree", "remove", path)
+    path = self.add("wt", "-f")
+    os.rmdir(os.path.join(path, "module"))
+    self.c.g("clone", "-q", self.c.d, os.path.join(path, "module"))
+    self.c.g("-C", os.path.join(path, "module"), "checkout", "-q", "--detach", self.c.rev("main"))
+    self.assertIn("submodules", read()["why"])
+
+  def test_new_files_that_git_would_not_see(self):
+    path = self.add()
+    self.c.g("config", "status.showUntrackedFiles", "no")
+    page, line, got = self.read()
+    self.assertTrue(got["quiet"])
+    command = page.command(line["key"])
+    self.assertIn("-c status.showUntrackedFiles=normal", command)
+    self.write(path, "made since")
+    done = subprocess.run(["sh", "-c", command], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    self.assertNotEqual(done.returncode, 0)
+    self.assertTrue(os.path.exists(os.path.join(path, "made since")))
+
+  def test_what_goes_along(self):
+    path = self.add()
+    main = os.path.realpath(self.c.d)
+    self.ignore("*.env", "log/", "link", "*.cfg")
+    for name, text in ((".env", "mine\n"), ("log/deep/one", "x\n"), ("same.env", "both\n"), ("other.env", "here\n"), ("linked.cfg", "points back\n")):
+      self.write(path, name, text)
+    self.write(main, "same.env", "both\n")
+    self.write(main, "other.env", "there\n")
+    os.symlink(os.path.join(path, "linked.cfg"), os.path.join(main, "linked.cfg"))  # no copy: it is this very file
+    os.symlink("nowhere", os.path.join(path, "link"))
+    self.assertEqual(sorted(self.read()[2]["goes"]), [".env", "linked.cfg", "log/", "other.env"])
+
+  def test_in_a_bare_layout_the_copy_is_the_one_in_base(self):
+    c = self.c
+    layout = os.path.join(os.path.realpath(self.top), "layout")
+    os.makedirs(layout)
+    os.rename(os.path.join(c.d, ".git"), os.path.join(layout, ".git"))
+    c.d = layout
+    c.g("config", "core.bare", "true")
+    base = os.path.join(layout, "base")
+    c.g("worktree", "add", "-q", base, "main")
+    path = self.add()
+    self.ignore("*.env")
+    for at, name in ((path, "same.env"), (base, "same.env"), (path, "own.env")):
+      self.write(at, name)
+    self.assertEqual(self.read()[2]["goes"], ["own.env"])
+
+  def test_what_cannot_be_read(self):
+    path = self.add()
+    real = repos.git
+    def git(d, *args, **k):
+      if args[:1] == ("ls-files",) and "-o" in args:
+        raise repos.GitError("warning: could not open directory")
+      return real(d, *args, **k)
+    page, r = self.look()
+    line, = [line for line in page.lines.values() if "tree" in line]
+    with mock.patch.object(repos, "git", git):
+      self.assertEqual(sweep.dropped(line), dict(NOTHING, why="what goes along for good cannot be read: warning: could not open directory", goes=None))
+
+  def test_what_changed_since_the_scan(self):
+    path = self.add("wt", "-f")
+    page, r = self.look()
+    line, = [line for line in page.lines.values() if "tree" in line]
+    with open(os.path.join(path, "f"), "a") as f:
+      f.write("an edit\n")
+    self.assertIn("edits or new files", sweep.dropped(line)["why"])
+    self.c.g("-C", path, "checkout", "-q", "f")
+    self.c.g("-C", path, "checkout", "-q", "--detach", "main")
+    self.assertIn("has moved", sweep.dropped(line)["why"])
+    self.c.g("worktree", "remove", path)
+    self.assertIn("gone or moved", sweep.dropped(line)["why"])
+
+  def on_topic(self):
+    return self.add("wt", "-f")
+
+  def ask(self, path, branch="topic", near=()):
+    """What the disk says of a worktree that stands on topic, or on where it is now when detached."""
+    head = self.c.g("-C", path, "rev-parse", "HEAD")
+    item = repos._item("tree", "wt", path=path, branch=branch, oid=head)
+    return clean.worktree(item, os.path.realpath(self.c.d), near)
+
+  def commit(self, path, name, text="x\n", **env):
+    self.write(path, name, text)
+    self.c.g("-C", path, "add", name)
+    with mock.patch.dict(os.environ, env):
+      self.c.g("-C", path, "commit", "-qm", name)
+    return self.c.g("-C", path, "rev-parse", "HEAD")
+
+  def test_a_repo_in_a_folder_that_git_tracks(self):
+    path = self.on_topic()
+    self.commit(path, "lib/deep/code")
+    self.c.g("init", "-q", os.path.join(path, "lib"))
+    self.assertIn("lib/.git", self.ask(path)["why"])
+    shutil.rmtree(os.path.join(path, "lib", ".git"))
+    self.write(path, "lib/deep/.git", "gitdir: /nowhere\n")
+    with mock.patch.object(repos, "changes", lambda d: []):
+      self.assertIn("lib/deep/.git", self.ask(path)["why"])
+
+  def test_a_repo_below_in_another_case(self):
+    path = self.add("wt", "-f")
+    other = os.path.join(os.path.dirname(path), "WT", "vendor", "x")
+    os.makedirs(os.path.join(path, "vendor", "x"))
+    if not os.path.exists(other):
+      self.skipTest("this disk tells wt from WT")
+    self.assertIn("vendor/x is a repo", self.ask(path, near=[other])["why"])
+
+  def test_a_commit_while_it_is_read(self):
+    path, real = self.add(), clean._reflog_only
+
+    def late(*args):
+      self.c.g("-C", path, "commit", "-q", "--allow-empty", "-m", "late")
+      return real(*args)
+    with mock.patch.object(clean, "_reflog_only", late):
+      page, line, got = self.read()
+    self.assertIn("it has moved", got["why"])
+    self.assertEqual(page.command(line["key"]), "")
+
+  def test_a_worktree_or_a_repo_below(self):
+    path = self.on_topic()
+    self.ignore(".claude/", "vendor/")
+    inner = os.path.join(path, ".claude", "in")
+    self.c.g("worktree", "add", "-q", "--detach", inner, "main")
+    self.assertIn(".claude/in", self.ask(path)["why"])
+    self.c.g("worktree", "remove", inner)
+    self.assertEqual(self.ask(path)["why"], "")
+    self.c.g("init", "-q", os.path.join(path, "vendor", "x"))
+    self.assertIn("vendor/x", self.ask(path, near=[path, os.path.join(path, "vendor", "x"), path + "-other"])["why"])
+    self.assertEqual(self.ask(path, near=[path, path + "-other", os.path.join(path, "gone")])["why"], "")
+
+  def test_a_ref_of_its_own(self):
+    path = self.add()
+    blob = self.c.g("-C", path, "rev-parse", "HEAD:f")
+    for ref, oid in (("refs/worktree/x", blob), ("refs/bisect/bad", self.c.rev("main")), ("refs/rewritten/onto", self.c.rev("main"))):
+      self.c.g("-C", path, "update-ref", ref, oid)
+      self.assertIn(ref, self.ask(path, "")["why"])
+      self.c.g("-C", path, "update-ref", "-d", ref)
+
+  def test_files_that_a_detached_commit_dropped(self):
+    path = self.add()
+    self.commit(path, "notes", "long notes\n")
+    self.c.g("-C", path, "rm", "-q", "notes")
+    self.c.g("-C", path, "commit", "-qm", "drop notes")
+    got = self.ask(path, "")
+    self.assertEqual((got["alone"], got["dropped"]), (True, ["notes"]))
+    self.c.g("branch", "keep", self.c.g("-C", path, "rev-parse", "HEAD"))
+    got = self.ask(path, "")
+    self.assertEqual((got["alone"], got["dropped"]), (False, []))
+    self.c.g("branch", "-qD", "keep")
+    with mock.patch.object(clean, "dropped", side_effect=repos.GitError("odd")):
+      got = self.ask(path, "")
+    self.assertEqual((got["why"], got["dropped"]), ("", None))
+
+  def left(self, path, **env):
+    """A commit that a checkout leaves behind, so that only the reflog of HEAD has it."""
+    was = self.c.g("-C", path, "rev-parse", "HEAD")
+    self.c.g("-C", path, "checkout", "-q", "--detach")
+    new = self.commit(path, "idea", **env)
+    self.c.g("-C", path, "checkout", "-q", was)
+    return new
+
+  def test_commits_that_only_its_reflog_holds(self):
+    path = self.add()
+    self.assertEqual(self.ask(path, "")["reflog"], 0)
+    idea = self.left(path)
+    count = lambda: self.ask(path, "")["reflog"]
+    self.assertEqual(count(), 1)
+    self.c.g("tag", "keep", idea)
+    self.assertEqual(count(), 0)
+    self.c.g("tag", "-d", "keep")
+    other = self.add("other")
+    self.c.g("-C", other, "checkout", "-q", "--detach", idea)
+    self.assertEqual(count(), 0)  # another HEAD holds it
+    self.c.g("-C", other, "checkout", "-q", "--detach", "main")
+    self.assertEqual(count(), 0)  # and then its reflog
+    self.c.g("worktree", "remove", other)
+    self.assertEqual(count(), 1)
+    self.c.g("branch", "was", idea)
+    self.c.g("branch", "-qf", "was", "main")
+    self.assertEqual(count(), 0)  # the reflog of a branch holds it
+
+  def test_what_packed_refs_hold_stays(self):
+    path = self.add()
+    self.c.g("tag", "keep", self.left(path))
+    self.c.g("pack-refs", "--all")
+    self.assertEqual(self.ask(path, "")["reflog"], 0)
+
+  def test_a_branch_whose_worktree_is_not_green(self):
+    path = self.add("wt", "-f")
+    mine = self.c.g("-C", path, "commit-tree", "-p", "HEAD", "-m", "only here", "HEAD^{tree}")
+    self.c.g("-C", path, "update-ref", "refs/worktree/x", mine)  # nothing to see on the branch itself
+    page, _ = self.look()
+    self.assertEqual([line for line in page.lines.values() if "tree" in line], [])
+
+  def test_commits_of_others_in_its_reflog(self):
+    path = self.add()
+    self.left(path, GIT_AUTHOR_EMAIL="b@example.com", GIT_COMMITTER_EMAIL="b@example.com")
+    self.assertEqual(self.ask(path, "")["reflog"], 0)
+
+  def test_a_reflog_that_cannot_be_read(self):
+    path = self.add()
+    with mock.patch.object(clean, "_reflog_only", side_effect=repos.GitError("odd")):
+      got = self.ask(path, "")
+    self.assertEqual((got["why"], got["reflog"]), ("", None))
+
+  def test_a_copy_that_was_edited_since(self):
+    path = self.add()
+    self.ignore("*.env")
+    self.write(path, "a.env", "mine\n")
+    self.write(os.path.realpath(self.c.d), "a.env", "mine\n")
+    self.assertEqual(self.ask(path, "")["goes"], [])
+    at = os.path.join(path, "a.env")
+    was = os.stat(at)
+    self.write(path, "a.env", "MINE\n")
+    os.utime(at, ns=(was.st_atime_ns, was.st_mtime_ns))
+    self.assertEqual(self.ask(path, "")["goes"], ["a.env"])
+
+  def test_something_unfinished(self):
+    path = self.on_topic()
+    self.c.g("-C", path, "merge", "-q", "--no-commit", "--no-ff", "-s", "ours", "main")
+    self.assertIn("not finished", self.ask(path)["why"])
+
+  def test_the_folder_of_submodules(self):
+    path = self.on_topic()
+    os.makedirs(os.path.join(self.c.g("-C", path, "rev-parse", "--absolute-git-dir"), "modules"))
+    self.assertIn("submodules", self.ask(path)["why"])
+
+  def test_where_git_says_nothing(self):
+    path = self.on_topic()
+    with mock.patch.object(repos, "changes", side_effect=repos.GitError("odd")):
+      self.assertEqual(self.ask(path)["why"], "whether it has changed cannot be told: odd")
+
+  def test_only_the_commit_or_only_the_branch_has_moved(self):
+    path = self.on_topic()
+    was = repos._item("tree", "wt", path=path, branch="topic", oid=self.c.rev("topic"))
+    why = lambda: clean.worktree(was, "")["why"]
+    self.c.g("-C", path, "checkout", "-qb", "same")
+    self.assertIn("has moved", why())
+    self.c.g("-C", path, "checkout", "-q", "--ignore-other-worktrees", "topic")
+    self.assertEqual(why(), "")
+    self.commit(path, "more")
+    self.assertIn("has moved", why())
+
+  def test_a_folder_of_the_main_checkout_that_links_to_this_one(self):
+    path = self.on_topic()
+    self.commit(path, "cfg/keep")
+    self.ignore("*.env")
+    self.write(path, "cfg/a.env")
+    os.symlink(os.path.join(path, "cfg"), os.path.join(os.path.realpath(self.c.d), "cfg"))
+    self.assertEqual(self.ask(path)["goes"], ["cfg/a.env"])
+
+  def follow(self, name):
+    """Make a worktree with all that can lie in one, follow the command of its footer, and give what is gone."""
+    path = self.add(name)
+    main = os.path.realpath(self.c.d)
+    self.ignore("*.env", "log/", "link")
+    for n in (".env", "log/one", "copy.env"):
+      self.write(path, n)
+    self.write(main, "copy.env")
+    os.symlink("nowhere", os.path.join(path, "link"))
+    top = os.path.realpath(self.top)
+    before, refs = files(top), self.c.refs()
+    tracked = set(self.c.g("-C", path, "ls-files").split("\n"))
+    item = repos._item("tree", name, path=path, oid=self.c.rev("topic"))
+    got = clean.worktree(item, main)
+    self.assertEqual((got["why"], sorted(got["goes"])), ("", [".env", "log/"]))
+    page = sweep.Page("", "wall")
+    key = (main, "tree", path, item["oid"])
+    page.lines, page.files = {key: {"tree": item}}, {key: got}
+    clone.sh(main, "sh", "-c", page.command(key))
+    gone = before - files(top)
+    self.assertFalse(os.path.exists(path))
+    self.assertEqual(self.c.refs(), refs)
+    admin = os.path.join("app", ".git", "worktrees") + os.sep
+    mine = os.path.relpath(path, top) + os.sep
+    self.assertTrue(all(f.startswith((mine, admin)) for f in gone), gone)
+    lost = {f[len(mine):] for f in gone if f.startswith(mine)}
+    self.assertEqual(lost - tracked - {".git", "copy.env", "link"}, {".env", "log/one"})
+
+  def test_the_command_followed_in_sh(self):
+    self.follow("wt")
+
+  def test_the_command_for_a_folder_with_a_space_a_quote_and_a_newline(self):
+    self.follow("my \"w t\" it's\nodd $(x)")
 
 
 class Live(test_app.Live):

@@ -325,6 +325,8 @@ def buttons(s, c, act):
   each = list(BUTTONS)
   if act[0] == "item":  # its own action comes last, and is the last to give way
     each[2:] = s.page.buttons(act[1:])
+    if act[2] == "tree":
+      del each[0]  # no web page of its own, and the path wants the room
     while sum(len(words) + 4 for _, words in each) > c.w - 2:
       del each[0]
   for name, words in each:
@@ -1084,7 +1086,7 @@ KEYMAP = (("a-z enter", "open that repo", "wall"),
           ("ctrl-g ctrl-x", "lazygit, clear", ""),
           ("? q ctrl-c", "help, quit", ""),
           ("space a", "tick one, all", "clean"),
-          ("enter u", "remove, put back", "clean"),
+          ("enter u y", "remove, undo, copy", "clean"),
           ("down up j k pgup pgdn home end g G wheel", "scroll; others close", "help"))
 WHERE = {"wall": "on the wall", "repo": "in a repo", "": "on both", "clean": "on the page to clear", "help": "in the help"}
 SHOWN = {"a-z": "a to z", "up": "\u2191", "down": "\u2193", "left": "\u2190", "right": "\u2192", "enter": "Enter", "tab": "Tab",

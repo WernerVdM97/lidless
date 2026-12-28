@@ -295,12 +295,20 @@ class Keymap(Case):
         page = self.s.page
         page.found = {"/code/r03": {"items": {("/code/r03", "branch", "x", "x"): {
           "item": {"exact": True, "kind": "branch", "why": "merged"}, "key": ("/code/r03", "branch", "x", "x"), "name": "x", "letter": "F", "ts": 0, "at": "r03"}},
-          "barred": "", "trash": [], "errors": [], "trees": 0, "others": 0}}
+          "barred": "", "trash": [], "errors": [], "others": 0,
+          "trees": {("/code/r03", "tree", "/code/wt", "x"): {"name": "wt"}} if key == "y" else {}}}
         page.due = set()
         page.lay(self.s.repos)
-        with mock.patch.object(self.s, "find", lambda act: (self.s.repo_at("/code/r03"), None)):
+        if key == "y":  # only the line of a worktree has a command
+          page.at, page.command = page.keys[-1], lambda line: "git"
+          page.files[page.at] = {}
+        with mock.patch.object(self.s, "find", lambda act: (self.s.repo_at("/code/r03"), None)), \
+             mock.patch.object(self.app, "_ask_copy", lambda *a: None):  # the read before the copy
           self.done.clear()
           self.app.handle(("key", key))
+          if self.app.copying:
+            self.done.append("copy")
+            self.app.copying = None
         self.assertTrue(self.done or page.ticks, key)
 
   def test_every_key_in_the_table_does_something_and_none_is_missing(self):

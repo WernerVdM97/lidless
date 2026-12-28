@@ -5,6 +5,7 @@ only adds, asks nothing.
 The worst fault is to lose what is nowhere else, so in doubt an item stays, with a sentence that says why. `candidates`
 picks from what a scan has shown; `remove` believes none of it and asks git again, item by item, right before the act.
 It never pushes, fetches or runs gc, and the hooks of the repo run as they are: one that says no keeps the item.
+Worktrees it never removes: `worktree` only reads what the page needs to name the command.
 
 An item is {"repo", "kind": "branch" | "stash", "name", "oid", "why": the proof in words, "exact": False when only every
 file version was found on the base}, and of a stash its "message", since one commit may be in the list twice. One that was
@@ -26,6 +27,7 @@ kill at the wrong moment leaves a config.lock, which git names when it stops at 
 the parent of a stash hold is not backed up with the branch, as the stash still has it.
 """
 import calendar
+import filecmp
 import itertools
 import json
 import os
@@ -109,6 +111,14 @@ def _reset(r, b, base):
   except repos.GitError:
     return False
   return ids.split(" ")[1:2] == [b["oid"]] and said in {how + to for how in ("reset: moving to ", "branch: Reset to ") for to in (base, base.partition("/")[2])}
+
+
+def why_gone(r, t):
+  """(the words, is the proof exact) for a detached worktree that is clear."""
+  words = _pull_words(r, t["merged"]) if t["merged"] else ""
+  if words or not repos.on_remote(t["landed"]):
+    return words or "merged in #%d" % t["merged"]["number"], True
+  return _words(t["landed"]), t["landed"]["kind"] != "content"
 
 
 def _item(r, i, why, exact):
@@ -660,6 +670,161 @@ def dropped(r_path, item):
   return [name for name in names if last[name] not in had]
 
 
+# worktrees, which are never removed here -------------------------------
+def worktree(item, main, near=()):
+  """What the disk says now of a worktree of a scan: "why" its folder is not to be removed by git, or ""; "quiet", that
+  git would overlook new files there; "goes", what it would delete without a word, None with a "why";
+  "alone", that no branch or tag holds the commit of a detached one, "dropped", the files such a commit added and dropped
+  again; "reflog", how many commits of yours only its own reflog holds. None in the last two: cannot be told.
+  main: the folder of the main checkout, or "". near: the folders of all repos and worktrees of the scan. Reads only."""
+  got, d = {"why": "", "quiet": False, "goes": None, "alone": False, "dropped": [], "reflog": 0}, item["path"]
+  if not os.path.exists(os.path.join(d, ".git")):
+    return dict(got, why="its folder is gone or moved")
+  if item["main"]:
+    return dict(got, why="it is the main checkout: switch it to another branch")
+  try:
+    gitdir = repos._gitdir(d)
+    lock = os.path.join(gitdir, "locked")
+    if repos._there(lock):
+      said = _text(lock).strip()
+      return dict(got, why="it is locked" + (": " + said if said else ""))
+    if _moved(d, item):
+      return dict(got, why=_MOVED)
+    if repos.unfinished(gitdir, set())[0]["doing"]:
+      return dict(got, why="something is not finished in it: ctrl-r looks again")
+    if repos.changes(d):
+      return dict(got, why="it has edits or new files: ctrl-r looks again")
+    links = [e.split("\t", 1)[1] for e in repos.git(d, "ls-files", "-s", "-z").split("\0") if e.startswith("160000 ")]
+    # as git decides it, which then wants --force
+    if os.path.isdir(os.path.join(gitdir, "modules")) or any(os.path.exists(os.path.join(d, n, ".git")) for n in links):
+      return dict(got, why="it has submodules, which git does not remove with it")
+    why = _inside(d, near)
+    if why:
+      return dict(got, why=why)
+    got["alone"] = not item["branch"] and not repos.git(
+      d, "for-each-ref", "--count=1", "--format=x", "--contains", item["oid"], "refs/heads", "refs/tags", "refs/remotes")
+    said = repos.maybe(d, "config", "--get-all", "status.showUntrackedFiles").split()  # the last one holds
+    got["quiet"] = said[-1:] != [] and said[-1].lower() in ("no", "false", "off", "0")
+  except (repos.GitError, OSError) as e:
+    return dict(got, why="whether it has changed cannot be told: %s" % e)
+  try:
+    got["goes"] = _goes(d, main, links)
+  except (repos.GitError, OSError) as e:
+    return dict(got, why="what goes along for good cannot be read: %s" % e)
+  try:
+    got["dropped"] = dropped(d, {"kind": "branch", "oid": item["oid"]}) if got["alone"] else []
+  except Exception:  # as of a branch, this is no reason to keep the command back
+    got["dropped"] = None
+  try:
+    got["reflog"] = _reflog_only(d, gitdir, item["oid"])
+  except Exception:
+    got["reflog"] = None
+  # all of this may take seconds, and a commit since would be named nowhere
+  return dict(got, why=_MOVED) if _moved(d, item) else got
+
+
+_MOVED = "it has moved since the scan: ctrl-r looks again"
+
+
+def _moved(d, item):
+  head = repos.maybe(d, "symbolic-ref", "--quiet", "HEAD"), repos.maybe(d, "rev-parse", "--verify", "--quiet", "HEAD")
+  return head != ("refs/heads/" + item["branch"] if item["branch"] else "", item["oid"])
+
+
+def _inside(d, near):
+  """Why what lies in the folder of a worktree keeps it, or "": refs of its own, and checkouts that git's remove takes
+  along without a word. Of those below an ignored folder only the ones the clone or the scan know."""
+  refs = repos.git(d, "for-each-ref", "--format=%(refname)", "refs/worktree", "refs/bisect", "refs/rewritten").split("\n")
+  if refs[0]:
+    return "it has a ref of its own, %s, which goes with it" % refs[0]
+  folders = set()
+  for name in repos.git(d, "ls-files", "-z").split("\0"):
+    while "/" in name:
+      name = name.rpartition("/")[0]
+      if name in folders:
+        break
+      folders.add(name)
+  for name in sorted(folders):  # status and ls-files both pass over a .git
+    if os.path.lexists(os.path.join(d, name, ".git")):
+      return "%s/.git is a repo of its own, which would go with the folder" % name
+  top = os.path.realpath(d) + os.sep
+  others = [os.path.dirname(os.path.join(f, _text(os.path.join(f, "gitdir")).rstrip("\n"))) for f in _folders(repos.locate(d)[1])[1:]]
+  for path in others + list(near):
+    at = os.path.realpath(path)
+    if _same(at).startswith(_same(top)) and os.path.exists(at):
+      return "%s is a repo or worktree of its own, which would go with the folder" % at[len(top):]
+  return ""
+
+
+def _logged(text):
+  """The ids in a reflog, a ref or a HEAD."""
+  return {w for line in text.split("\n") for w in line.split(" ", 2)[:2] if repos._OID.fullmatch(w) and w.strip("0")}
+
+
+def _commits(d, ids):
+  """{id: the commit it leads to} of those that are here."""
+  asked = sorted(ids)
+  if not asked:
+    return {}
+  said = landed._git(d, "cat-file", "--batch-check", input="".join(i + "^{commit}\n" for i in asked).encode()).decode()
+  return {i: line.split()[0] for i, line in zip(asked, said.splitlines()) if line.split()[1] == "commit"}
+
+
+def _reflog_only(d, gitdir, tip):
+  """How many commits of yours go with the reflog of the HEAD of a worktree: what no ref, no other checkout and no other
+  reflog holds, but for what its HEAD now does."""
+  common = repos.locate(d)[1]
+  if repos._there(os.path.join(common, "reftable")):
+    raise repos.GitError("its reflogs are in a reftable")
+  mine = set(_commits(d, _logged(_text(os.path.join(gitdir, "logs", "HEAD")))).values())
+  if not mine:
+    return 0
+
+  def fail(e):
+    if not isinstance(e, FileNotFoundError):
+      raise repos.GitError("cannot read %s: %s" % (e.filename, e.strerror))
+
+  held = set(repos.git(d, "for-each-ref", "--format=%(objectname)").split())
+  for folder in _folders(common):
+    if os.path.realpath(folder) == os.path.realpath(gitdir):
+      continue
+    held |= _logged(_text(os.path.join(folder, "HEAD")))
+    for sub in ("logs", "refs"):
+      for at, _, files in os.walk(os.path.join(folder, sub), onerror=fail):
+        for f in files:
+          held |= _logged(_text(os.path.join(at, f)))
+  said = landed._git(d, "rev-list", "--stdin", input="".join(
+    "%s\n" % i for i in sorted(mine) + ["^" + c for c in sorted(set(_commits(d, held | {tip}).values()))]).encode()).decode().split()
+  if not said:
+    return 0
+  r = _open(d)
+  return len(set(said) & repos._yours(dict(r, me=_me(r)), said))
+
+
+def _goes(d, main, links):
+  """The ignored files of a worktree, but symlinks and what the main checkout has the same of, and the submodules that
+  are not filled in yet hold something. A folder ends in / and is not walked into."""
+  names = repos.git(d, "ls-files", "-z", "-o", "-i", "--exclude-standard", "--directory").split("\0")
+  out = [n + "/" for n in links if os.path.isdir(os.path.join(d, n)) and os.listdir(os.path.join(d, n))]
+  for name in filter(None, names):
+    at = os.path.join(d, name.rstrip("/"))
+    if not (os.path.islink(at) or main and not name.endswith("/") and _copy(at, os.path.join(main, name), d)):
+      out.append(name)
+  return out
+
+
+def _copy(path, other, d):
+  """Is other a file with the same content, which stays when the folder d goes."""
+  try:
+    if not (os.path.isfile(path) and os.path.isfile(other)):
+      return False
+    inside = os.path.realpath(other).startswith(os.path.realpath(d) + os.sep)  # through a link to a folder
+    filecmp.clear_cache()  # an answer is kept by size and time, which an edit need not change
+    return not inside and filecmp.cmp(path, other, shallow=False)
+  except OSError:
+    return False
+
+
 def _said(e):
   return str(e) if isinstance(e, repos.GitError) else "%s: %s" % (type(e).__name__, e)
 
@@ -676,9 +841,7 @@ def _me(r):
 
 def _loose(r, name):
   """The ids to keep of what only the reflog of the branch holds, when any of it is yours."""
-  ids = set()
-  for line in _text(os.path.join(r["common"], "logs", "refs", "heads", name)).split("\n"):
-    ids |= {oid for oid in line.split(" ", 2)[:2] if repos._OID.fullmatch(oid) and oid.strip("0")}
+  ids = _logged(_text(os.path.join(r["common"], "logs", "refs", "heads", name)))
   if not ids:
     return []
   there = landed._git(r["path"], "cat-file", "--batch-check", input="".join(i + "\n" for i in sorted(ids)).encode()).decode()

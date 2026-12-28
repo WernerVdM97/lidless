@@ -25,6 +25,7 @@ HELD = 1  # a y this soon after one that answered nothing is the same key still 
 AT_ONCE = .3  # seconds that quitting may wait for an item without a word
 UNREAD = .5  # seconds in which results that have just come up close on nothing: the key was meant for what was there before
 REST = .15  # seconds a selection has to hold still before git is asked about it
+LOOKING = "looking at the folder once more"
 
 
 def lazygit_command():
@@ -131,6 +132,8 @@ class State:
     if act[0] == "item":  # of the page that clears: by its commit, and what is in the trash is none of the scan
       if act[2] == "trash":
         return (r, None) if self.page and act[1:] in self.page.lines else None
+      if act[2] == "tree":
+        return next(((r, t) for t in r["trees"] if (t["path"], t["oid"]) == act[3:]), None)
       return next(((r, b) for b in r["stashes"] if b["oid"] == act[4]) if act[2] == "stash" else
                   ((r, b) for b in r["branches"] if (b["name"], b["oid"]) == act[3:]), None)
     if act[0] == "brick" and act[2] == "stash":
@@ -255,6 +258,8 @@ class App:
     self._early = float("-inf")  # when a y last answered nothing
     # the look the bases belong to, and the questions about the item in the footer: its base, the files it dropped
     self.looks, self.fork, self.files = 0, Rest(), Rest()
+    # the worktree under the cursor of the page that clears, and the read `y` waits for: [its line, is it still wanted]
+    self.on, self.copying = None, None
     # the work after a yes: its job, its thread, what came of each, the words for what runs, and since when the box is there
     self.job, self.worker, self.told, self.running, self.boxed = None, None, [], None, None
     self.stopped = float("-inf")  # when the hint was tapped; the clock may start at 0 with the process
@@ -300,7 +305,7 @@ class App:
     key = page.want if page and self.s.view == "clean" else None
     if self.files.due(key, page.files if page else ()):
       self.files.busy = True
-      threading.Thread(target=self._ask_files, args=(self.looks, page.lines[key]), daemon=True).start()
+      threading.Thread(target=self._ask_files, args=(self.looks, page.lines[key], sweep.near(self.s.repos)), daemon=True).start()
 
   def _ask_base(self, looks, key, ts, bases):
     found = None
@@ -309,8 +314,8 @@ class App:
     finally:  # also then, or nothing would be asked again
       self._post(None, "base", looks, key, found)
 
-  def _ask_files(self, looks, line):
-    self._post(None, "dropped", looks, line["key"], sweep.dropped(line))
+  def _ask_files(self, looks, line, near):
+    self._post(None, "dropped", looks, line["key"], sweep.dropped(line, near))
 
   @staticmethod
   def _known(rs):
@@ -761,6 +766,8 @@ class App:
           s.message = s.page.tick(act[1:])
     elif act[0] == "tick":
       s.message = s.page.tick(act[1][1:])
+    elif act[0] == "copy-command":
+      self._copy_command(act[1])
     elif act[0] == "tick-all":
       s.page.tick_all()
     elif act[0] == "ask-clean":
@@ -801,6 +808,56 @@ class App:
       where = views.place(*found)
       room = self.frame.w - 6 - len("copied ")  # what views.footer has for a message
       self.copy(where, "copied %s" % views.tail(views.home(where), room))
+
+  def _copy_command(self, act):
+    """Of a worktree on the page that clears, or why there is none."""
+    s = self.s
+    if act[0] != "item" or act[2] != "tree":
+      return
+    key = act[1:]
+    if self.copying:
+      s.message = LOOKING
+    elif key not in s.page.files:
+      s.message = "still looking at the folder"
+    elif not s.page.command(key):
+      s.message = s.page.tick(key)
+    else:  # what is there may be hours old: only what a new read allows is copied
+      self.copying, s.message = [act, True], LOOKING
+      threading.Thread(target=self._ask_copy, args=(self.looks, s.page, s.page.lines[key], sweep.near(s.repos)), daemon=True).start()
+
+  def _ask_copy(self, looks, page, line, near):
+    got = None
+    try:
+      got = sweep.dropped(line, near)
+    finally:  # also then, or y would be dead from here on
+      self._post(None, "copying", looks, page, line["key"], got)
+
+  def _copying(self, looks, page, key, got):
+    (act, wanted), self.copying = self.copying, None
+    s = self.s
+    here = page is s.page and looks == self.looks
+    was = here and page.files.get(key)
+    if here:
+      page.files[key] = got
+    if not (wanted and here) or s.box or s.view != "clean" or s.shows() != act:
+      s.message = "nothing was copied: press y on its line again"
+      return
+    command = page.command(key)
+    if not command:
+      s.message = page.tick(key)
+    else:
+      self.copy(command, "copied the command" if got == was else "copied, but what goes along has changed")
+
+  def _arrived(self):
+    """A worktree that the cursor comes to rest on is read anew, or its footer would grow old on an open page."""
+    s = self.s
+    on = s.shows() if s.view == "clean" else None
+    if self.copying and on != self.copying[0]:
+      self.copying[1] = False
+    if on != self.on:
+      self.on = on
+      if on and on[0] == "item" and on[2] == "tree":
+        s.page.files.pop(on[1:], None)
 
   def _key(self, k):
     s = self.s
@@ -860,6 +917,8 @@ class App:
       self.ask_clean()
     elif k == "u":
       self.put_back(act[1:])
+    elif k == "y":
+      self._copy_command(act)
 
   @staticmethod
   def _moves(height):
@@ -922,6 +981,7 @@ class App:
   def draw(self, w, h):
     self.s.now = time.time()
     self.s.g = glyphs.Glyphs(glyphs.tier(self.s.tier, w))
+    self._arrived()
     self.frame, self.drawn = views.draw(self.s, w, h), self._here()
     if self.s.box:
       self._draw_box(self.s.box)
