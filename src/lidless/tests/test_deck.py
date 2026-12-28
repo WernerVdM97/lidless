@@ -51,8 +51,16 @@ def dead():
   return p.pid
 
 
+def patient(case):
+  """A busy machine may take longer than lidless gives swd."""
+  p = mock.patch.object(deck, "LIMIT_S", 30)
+  p.start()
+  case.addCleanup(p.stop)
+
+
 class Folder(unittest.TestCase):
   def setUp(self):
+    patient(self)
     self.top = os.path.realpath(tempfile.mkdtemp(dir=ROOT))
     self.addCleanup(shutil.rmtree, self.top, True)
 
@@ -176,17 +184,9 @@ class Ask(Folder):
       os.kill(int(f.read()), 9)
 
 
-def patient(case):
-  """A busy machine may take longer than lidless gives swd."""
-  p = mock.patch.object(deck, "LIMIT_S", 30)
-  p.start()
-  case.addCleanup(p.stop)
-
-
 class AskFaces(Folder):
   def setUp(self):
     super().setUp()
-    patient(self)
 
   def test_it_asks_for_the_faces_of_the_folders(self):
     log = self.use(agents(), faces=own({"/nowhere/a": OWN, "/nowhere/c": {"plain": "c"}}))
@@ -212,14 +212,13 @@ class AskFaces(Folder):
     with contextlib.redirect_stderr(err):
       for name, case in cases.items():
         self.use(agents(), **case)
-        self.assertEqual(deck.Deck(None).faces_now(["/nowhere"]), {}, name)
+        self.assertIsNone(deck.Deck(None).faces_now(["/nowhere"]), name)
     self.assertEqual(err.getvalue(), "")
 
 
 class Both(Folder):
   def setUp(self):
     super().setUp()
-    patient(self)
     self.now, self.heard, self.drawn = 100.0, [], []
     self.deck = deck.Deck(self.heard.append, lambda: self.now, self.drawn.append)
     self.addCleanup(self.deck.stop)
@@ -273,11 +272,11 @@ class Both(Folder):
     self.idle()
     self.deck.know(["/nowhere/a"])
     self.assertFalse(self.deck.busy)
-    self.assertEqual((len(self.calls(log)), len(self.heard[0]), self.drawn), (2, 1, [{}]))
+    self.assertEqual((len(self.calls(log)), len(self.heard[0]), self.drawn), (2, 1, []))
     with mock.patch.dict(os.environ, LIDLESS_SWD="/nowhere/swd"):
       self.deck.know(["/nowhere/b"])
       self.idle()
-    self.assertEqual((self.heard[1], self.drawn[1]), ([], {}))
+    self.assertEqual((self.heard[1], self.drawn), ([], []))
 
   def test_the_answers_fail_apart(self):
     self.use(agents(), code=1, faces=own({"/nowhere/a": OWN}))
@@ -307,7 +306,7 @@ class Both(Folder):
     with mock.patch.object(deck, "LIMIT_S", 3):
       self.deck.know(["/nowhere/a"])
       self.idle()
-    self.assertEqual(self.drawn, [{}])
+    self.assertEqual((len(self.heard), self.drawn), (1, []))
 
 
 class Schedule(Folder):
@@ -525,8 +524,24 @@ class InTheApp(Folder):
       self.heard()
     self.assertEqual(self.calls(self.log).count("ls --json"), 3)
 
+  def test_a_glyph_stays_when_a_call_fails_and_when_the_agents_go(self):
+    self.use(agents(), faces=own({"/code/a": OWN}))
+    self.scan(repo("a"))
+    self.heard()
+    self.use(agents(), faces="what is this")
+    self.app.deck.ask()
+    self.heard()
+    self.assertEqual(found(*self.s.repos), {"a": OWN})
+    for said in ([("/code/a", FACE)], []):
+      self.app.inbox.put((None, "agents", said))
+      self.app.pump()
+      self.assertEqual(found(*self.s.repos), {"a": FACE if said else OWN})
+    self.use(agents(), faces=own({}))  # taken away in swarmdeck
+    self.app.deck.ask()
+    self.heard()
+    self.assertEqual(found(*self.s.repos), {"a": None})
+
   def test_a_repo_has_its_glyph_without_an_agent_and_keeps_it_over_a_rescan(self):
-    patient(self)
     log = self.use(agents(), faces=own({"/code/a": OWN, "/code/b": FACE}))
     self.scan(repo("a"))
     self.heard()

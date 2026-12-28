@@ -62,10 +62,10 @@ def parse(text):
 
 
 def parse_faces(text, paths):
-  """{folder: face} of those of `paths` that have a glyph."""
+  """{folder: face} of those of `paths` that have a glyph, None when it cannot be told."""
   said = json.loads(text)
   if said["version"] != 1:
-    return {}
+    return None
   return {p: _face(said["faces"][p]) for p in paths if p in said["faces"]}
 
 
@@ -103,7 +103,7 @@ def assign(repos, agents, faces={}):
 
 class Deck:
   """Asks on a thread of its own, one call at a time. Tells `heard` what parse() gave and then, where there are
-  repos, `drawn` what parse_faces() gave."""
+  repos, `drawn` what parse_faces() gave, or nothing when that call failed: the glyphs known by then still hold."""
 
   def __init__(self, heard, clock=time.monotonic, drawn=lambda got: None):
     self.heard, self.clock, self.drawn = heard, clock, drawn
@@ -146,7 +146,7 @@ class Deck:
           self.heard(got)
         if paths:
           got = self.faces_now(paths)
-          if not self.stopped:
+          if got is not None and not self.stopped:
             self.drawn(got)
         with self.lock:
           more = self.busy = not (self.stopped or self.asked.issuperset(self.paths))
@@ -158,7 +158,7 @@ class Deck:
     return self._call(["ls", "--json"], parse, [])
 
   def faces_now(self, paths):
-    return self._call(["faces", "--json", *paths], lambda text: parse_faces(text, paths), {})
+    return self._call(["faces", "--json", *paths], lambda text: parse_faces(text, paths), None)
 
   def _call(self, args, read, nothing):
     try:
