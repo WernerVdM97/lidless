@@ -16,11 +16,13 @@ SIGTSTP is ignored while active: a suspended dashboard would leave the tty raw. 
   ("eof",)           the input closed (from Terminal.wait)
 
 A lone Esc is only an Esc once ESC_S passes with nothing after it; until then the decoder
-holds it as a possible sequence start.
+holds it as a possible sequence start. A terminal without mode 1006 reports the mouse as `ESC [ M`
+and three bytes: its clicks and wheel are events as well, everything else it tells is dropped.
 """
 import codecs
 import fcntl
 import os
+import re
 import select
 import signal
 import struct
@@ -31,6 +33,8 @@ import tty
 ESC_S = 0.15  # an ssh hop can split an arrow's bytes by more than 50 ms
 LEAVE_S = 0.5
 _MAX_PENDING = 64
+_OLD_MOUSE = re.compile(rb"\x1b\[M([\s\S]{3})")
+_OLD_MOUSE_START = re.compile(rb"\x1b\[M[\s\S]{0,2}\Z")
 
 ENTER = "\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[?1000h\x1b[?1003h\x1b[?1006h"  # clicks first: not every terminal knows motion
 LEAVE = "\x1b[?2026l\x1b[0m\x1b[?1006l\x1b[?1003l\x1b[?1000l\x1b[?7h\x1b[?25h\x1b[?1049l"
@@ -67,30 +71,42 @@ def _mouse(params, final):
   return None
 
 
+def _sgr(report):
+  """An old mouse report as mode 1006 would have it, one of a release for what is dropped."""
+  b, x, y = (v - 32 for v in report.group(1))
+  return b"\x1b[<%d;%d;%dM" % ((b, x, y) if min(b, x, y) >= 0 and not b & 32 else (3, 1, 1))
+
+
 class Decoder:
   """Incremental input decoder. feed() returns the events the new bytes complete."""
 
   def __init__(self):
-    self._utf8 = codecs.getincrementaldecoder("utf-8")("replace")
-    self._buf = ""
+    self._buf = b""
 
   def feed(self, data):
-    self._buf += self._utf8.decode(data)
-    return self._parse()
+    # the bytes of an old report may be anything, so it is taken out before they are read as text
+    data = _OLD_MOUSE.sub(_sgr, self._buf + data)
+    start = _OLD_MOUSE_START.search(data)
+    at = start.start() if start else len(data)
+    utf8 = codecs.getincrementaldecoder("utf-8")("replace")
+    out, rest = self._parse(utf8.decode(data[:at]))
+    self._buf = rest.encode() + utf8.getstate()[0] + data[at:]
+    return out
 
   def pending(self):
-    """True while the buffer holds the start of an escape sequence."""
+    """True while the buffer holds the start of an escape sequence or of a letter."""
     return bool(self._buf)
 
   def flush(self):
     """The wait for the rest of a sequence ran out: a lone Esc is Esc, anything longer is
     dropped."""
-    out = [("key", "esc")] if self._buf == "\x1b" else []
-    self._buf = ""
+    out = [("key", "esc")] if self._buf == b"\x1b" else []
+    self._buf = b""
     return out
 
-  def _parse(self):
-    buf, n, i, out = self._buf, len(self._buf), 0, []
+  def _parse(self, buf):
+    """(events, the start of a sequence that is left)."""
+    n, i, out = len(buf), 0, []
     while i < n:
       ch = buf[i]
       if ch != "\x1b":
@@ -127,8 +143,7 @@ class Decoder:
       else:
         out.append(("key", "alt-" + _name(nxt)))
         i += 2
-    self._buf = buf[i:] if n - i <= _MAX_PENDING else ""
-    return out
+    return out, buf[i:] if n - i <= _MAX_PENDING else ""
 
   @staticmethod
   def _csi(params, final):

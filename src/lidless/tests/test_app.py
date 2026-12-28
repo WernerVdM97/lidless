@@ -444,6 +444,31 @@ class Still(Case):
     self.assertEqual([r["n"] for r in self.s.repos], [0, 0, 1, 0, 0])
     self.assertEqual(self.tiles(), was)
 
+  def said(self, mine=(), branches=None):
+    pull = {"number": 7, "url": "https://example.com/7", "title": "A change", "state": "open", "oid": "x", "base": "main", "fork": False,
+            "checks": {}, "branch": "x", "mine": True}
+    return {"checks": {}, "default": "main", "prs": len(mine), "open": [dict(pull, branch=n) for n in mine], "commits": {},
+            "branches": {n: [dict(pull, branch=n, state="merged", oid=n)] for n in branches or ()}}
+
+  def test_a_clean_repo_gets_no_tile_before_the_next_look(self):
+    rs = lambda: self.rs() + (repo("merged", [branch("main"), branch("x")]),)
+    self.load(*rs())
+    was = self.tiles()
+    self.send("answer", "/code/clean", self.said(mine=["main"]), (0, 0, [], {}), {})
+    self.send("answer", "/code/merged", self.said(branches=["x"]), (0, 0, [], {}), {})
+    r = {r["name"]: r for r in self.s.repos}
+    self.assertEqual((len(r["clean"]["mine"]), {b["name"]: b["clear"] for b in r["merged"]["branches"]}), (1, {"main": False, "x": True}))
+    self.assertEqual(self.tiles(), was)
+    for one in rs():
+      self.send("scanned", one)
+    self.send("done", {"/code/clean": (self.said(mine=["main"]), (0, 0, [], {}), {}), "/code/merged": (self.said(branches=["x"]), (0, 0, [], {}), {})})
+    self.assertLessEqual({"clean", "merged"}, {r["name"] for r in self.s.repos if views.on_wall(r)})
+
+  def test_work_only_here_is_never_held_back(self):
+    self.load(*self.rs())
+    self.send("answer", "/code/clean", None, (1, 0, [], {}), {})
+    self.assertIn("/code/clean", {r["path"] for r in self.s.repos if views.on_wall(r)})
+
   def test_the_next_look_lays_the_wall_out_again(self):
     rs = self.rs()
     self.send("found", [(r["path"], r["name"]) for r in rs])

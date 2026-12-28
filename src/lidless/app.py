@@ -18,7 +18,9 @@ import time
 from . import deck, github, glyphs, landed, palette, repos, term, views
 
 KEYS = "ABCDEFGHIJKLMNOPRSTUVWXYZ"  # without Q, which quits
-TWICE = .4  # seconds in which a Tab after a click is the other half of a double tap, as a phone sends it
+# seconds in which a Tab after a click is the other half of a double tap, as a phone sends it, and a click after one that
+# changed the view the other half of a double click
+TWICE = .4
 REST = .15  # seconds a selection has to hold still before git is asked about it
 
 
@@ -157,7 +159,8 @@ class State:
       self.row = items[min(max(at + by, 0), len(items) - 1)]
 
   def keep_in_view(self):
-    first = next((i for i, b in enumerate(self.rows) if isinstance(b, dict)), 0)
+    # the first item brings its heading along, but not while pinned: a click must not move what it hit
+    first = None if self.pin else next((i for i, b in enumerate(self.rows) if isinstance(b, dict)), 0)
     self.top = max(self.top, self.row - self.height + 1)
     self.top = min(self.top, 0 if self.row == first else self.row, max(0, len(self.rows) - self.height))
 
@@ -210,6 +213,7 @@ class App:
     self.deck = deck.Deck(lambda got: self._post(None, "agents", got))  # of no run: a rescan keeps it
     self.drawn = None  # (view, repo) of the frame
     self._tap = None  # the last click: (what it pinned or None, when), until a key follows
+    self._turned = None  # the last click that changed the view: (where, when), until a key follows
     # the look the bases belong to, whether git is being asked, and since when what has been wanted
     self.looks, self.asking, self.resting = 0, False, (None, 0)
 
@@ -404,12 +408,16 @@ class App:
         elif s.pin:
           s.hover = None  # without a pin the footer keeps it, so that its buttons can be reached
         return True
-      self._tap = None, time.monotonic()
+      now = time.monotonic()
+      self._tap = None, now
+      if self._turned and self._turned[0] == ev[1:] and now - self._turned[1] < TWICE:
+        return True  # the second half of a double click, whose first half did it all
       if act == ("quit",):
         return False
       elif act:
-        s.message = ""
+        s.message, was = "", (s.view, s.open)
         self._click(act)
+        self._turned = (ev[1:], now) if (s.view, s.open) != was else None
     elif ev[0] == "wheel" and s.view == "tree":
       s.move(3 * ev[1])
     elif ev[0] == "wheel" and s.view == "wall":
@@ -422,7 +430,7 @@ class App:
         if tap[0] and tap[0] == s.pin:
           self._open(tap[0])
         return True  # whatever else was tapped twice has had its click
-      s.message = ""
+      s.message, self._turned = "", None
       return self._key(ev[1])
     return ev[0] != "eof"
 

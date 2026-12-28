@@ -83,7 +83,9 @@ On a repo's page a second click opens the pull request, else the branch. A stash
 
 The last line of the footer has buttons for the item it shows: `open` does what a second click does, `copy path` copies the path beside it, and `lazygit` is there when it is installed. An item without a folder of its own, such as a branch that is not checked out, has that of its repo, after the word `repo`.
 
-Some phone clients send a <kbd>Tab</kbd> for a quick double tap. Within 0.4 seconds of a click it counts as the second click.
+Some phone clients send a <kbd>Tab</kbd> for a quick double tap. Within 0.4 seconds of a click it counts as the second click. When a click has opened another view, a second one at the same place within that time does nothing, so a double click on `open` opens one thing.
+
+In an old terminal that reports the mouse without SGR coordinates (mode 1006), clicks and the wheel work up to column and row 223, and hovering does nothing.
 
 ## lazygit
 

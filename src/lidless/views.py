@@ -296,7 +296,7 @@ def buttons(s, c, act):
       x = c.put(y, x, " %s " % words, bg="surface_3" if on else "surface_2", bold=True, act=(name, act)) + 2
   r, b = s.find(act)
   at = place(r, b)
-  if b and at == r["path"] and at not in (b["tree"], b["path"]):
+  if at == r["path"] and (at not in (b["tree"], b["path"]) if b else act[0] == "brick"):
     x = c.put(y, x, "repo ", "fg_mute")  # the item has no folder of its own
   elif b and b["kind"] != "ignored" and s.g["tree"]:
     x = c.put(y, x, s.g["tree"] + " ", "fg_mute")
@@ -573,11 +573,11 @@ def weight(r):
 
 
 def on_wall(r):
-  """Has it a tile? A proof that comes later neither takes one away nor brings one, see `App._done`."""
-  if r["wall"]:
-    return True
-  return bool(r["n"] or r["error"] or r["mine"] or unfinished(r) or stashes_landed(r)
-              or any(b["clear"] and (r["wall"] is None or b["merged"] or not b["landed"]) for b in r["branches"] + r["trees"]))
+  """Has it a tile? An answer that comes later neither takes one away nor brings one, see `App._done`, but for work
+  that only this machine has."""
+  if r["wall"] is not None:
+    return bool(r["wall"] or r["n"] or r["error"])
+  return bool(r["n"] or r["error"] or r["mine"] or unfinished(r) or stashes_landed(r) or any(b["clear"] for b in r["branches"] + r["trees"]))
 
 
 NARROWEST, LOWEST = 16, 3  # a tile with room for a brick
@@ -641,16 +641,16 @@ def grid(n, h, w):
 @functools.lru_cache(8)  # for the frames of a loading sign
 def fill(sizes, h, w):
   """The places (y, x, h, w) of tiles that fill h rows, every one tall enough to show a brick, or None. sizes: (bricks,
-  cells of the name, columns beside it) of each. Of the ways to share the room, from by size to all the same and from
-  whole names to cut ones, the one that hides the least, a brick for three letters."""
+  cells of the name, columns beside it, rows above the bricks) of each. Of the ways to share the room, from by size to
+  all the same and from whole names to cut ones, the one that hides the least, a brick for three letters."""
   best = None
   for longest in range(LONGEST, -1, -2):
     for power in (.8, .4, 0):
-      tree, known = halves([(max(n, 3) ** power, max(NARROWEST, beside + min(name, longest))) for n, name, beside in sizes]), {}
+      tree, known = halves([(max(n, 3) ** power, max(NARROWEST, beside + min(name, longest))) for n, name, beside, _ in sizes]), {}
       if least(tree, h, known) > w:
         continue
       places = split(tree, 0, 0, h, w, known)
-      lost = sum(3 * max(0, n - grid(n, th, tw)[2]) + max(0, min(name, LONGEST) + beside - tw) for (n, name, beside), (_, _, th, tw) in zip(sizes, places))
+      lost = sum(3 * max(0, n - grid(n, th - over, tw)[2]) + max(0, min(name, LONGEST) + beside - tw) for (n, name, beside, over), (_, _, th, tw) in zip(sizes, places))
       if best is None or lost < best[0]:
         best = lost, places
       if not lost:
@@ -661,7 +661,7 @@ def fill(sizes, h, w):
 def fit(s, risky, h, w):
   """The tiles of the wall, none where they do not fit. They go by what a scan leaves as it is: room for the checks is there before
   GitHub answers, and for a face before an agent comes, so that neither moves a tile."""
-  sizes = tuple((r["wall"] or weight(r), cells(clean(r["name"])), 6 + s.seat + len(shortcut(r)) + 2 * (r["host"] == "github.com")) for r in risky)
+  sizes = tuple((r["wall"] or weight(r), cells(clean(r["name"])), 6 + s.seat + len(shortcut(r)) + 2 * (r["host"] == "github.com"), int(bool(r["error"] and (r["bricks"] or r["stashes"])))) for r in risky)
   return [(r,) + at for r, at in zip(risky, fill(sizes, h, w) or ())]
 
 
@@ -755,7 +755,7 @@ def tile(s, c, r, y, x, h, w):
     c.put(y, at, (full if at + cells(full) + 1 < x + w else icon) + " ", colour)
   if r["error"]:
     c.put(y + 1, x + 2, cut(r["error"], w - 4), "red")
-    return
+    y, h = y + 1, h - 1  # what was read stands below it
   bricks = [ident(b) + (b,) for b in r["bricks"]]
   if r["stashes"]:  # after the bricks that hold work
     bricks.insert(sum(working(r, b) for b in r["bricks"]), ("stash", "", None))

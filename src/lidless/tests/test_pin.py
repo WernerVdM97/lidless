@@ -151,6 +151,13 @@ class Wall(Mouse):
     self.assertEqual((self.s.view, self.s.pin), ("wall", self.X))
 
 
+  def test_enter_opens_the_brick_under_the_pointer_in_another_repo(self):
+    self.hover("brick", "/code/b", "branch", "x")
+    self.assertEqual(self.s.hot[1], "/code/a")
+    self.key("enter")
+    self.assertEqual(self.s.open, "/code/b")
+
+
 class DoubleTap(Mouse):
   """A phone sends a click and a Tab for two quick taps."""
 
@@ -223,6 +230,45 @@ class Page(Mouse):
     self.hover(*self.row("branch", "z"))
     self.assertIn("about y", self.foot())
 
+  def test_enter_and_o_open_the_line_under_the_pointer(self):
+    self.key("a")
+    for k in ("enter", "o"):
+      self.hover(*self.row("branch", "z"))
+      self.assertEqual(self.s.current()["name"], "x")
+      self.key(k)
+      self.assertEqual(self.opened.pop(), "https://github.com/acme/a/tree/z", k)
+
+  def test_the_wall_forgets_what_was_under_the_pointer_or_pinned_on_a_page(self):
+    for do in (self.hover, self.click):
+      for back in (lambda: self.key("left"), lambda: self.click("back")):
+        self.s.zoom("/code/a")
+        self.s.hot = "repo", "/code/b"
+        do(*self.row("branch", "z"))
+        back()
+        self.assertEqual((self.s.view, self.s.pin), ("wall", None))
+        self.assertNotIn("about z", self.foot())
+        self.key("enter")
+        self.assertEqual((self.s.open, self.s.current()["name"]), ("/code/b", "x"))
+
+  def test_a_click_never_scrolls(self):
+    self.load(repo("a", [branch("b%02d" % i, commit=99 - i) for i in range(40)]))
+    first = self.row("branch", "b00")
+    for back, by in ((("key", "up"), 1), (("wheel", -1), 1), (("key", "home"), 5)):
+      self.opened.clear()
+      self.s.zoom("/code/a")
+      self.app.draw(100, 36)
+      while self.s.top < 1:
+        self.key("down")
+      x, y = self.where(*first)
+      for _ in range(2):
+        self.app.handle(("click", x, y))
+        self.app.draw(100, 36)
+        self.assertEqual(self.s.top, 1)
+      self.assertEqual(self.opened, ["https://github.com/acme/a/tree/b00"])
+      self.app.handle(back)
+      self.app.draw(100, 36)
+      self.assertEqual(self.s.top, 0, back)  # the heading is back
+
   def test_what_has_no_page_opens_none(self):
     self.key("a")
     for row in (self.row("branch", "y"), self.row("tree", "/code/x/w"), self.row("stash", "stash@{1}"), self.row("ignored", "old")):
@@ -270,6 +316,41 @@ class Page(Mouse):
     self.app.draw(100, 36)
     self.app.handle(("click", x, y))
     self.assertEqual((self.opened, self.s.pin), ([], self.row("branch", "z")))
+
+
+class Turned(Mouse):
+  """The second half of a double click does not act on the view the first half opened."""
+
+  def test_a_double_click_on_open_opens_one_thing(self):
+    self.s.select(Wall.X)
+    x, y = self.where("open")
+    self.app.handle(("click", x, y))
+    self.assertEqual(self.where("open"), (x, y))  # the button is in the same place there
+    self.app.handle(("click", x, y))
+    self.assertEqual((self.s.view, self.opened), ("tree", []))
+
+  def again(self, later=0, dx=0, key=None):
+    self.s.view, self.app._turned = "wall", None
+    self.s.select(Wall.X)
+    x, y = self.where("open")
+    self.app.handle(("click", x, y))
+    self.app.draw(100, 36)
+    if key:
+      self.key(key)
+    if later:
+      at, when = self.app._turned
+      self.app._turned = at, when - later
+    self.app.handle(("click", x + dx, y))
+    return len(self.opened)
+
+  def test_later_elsewhere_or_after_a_key_it_is_a_click(self):
+    self.assertEqual([self.again(), self.again(later=.5), self.again(dx=1), self.again(key="y")], [0, 1, 2, 3])
+
+  def test_a_click_that_changed_no_view_holds_up_nothing(self):
+    self.key("a")
+    self.click("copy")
+    self.click("copy")
+    self.assertEqual(self.copied, ["/code/x/w"] * 2)
 
 
 class Kept(Mouse):
@@ -370,6 +451,7 @@ class Buttons(Mouse):
     self.assertEqual((self.copied, self.ran), (["/code/x/w"], ["/code/x/w"]))
     self.click("open")
     self.assertEqual((self.s.view, self.s.current()["name"]), ("tree", "x"))
+    self.app._turned = None  # long ago
     self.click("open")
     self.assertEqual(self.opened, ["https://github.com/acme/a/tree/x"])
     self.click("row", "/code/a", "stash")
@@ -393,6 +475,13 @@ class Buttons(Mouse):
     self.assertIn("/code/old", self.app.draw(100, 36).text()[-2])
     self.click("copy")
     self.assertEqual(self.copied.pop(), "/code/old")
+
+  def test_the_path_of_the_repo_has_the_word_repo_before_it(self):
+    for act, own in ((Wall.X, True), (Wall.Y, False), (("brick", "/code/a", "stash", ""), False)):
+      self.s.select(act)
+      self.assertEqual("repo /code/a" not in self.app.draw(100, 36).text()[-2], own, act)
+    self.s.select(("repo", "/code/a"))  # its path is its own
+    self.assertNotIn("repo /code/a", self.app.draw(100, 36).text()[-2])
 
   def test_a_long_path_keeps_its_end(self):
     long = "/code/" + "deep/" * 30 + "end"

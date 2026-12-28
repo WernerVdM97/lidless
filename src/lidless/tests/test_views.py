@@ -1,4 +1,5 @@
 import os
+import re
 import tempfile
 import unittest
 from unittest import mock
@@ -147,6 +148,14 @@ class Room(unittest.TestCase):
           s.seat = seat
           wall = "\n".join(views.draw(s, 160, 45).text())
           self.assertEqual([r["name"] for r in s.repos if " %s %s " % (r["name"], r["key"].lower()) not in wall and r["n"]], [], (tier, seat))
+
+  def test_tiles_never_overlap_nor_leave_their_room(self):
+    # by share alone the first of these would be 15 columns wide, and the first two of the others share 5 rows
+    for sizes, h, w in ((((20, 3, 6, 0), (40, 28, 6, 0)), 7, 40), (((1, 3, 6, 0), (1, 28, 6, 0), (2, 8, 6, 0), (8, 8, 6, 0), (40, 28, 6, 0)), 20, 40)):
+      seen = [(j, i) for y, x, th, tw in views.fill(sizes, h, w) for j in range(y, y + th) for i in range(x, x + tw)]
+      self.assertEqual(sorted(seen), [(j, i) for j in range(h) for i in range(w)])
+      for _, _, th, tw in views.fill(sizes, h, w):
+        self.assertTrue(th >= views.LOWEST and tw >= views.NARROWEST, (th, tw))
 
   def test_a_very_long_name_does_not_cost_the_others_theirs(self):
     for w, h in ((160, 45), (148, 39)):
@@ -508,6 +517,49 @@ class Bricks(unittest.TestCase):
     r = repo("app/sub", [], [tree("t", doing="bisect")], nested=True)
     self.assertEqual(views.unfinished(r), ["bisect running"])
     self.assertEqual(repos.order([r, repo("app/idle", [], nested=True)]), [r])
+
+
+class Unreadable(unittest.TestCase):
+  """What was read of a repo with an error is below it, or counted."""
+
+  def rs(self, others):
+    return [repo("bad", [branch("feature/%d" % i, commit=1) for i in range(5)], stashes=1, error="a worktree is gone")] + [
+      repo("r%d" % i, [branch("x", commit=1)]) for i in range(others)]
+
+  def test_every_brick_is_shown_or_counted(self):
+    hidden = set()
+    for w, h in SIZES + ((148, 39), (50, 39)):
+      for others in (0, 3, 9, 14):
+        for tier in TIERS:
+          s = state(self.rs(others), tier)
+          for r in s.repos:
+            r["wall"] = views.weight(r)
+          c = views.draw(s, w, h)
+          seen = {a for *_, a in c.hits if a[0] == "brick" and a[1] == "/code/bad"}
+          y, x, tw = next((y, x, end - x) for y, x, end, a in sorted(c.hits) if a == ("repo", "/code/bad"))
+          rows = [row[x:x + tw] for row in c.rows]
+          if rows[y][0][0] != "\u256d":
+            continue  # a line each
+          self.assertIn("a worktree", "".join(cell[0] for cell in rows[y + 1]))
+          low = next(i for i in range(y + 1, h) if rows[i][0][0] == "\u2570")
+          more = re.search(r"\+(\d+)", "".join(cell[0] for cell in rows[low]))
+          hidden.add(int(more.group(1)) if more else 0)
+          self.assertEqual(len(seen) + (int(more.group(1)) if more else 0), 6, (w, h, others, tier))
+    self.assertIn(0, hidden)
+    self.assertGreater(max(hidden), 0)
+
+  def test_the_lowest_tile_counts_them_all(self):
+    r = self.rs(0)[0]
+    s, c = state([r]), Canvas(30, 3)
+    views.tile(s, c, r, 0, 0, 3, 30)
+    self.assertIn("a worktree is gone", c.text()[1])
+    self.assertIn(" +6 ", c.text()[2])
+
+  def test_one_without_any_counts_none(self):
+    r = repo("bad", [], error="a worktree is gone")
+    s, c = state([r]), Canvas(30, 3)
+    views.tile(s, c, r, 0, 0, 3, 30)
+    self.assertNotIn("+", c.text()[2])
 
 
 class BrickOrder(unittest.TestCase):
