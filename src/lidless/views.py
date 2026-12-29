@@ -20,6 +20,7 @@ from .glyphs import NARROW, cells, clean, cut, spinner
 
 DAY = 86400
 HEAVY = 500 << 20
+PATH = 16  # as few cells of a path as are worth showing in the footer
 # the words of github.py's digest: (word, glyph, colour). Checks worst first
 CHECKS = {"failed": ("failed", "bad", "red"), "needs": ("needs you", "needs", "orange"), "running": ("running", "running", "yellow"),
           "waiting": ("waiting", "waiting", "yellow"), "passed": ("passed", "ok", "green"), "skipped": ("skipped", "skipped", "fg_mute")}
@@ -319,8 +320,28 @@ def pack(lines, n, w):
   return lines
 
 
+def _hints(s, act):
+  """[(key, as it is read, its words, their rank among the general ones or None)] of what the keys do here and now."""
+  key = act[1:] if s.view == "clean" and act[0] == "item" else None
+  return [(name, shown, word, rank) for name, shown, rank, does in HINTS for word in [does(s, key)] if word]
+
+
+def _take(hints, left, path):
+  """The hints that a row has room for, whole and in the order in which they give way, and the cells they take, each with
+  the two before it. left: cells after the buttons; path: those kept for the path."""
+  taken, used = [], 0
+  for hint in hints:
+    size = cells(hint[1]) + cells(hint[2]) + 2
+    if used + size + (path or -2) > left:
+      break
+    taken.append(hint)
+    used += size
+  return taken, used
+
+
 def buttons(s, c, act):
-  """The last inner line of the footer. Each button carries what it acts on: the item the footer shows."""
+  """The last inner line of the footer. Each button carries what it acts on: the item the footer shows. At its right end
+  the keys of the moment, which give way to the buttons, and those that hold everywhere to the path too."""
   y, x = c.h - 2, 2
   each = list(BUTTONS)
   if act[0] == "item":  # its own action comes last, and is the last to give way
@@ -330,16 +351,35 @@ def buttons(s, c, act):
     while sum(len(words) + 4 for _, words in each) > c.w - 2:
       del each[0]
   for name, words in each:
-    if name != "lazygit" or s.lazygit:
+    if name is None:  # its place, until it is known what it does
+      x = c.put(y, x, " %s " % words, "fg_mute", "surface_1") + 2
+    elif name != "lazygit" or s.lazygit:
       on = s.pointed and s.pointed[0] == name and len(s.pointed) > 1
       x = c.put(y, x, " %s " % words, bg="surface_3" if on else "surface_2", bold=True, act=(name, act)) + 2
   r, b = s.find(act)
-  at = place(r, b)
+  at, before = place(r, b), ""
   if at == r["path"] and (at not in (b["tree"], b["path"]) if b else act[0] == "brick"):
-    x = c.put(y, x, "repo ", "fg_mute")  # the item has no folder of its own
+    before = "repo "  # the item has no folder of its own
   elif b and b["kind"] != "ignored" and s.g["tree"]:
-    x = c.put(y, x, s.g["tree"] + " ", "fg_mute")
-  c.put(y, x, tail(home(at), c.w - 2 - x), "fg_mute", italic=True)
+    before = s.g["tree"] + " "
+  at, left = home(at), c.w - 2 - x
+  hints = _hints(s, act)
+  mine, used = _take([h for h in hints if h[3] is None], left, 0)
+  path = cells(before) + min(PATH, cells(at))
+  path = path if used + path <= left else 0
+  general, more = _take(sorted((h for h in hints if h[3] is not None), key=lambda h: h[3]), left - used, path)
+  used += more
+  if path:
+    c.put(y, c.put(y, x, before, "fg_mute"), tail(at, left - used - cells(before)), "fg_mute", italic=True)
+  if s.box:  # the keys are the box's: the row is laid out as before, so that nothing in it moves
+    return
+  x = c.w - used
+  for name, shown, word, _ in (h for h in hints if h in mine + general):
+    live = name != "y" or s.page.command(act[1:])  # else its place, while the folder is read
+    on = s.pointed == ("key", name)
+    k = dict(bg="surface_3" if on else None, act=("key", name) if live else None)
+    x = c.put(y, x, shown, "fg" if live else "fg_mute", bold=bool(live), **k)
+    x = c.put(y, x, word, "fg_mute", **k) + 2
 
 
 def footer(s, c, h, act, title, colour, lines):
@@ -356,6 +396,8 @@ def footer(s, c, h, act, title, colour, lines):
         gap = style.pop("gap", 2)
         x = c.put(y + r, x, cut(text, c.w - 2 - x), **style) + gap
   hint = s.message or "? help"
+  if s.message and s.message == s.reading:
+    hint, s.spin = "%s %s" % (spinner(s.now, s.g.tier), hint), True
   c.right(c.h - 1, c.w - 2, " %s " % cut(hint, c.w - 6), fg="fg" if s.message else "fg_mute", act=None if s.message else ("help",))
 
 
@@ -1088,6 +1130,44 @@ KEYMAP = (("a-z enter", "open that repo", "wall"),
           ("space a", "tick one, all", "clean"),
           ("enter u y", "remove, undo, copy", "clean"),
           ("down up j k pgup pgdn home end g G wheel", "scroll; others close", "help"))
+
+
+def _to_clear(s):
+  """Is there anything for the page that ctrl-x opens here, to clear or in its trash?"""
+  rs = [s.repo_at(s.open)] if s.view == "tree" else s.repos
+  return any(r["removed"] or stashes_landed(r) or any(b["clear"] for b in r["branches"] + r["trees"]) for r in rs)
+
+
+def _tick_word(s, key):
+  return (" untick" if key in s.page.ticks else " tick") if key and s.page.may(key) else ""
+
+
+def _all_word(s, key):
+  if s.view != "clean":
+    return ""
+  return " all" if set(s.page.sure()) - set(s.page.ticks) else " none" if s.page.ticks else ""
+
+
+def _remove_word(s, key):
+  return " remove %d" % len(s.page.ticks) if s.view == "clean" and s.page.ticks else ""
+
+
+def _fetch_word(s, key):
+  return " fetch" if s.view in ("wall", "tree") or s.view == "clean" and s.page.unfetched(s.repos) else ""
+
+
+# the keys of the moment, at the right of the footer's buttons, from left to right: (as App names it, as it is read, when it
+# gives way among those that hold everywhere, the lowest last, None for one of this moment, what it does here or ""). The
+# words come with the space before them: test_act takes a bare name of a git command that writes for a call of it
+HINTS = (("space", "space", None, _tick_word),
+         ("a", "a", None, _all_word),
+         ("enter", "enter", None, _remove_word),
+         ("u", "u", None, lambda s, key: " put back" if key and key[1] == "trash" else ""),
+         ("y", "y", None, lambda s, key: " copy command" if key and key[1] == "tree" and (s.page.command(key) or s.page.coming(key)) else ""),
+         ("ctrl-x", "^x", 0, lambda s, key: " clear" if s.view in ("wall", "tree") and _to_clear(s) else ""),
+         ("ctrl-g", "^g", 3, lambda s, key: " lazygit" if s.view in ("wall", "tree") and s.lazygit else ""),
+         ("ctrl-f", "^f", 1, _fetch_word),
+         ("ctrl-r", "^r", 2, lambda s, key: " reload" if s.view in ("wall", "tree", "clean") else ""))
 WHERE = {"wall": "on the wall", "repo": "in a repo", "": "on both", "clean": "on the page to clear", "help": "in the help"}
 SHOWN = {"a-z": "a to z", "up": "\u2191", "down": "\u2193", "left": "\u2190", "right": "\u2192", "enter": "Enter", "tab": "Tab",
          "btab": "Shift-Tab", "backspace": "Bksp", "esc": "Esc", "pgup": "PgUp", "pgdn": "PgDn", "home": "Home", "end": "End"}
@@ -1260,7 +1340,7 @@ def help(s, w, h):
 
 
 def draw(s, w, h):
-  s.want = None  # what the footer of this frame asks of git
+  s.want, s.spin = None, False  # what the footer of this frame asks of git, and whether something in it turns
   if w < MIN_W or h < MIN_H:
     c = Canvas(w, h)
     c.put(0, 0, cut("needs %dx%d" % (MIN_W, MIN_H), w), "fg_mute")

@@ -9,9 +9,9 @@ import time
 import unittest
 from unittest import mock
 
-from lidless import clean, github, landed, popup, repos, sweep
-from lidless.app import HELD, TWICE, UNREAD
-from lidless.glyphs import TIERS
+from lidless import clean, github, landed, popup, repos, sweep, views
+from lidless.app import HELD, LOOKING, TWICE, UNREAD
+from lidless.glyphs import TIERS, spinner
 from lidless.views import ago
 
 from . import ROOT, clone, test_app
@@ -574,6 +574,28 @@ class Asking(Fake):
         self.assertNotIn(words, self.said())
         self.app.handle(("key", "n"))
 
+  def test_the_box_stays_where_it_opened(self):
+    self.files = {"x": ["f%d" % n for n in range(10)], "y": None}
+    self.weaker = {"z"}
+    for stay in ({}, {"y": "it has moved since"}, {n: "it has moved since" for n in "xyz"}):
+      self.no = stay
+      self.open()
+      self.key("a", "enter")
+      self.said()
+      one = self.s.box
+      self.run_it("_judge")
+      self.said()
+      two = self.s.box
+      self.assertIsNot(two, one)
+      self.assertIs(two.after, one)
+      hits = {(y, x0, x1) for y, x0, x1, a in self.app.frame.hits if a in (("no",), ("close",))}
+      self.assertTrue(hits, stay)
+      if isinstance(two, popup.Ask):
+        self.assertEqual((two.box, two.tiles["no"], two.tiles["yes"]), (one.box, one.tiles["no"], one.waiting), stay)
+      else:
+        self.assertEqual({y for y, *_ in hits}, set(range(one.tiles["no"][1], one.tiles["no"][3])), stay)
+      self.key("n", "esc")
+
   def test_judged_for_the_page_it_was_asked_on(self):
     self.no = {"x": "it has moved since"}
     self.open()
@@ -953,6 +975,62 @@ class Worktrees(Fake):
     self.key("enter")
     self.assertIsNone(self.s.box)
 
+  def test_a_spinner_turns_while_the_folder_is_read(self):
+    words = "looking at what is in the folder"
+    r = trees()
+    r["branches"].append(branch("x", clear=True, oid=C))
+    self.open(r)
+    self.key("end")
+    now = [1000.0]
+    with mock.patch("lidless.app.time.time", lambda: now[0]):
+      def line():
+        return next((l for l in self.app.draw(100, 36).text() if words in l), "")
+      one = line()
+      self.assertIn(spinner(now[0], "nerd") + " " + words, one)
+      self.assertLessEqual(self.app.patience(), popup.FRAME_S)
+      now[0] += .15
+      self.assertNotEqual(line(), one)
+      self.app.s.tier = "plain"
+      one = line()
+      self.assertIn("~ " + words, one)
+      self.assertGreater(self.app.patience(), popup.FRAME_S)
+      now[0] += .15
+      self.assertEqual(line(), one)
+      self.app.s.tier = "nerd"
+      self.key("home")  # off the worktree, to a branch
+      self.assertEqual(line(), "")
+      self.app.files.since -= 1
+      self.app.draw(100, 36)
+      self.later.waiting.pop("_ask_files", lambda: None)()
+      self.app.pump()
+      self.assertGreater(self.app.patience(), popup.FRAME_S)
+      self.key("end")
+      before = self.app.draw(100, 36).text()
+      self.read()
+      after = self.app.draw(100, 36).text()
+      self.assertEqual(line(), "")
+      self.assertGreater(self.app.patience(), popup.FRAME_S)
+      at = next(i for i, l in enumerate(before) if words in l)
+      self.assertEqual(before[:at], after[:at])
+
+  def test_a_spinner_turns_while_the_folder_is_read_for_the_copy(self):
+    self.open(trees())
+    self.key("home")
+    self.read()
+    now = [1000.0]
+    with mock.patch("lidless.app.time.time", lambda: now[0]):
+      self.key("y")
+      said = lambda: self.app.draw(100, 36).text()[-1]
+      one = said()
+      self.assertIn(spinner(now[0], "nerd") + " " + LOOKING, one)
+      self.assertLessEqual(self.app.patience(), popup.FRAME_S)
+      now[0] += .15
+      self.assertNotEqual(said(), one)
+      self.run_it("_ask_copy")
+      self.assertNotIn(LOOKING, said())
+      self.assertIn("copied the command", said())
+      self.assertGreater(self.app.patience(), popup.FRAME_S)
+
   def test_the_footer_has_the_command(self):
     self.disk = {"/code/x/det": {"goes": [".env", "log/"]}}
     self.open(trees())
@@ -1209,6 +1287,168 @@ class Worktrees(Fake):
     self.assertLessEqual(len(said), 144)
     self.assertEqual(sweep._goes(["a", "b"], 40), "goes for good: a, b")
     self.assertEqual(sweep._goes(["x" * 50, "b"], 40), "goes for good: 2 ignored names")
+
+
+class Hints(Fake):
+  """The keys of the moment in the footer: a hint is there when its key does what it says, and only then."""
+
+  def hints(self, w=160, h=36):
+    """{key: its words}, from left to right, as the footer's button row shows them."""
+    c = self.app.draw(w, h)
+    spans = {}
+    for y, x0, x1, act in c.hits:
+      if act[0] == "key":
+        self.assertEqual(y, h - 2)
+        spans[act[1]] = (min(x0, spans.get(act[1], (x0, x1))[0]), max(x1, spans.get(act[1], (x0, x1))[1]))
+    return {k: "".join(cell[0] for cell in c.rows[h - 2][x0:x1]) for k, (x0, x1) in sorted(spans.items(), key=lambda s: s[1])}
+
+  def hit(self, key, w=160):
+    x, y = next((x, y) for y, x, _, act in self.app.draw(w, 36).hits if act == ("key", key))
+    self.app._turned = None
+    self.assertTrue(self.app.handle(("click", x, y)))
+    self.app.draw(w, 36)
+
+  def test_on_the_wall_and_on_a_repo_s_page(self):
+    self.app.s.lazygit = "lazygit"
+    self.load(repo("a", [branch("x", clear=True, oid=A)]), repo("b", [branch("y", commit=1)]))
+    want = {"ctrl-x": "^x clear", "ctrl-g": "^g lazygit", "ctrl-f": "^f fetch", "ctrl-r": "^r reload"}
+    self.assertEqual(list(self.hints().items()), list(want.items()))
+    self.assertIn("^x clear  ^g lazygit  ^f fetch  ^r reload \u2502", self.app.draw(160, 36).text()[-2])
+    self.hit("ctrl-r")
+    self.assertEqual(self.scans, [True])
+    self.hit("ctrl-f")
+    self.assertIsInstance(self.s.box, popup.Ask)
+    self.assertEqual(self.hints(), {})  # the keys belong to the box
+    self.key("n")
+    with mock.patch.object(self.app, "open_lazygit") as opened:
+      self.hit("ctrl-g")
+    opened.assert_called_once_with()
+    self.hit("ctrl-x")
+    self.assertEqual(self.s.view, "clean")
+    self.key("esc")
+    self.s.zoom("/code/b")
+    self.assertEqual((self.s.view, list(self.hints())), ("tree", ["ctrl-g", "ctrl-f", "ctrl-r"]))  # nothing of b to clear
+    self.key("esc")
+    self.s.zoom("/code/a")
+    self.assertIn("ctrl-x", self.hints())
+    self.app.s.lazygit = None
+    self.assertNotIn("ctrl-g", self.hints())
+    self.key("?")
+    self.assertEqual(self.hints(), {})
+
+  def test_something_in_the_trash_is_something_to_clear(self):
+    self.load(repo("a", [branch("x", commit=1)], removed=2))
+    self.assertIn("ctrl-x", self.hints())
+
+  def test_a_key_under_the_pointer_lights_up(self):
+    self.load(repo("a", []))
+    c = self.app.draw(160, 36)
+    x, y = next((x, y) for y, x, _, act in c.hits if act == ("key", "ctrl-f"))
+    self.assertIsNone(c.rows[y][x][2])
+    self.assertEqual((c.rows[y][x][1], c.rows[y][x][3], c.rows[y][x + 3][1], c.rows[y][x + 3][3]), ("fg", True, "fg_mute", False))
+    self.app.handle(("hover", x, y))
+    self.assertEqual(self.app.draw(160, 36).rows[y][x][2], "surface_3")
+
+  def test_tick_all_and_remove(self):
+    self.weak = {"z"}
+    self.open()
+    self.assertEqual(self.hints(), {"space": "space tick", "a": "a all", "ctrl-r": "^r reload"})
+    self.hit("space")
+    self.assertEqual(self.names(), ["x"])
+    self.assertEqual(self.hints(), {"space": "space untick", "a": "a all", "enter": "enter remove 1", "ctrl-r": "^r reload"})
+    self.hit("a")
+    self.assertEqual(self.names(), ["x", "y"])
+    self.assertEqual(self.hints()["a"], "a none")
+    self.hit("a")
+    self.assertEqual(self.names(), [])
+    self.assertNotIn("enter", self.hints())
+    self.hit("space")
+    self.hit("enter")
+    self.assertIsInstance(self.s.box, popup.Ask)
+    self.assertEqual(self.hints(), {})
+    self.key("n")
+    self.hit("ctrl-r")
+    self.assertEqual(self.scans, [True])
+
+  def test_no_tick_where_none_can_be(self):
+    self.barred = {"/code/a": "%s, then look again" % clean.FETCH_FIRST}
+    self.open()
+    self.assertEqual(self.hints(), {"ctrl-f": "^f fetch", "ctrl-r": "^r reload"})
+    for k in ("space", "a", "u", "y", "enter"):
+      self.key(k)
+      self.assertEqual((self.names(), self.s.box, self.later.waiting, self.app.raw), ([], None, {}, []), k)
+    self.hit("ctrl-f")
+    self.assertIsInstance(self.s.box, popup.Ask)
+
+  def test_put_back_below_removed(self):
+    self.trash = {"/code/a": [gone("was")]}
+    self.open()
+    self.assertNotIn("u", self.hints())
+    self.key("end")
+    self.assertEqual(self.hints(), {"a": "a all", "u": "u put back", "ctrl-r": "^r reload"})
+    self.hit("u")
+    self.run_it("_cleaning")
+    self.assertEqual([c[:4] for c in self.handed], [("restore", "/code/a", "branch", "was")])
+
+  def test_copy_command_where_there_is_one(self):
+    self.open(trees())
+    self.key("home")
+    at = lambda: next((l.index("y copy command") for l in self.app.draw(160, 36).text() if "y copy command" in l), None)
+    coming = at()
+    self.assertNotIn("y", self.hints())  # its place, deaf while the folder is read
+    button = next(l for l in self.app.draw(160, 36).text() if " copy path " in l)
+    self.assertIn(" copy command ", button)
+    self.assertNotIn(("copy-command",), [h[-1][:1] for h in self.app.draw(160, 36).hits])
+    self.app.files.since -= 1
+    self.app.draw(100, 36)
+    self.run_it("_ask_files")
+    self.assertEqual((self.hints()["y"], at()), ("y copy command", coming))
+    self.assertEqual(next(l for l in self.app.draw(160, 36).text() if " copy path " in l), button)
+    self.hit("y")
+    self.run_it("_ask_copy")
+    self.assertEqual(len(self.app.raw), 1)
+    self.disk = {"/code/x/det": {"why": "it has edits"}}
+    self.key("end", "home")
+    self.app.files.since -= 1
+    self.app.draw(100, 36)
+    self.run_it("_ask_files")
+    self.assertIsNone(at())
+    self.assertNotIn("copy command", " ".join(self.app.draw(160, 36).text()[-2:]))
+
+  def test_room(self):
+    self.app.s.lazygit = "lazygit"
+    deep = "/home/user/code/a-rather-long-folder-name/app"
+    self.trash = {deep: [gone("was")]}
+    r = repo("a", [branch("x", clear=True, oid=A), branch("y", clear=True, oid=B)], path=deep, removed=1)
+    general = ["ctrl-x", "ctrl-f", "ctrl-r", "ctrl-g"]  # the last goes first
+    for view in ("wall", "clean"):
+      if view == "clean":
+        self.open(r, via="ctrl-x")
+        self.key("space")
+      else:
+        self.load(r)
+      for w in range(40, 161):
+        row = self.app.draw(w, 36).text()[-2]
+        got = self.hints(w)
+        for k, words in got.items():
+          self.assertRegex(words, r"^\S+ \S.*[a-z0-9]$", (view, w))
+        if got:
+          self.assertTrue(row.endswith(list(got.values())[-1] + " \u2502"), (view, w, row))
+        if "\u2026" in row:  # a path that had to be cut
+          self.assertGreaterEqual(len(row[row.index("\u2026"):].split("  ")[0].rstrip(" \u2502")), 16, (view, w, row))
+        if view == "wall":
+          self.assertEqual(sorted(got, key=general.index), general[:len(got)], (w, row))
+        if view == "clean" and w >= 100:
+          self.assertEqual(list(got)[:3], ["space", "a", "enter"], (w, row))
+
+  def test_the_general_ones_stand_still(self):
+    self.trash = {"/code/a": [gone("was")]}
+    self.open()
+    places = lambda: {act[1]: x for _, x, _, act in reversed(self.app.draw(160, 36).hits) if act[0] == "key" and act[1].startswith("ctrl")}
+    first = places()
+    for k in ("space", "down", "down", "end"):
+      self.key(k)
+      self.assertEqual(places(), first, k)
 
 
 class Sizes(Fake):
@@ -1723,7 +1963,7 @@ class Live(test_app.Live):
     os.write(self.fd, b"a")
     self.seen("remove 2")
     os.write(self.fd, b"\r")
-    self.seen(r"\(y\)es")
+    self.seen(r"Backups stay[\s\S]*\(y\)es")  # "(y)es" stands there before the question does
     self.assertIn("refs/heads/topic", c.refs())
     os.write(self.fd, b"y")
     self.seen("2 removed")
@@ -1759,7 +1999,7 @@ class Live(test_app.Live):
     os.write(self.fd, b" ")
     self.seen("remove 1")
     os.write(self.fd, b"\r")
-    self.seen(r"\(y\)es")
+    self.seen(r"Backups stay[\s\S]*\(y\)es")  # "(y)es" stands there before the question does
     os.write(self.fd, b"y")
     until = time.time() + 20
     while time.time() < until and not os.path.exists(flag):

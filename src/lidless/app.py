@@ -103,6 +103,8 @@ class State:
     self.asking = False  # GitHub, from the start of a scan until its last answer is in
     self.now = self.seen = time.time()
     self.message = ""
+    # the message of a look that runs, which gets a spinner; whether the frame has one, and so has to turn
+    self.reading, self.spin = "", False
     # want: what the footer drawn needs, (key, ts, bases) of `repos.fork`. bases: {key: its answer}, of this scan
     self.want, self.bases = None, {}
     self.box = None  # over the view: a popup.Ask, Busy or Done, which gets every key and click
@@ -252,7 +254,7 @@ class App:
     self.agents, self.faces = [], {}  # as swarmdeck last told
     # of no run: a rescan keeps them
     self.deck = deck.Deck(lambda got: self._post(None, "agents", got), drawn=lambda got: self._post(None, "faces", got))
-    self.drawn = None  # (view, repo) of the frame
+    self.frame, self.drawn = None, None  # the last one, and its (view, repo)
     self._tap = None  # the last click: (what it pinned or None, when), until a key follows
     self._turned = None  # the last click that changed the view or a box: (where, when), until a key follows
     self._early = float("-inf")  # when a y last answered nothing
@@ -361,7 +363,7 @@ class App:
   def ask_fetch(self):
     """Open the question. What there is to ask is read off the drawing thread, until then there is no yes to it."""
     s = self.s
-    box = popup.Ask("fetch all", "Fetch all repos?", ["looking at what to ask"], None, ready=False)
+    box = popup.Ask("fetch all", "Fetch all repos?", ["looking at what to ask"], None, ready=False, rows=report.rows(self._room()))
     self._show(box)
     threading.Thread(target=self._plan, args=(box, [repos.snapshot(r) for r in s.repos]), daemon=True).start()
 
@@ -375,6 +377,10 @@ class App:
   def _show(self, box):
     self.s.box, self.s.pointed, self.boxed = box, None, None  # when it was drawn first
 
+  def _room(self):
+    """The cells of a line in a question, on the screen as it was last drawn."""
+    return popup.room(self.frame.w if self.frame else popup.MAX_W + 2)
+
   def _plan(self, box, rs):
     try:
       plans = act.plans(rs)
@@ -384,7 +390,9 @@ class App:
 
   def _planned(self, box, question):
     if self.s.box is box:  # else it was answered with a no
+      pointed, question.after = self.s.pointed, box
       self._show(question)
+      self.s.pointed = pointed  # the no under the pointer has not moved
 
   def _fetch(self, rs):
     """After a yes, and only then."""
@@ -490,7 +498,7 @@ class App:
     if not lines:
       s.message = "nothing is ticked"
       return
-    box = popup.Ask("clear", sweep.ask(lines), ["looking once more whether it may go"], None, ready=False)
+    box = popup.Ask("clear", sweep.ask(lines), ["looking once more whether it may go"], None, ready=False, rows=sweep.rows(lines, page.files, self._room()))
     self._show(box)
     threading.Thread(target=self._judge, args=(box, page, lines, dict(page.files)), daemon=True).start()
 
@@ -774,6 +782,8 @@ class App:
       self.ask_clean()
     elif act[0] == "put-back":
       self.put_back(act[1][1:])
+    elif act[0] == "key":  # a hint in the footer
+      self._key(act[1])
     elif act[0] == "help":
       s.view, s.under, s.help_top = "help", s.view, 0
     elif act[0] == "back":
@@ -822,7 +832,7 @@ class App:
     elif not s.page.command(key):
       s.message = s.page.tick(key)
     else:  # what is there may be hours old: only what a new read allows is copied
-      self.copying, s.message = [act, True], LOOKING
+      self.copying, s.message, s.reading = [act, True], LOOKING, LOOKING
       threading.Thread(target=self._ask_copy, args=(self.looks, s.page, s.page.lines[key], sweep.near(s.repos)), daemon=True).start()
 
   def _ask_copy(self, looks, page, line, near):
@@ -835,6 +845,7 @@ class App:
   def _copying(self, looks, page, key, got):
     (act, wanted), self.copying = self.copying, None
     s = self.s
+    s.reading = ""
     here = page is s.page and looks == self.looks
     was = here and page.files.get(key)
     if here:
@@ -994,12 +1005,12 @@ class App:
     self.boxed = self.boxed or time.monotonic()
     if isinstance(box, popup.Ask):
       box.held = time.monotonic() - self._early < HELD
-      popup.draw_ask(self.frame, box, s.pointed)
+      popup.draw_ask(self.frame, box, s.pointed, s.now, s.g.tier)
     elif isinstance(box, popup.Busy):
       box.running = self.running()
       popup.draw_busy(self.frame, box, s.now, s.g.tier)
     else:
-      popup.draw_done(self.frame, box.title, box.lines, s.pointed, box.more, box.bad)
+      popup.draw_done(self.frame, box.title, box.lines, s.pointed, box.more, box.bad, box.after)
 
   def patience(self):
     """Seconds until the screen has to change by itself, or swarmdeck is to be asked again."""
@@ -1013,9 +1024,13 @@ class App:
       again = min(again, every)
     if isinstance(s.box, popup.Busy):
       return popup.FRAME_S if s.g.tier == "nerd" else 1  # the ring, or which repos it is at
+    if isinstance(s.box, popup.Ask) and not s.box.ready and s.g.tier == "nerd":
+      return popup.FRAME_S  # the spinner where the yes will be
     if isinstance(s.box, popup.Ask) and s.box.held:
       again = min(again, max(.01, self._early + HELD - time.monotonic()))
     again = min(again, self.fork.wait(s.bases), self.files.wait(s.page.files if s.page else ()))
+    if s.spin and s.g.tier == "nerd":
+      again = min(again, popup.FRAME_S)
     # the loading sign turns on the wall as often as the scan view's eye, and only while it has something to say
     return .1 if s.g.tier == "nerd" and (views.looking(s) or s.view == "wall" and views.proving(s.repos)) else again
 

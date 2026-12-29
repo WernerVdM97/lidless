@@ -13,7 +13,7 @@ import time
 
 from . import clean, popup, repos
 from .canvas import Canvas
-from .glyphs import cells, cut
+from .glyphs import cells, cut, spinner
 from .glyphs import clean as plain
 from .views import KINDS, about, ago, exit_button, footer, many, pack, proving, scrollbar, since, tell
 
@@ -174,6 +174,10 @@ class Page:
     self.ticks = {k: self.lines[k] for k, line in self.ticks.items() if self.may(k) and self.lines[k]["name"] == line["name"] and (
       "entry" in line or self.lines[k]["item"]["exact"] or not line["item"]["exact"])}
 
+  def unfetched(self, rs):
+    """Is a repo of the page barred for want of a fetch?"""
+    return any(clean.FETCH_FIRST in self.found.get(r["path"], {}).get("barred", "") for r in self.scope(rs))
+
   # ticks
   def why_not(self, key):
     """Why an item stays, as far as is known, or ""."""
@@ -199,9 +203,13 @@ class Page:
       return self.why_not(key) or "u puts it back"
     return ""
 
+  def sure(self):
+    """What `tick_all` ticks."""
+    return {k: line for k, line in self.lines.items() if "item" in line and line["item"]["exact"] and self.may(k)}
+
   def tick_all(self):
     """Those with an exact proof, or with all of these ticked none at all."""
-    sure = {k: line for k, line in self.lines.items() if "item" in line and line["item"]["exact"] and self.may(k)}
+    sure = self.sure()
     self.ticks = {} if set(sure) <= set(self.ticks) else {**sure, **self.ticks}
 
   def chosen(self):
@@ -236,11 +244,16 @@ class Page:
     quiet = ("-c", "status.showUntrackedFiles=normal") if got["quiet"] else ()
     return clean._shell(("-C", key[0]) + quiet + ("worktree", "remove", self.lines[key]["tree"]["path"]))
 
+  def coming(self, key):
+    """Is a worktree's folder still being read, so that there may be a command for it?"""
+    return key in self.lines and key not in self.files and not self.why_not(key)
+
   # drawing
   def buttons(self, key):
-    """[(name, words)] of the footer for what is the line's own action."""
+    """[(name, words)] of the footer for what is the line's own action, name None for a place that is only kept."""
     if key[1] == "tree":
-      return [("copy-command", "copy command")] * bool(self.command(key))
+      command = self.command(key)
+      return [("copy-command" if command else None, "copy command")] * bool(command or self.coming(key))
     if key[1] == "trash":
       return [("put-back", "put back")] + [("tick", "untick" if key in self.ticks else "tick")] * self.may(key)
     return [("tick", "untick" if key in self.ticks else "tick")] * self.may(key)
@@ -284,14 +297,15 @@ class Page:
     self._footer(s, c, fh)
     return c
 
-  def _tree(self, line, room, n=9):
-    """The footer of a worktree in at most n lines: why it can go, the command or why there is none, and what goes with it."""
+  def _tree(self, line, room, n=9, sign=""):
+    """The footer of a worktree in at most n lines: why it can go, the command or why there is none, and what goes with it.
+    sign: the spinner before what is still being read."""
     key, t = line["key"], line["tree"]
     fold = lambda text, n, **style: [[(x, style)] for x in _short(text, room, n)]
     # [(rank, of what is lost, lines)] as they are shown: the higher the rank, the sooner a low footer does without
     why = [(6, False, [[(line["why"], {"fg": "green" if line["exact"] else "yellow", "bold": True})]])]
     if key not in self.files:
-      return _fit(why + [(0, False, [[("looking at what is in the folder", {"fg": "fg_mute", "apart": True})]])], n)
+      return _fit(why + [(0, False, [[(sign + " looking at what is in the folder", {"fg": "fg_mute", "apart": True})]])], n)
     got = self.files[key]
     if got is None:
       return _fit(why + [(0, False, [[("no command: whether it can go cannot be told", {"fg": "orange", "apart": True})]])], n)
@@ -372,7 +386,8 @@ class Page:
     fold = lambda text, n, **style: [[(t, style)] for t in _short(text, room, n)]
     if "tree" in line:
       self.want = None if key in self.files else key
-      return footer(s, c, fh, act, line["name"], "green" if line["exact"] else "yellow", self._tree(line, room, fh - 3))
+      s.spin = self.want is not None
+      return footer(s, c, fh, act, line["name"], "green" if line["exact"] else "yellow", self._tree(line, room, fh - 3, spinner(s.now, s.g.tier)))
     if "entry" in line:
       e, mute = line["entry"], {"fg": "fg_mute"}
       lines = [[("removed %s from %s" % (since(line["ts"], s.now) if line["ts"] else "at a time not known", line["at"]), {}), ("it is back" if back(s, line) else "", {"fg": "green"})],
@@ -515,6 +530,35 @@ def again(olds):
   return [now.get(line["key"], line) for line in olds]
 
 
+_KEPT = "Backups stay until you remove them, u puts one back."
+
+
+def _olds(olds):
+  """The notes that have to be read: what goes for good."""
+  return ["For good, with no way back:"] * bool(olds) + [named(line) + loose(line) for line in olds]
+
+
+def _weak(lines):
+  weak = [named(line) for line in lines if not line["item"]["exact"]]
+  return ["%s on the weaker proof: %s" % ("1 rests" if len(weak) == 1 else "%d rest" % len(weak), ", ".join(weak))] if weak else []
+
+
+def _lost(line, files):
+  """The note on the files an item dropped, "" for none."""
+  if files is None:
+    return "Whether %s dropped files that no trunk ever had cannot be told" % named(line)
+  more = " and %d more" % (len(files) - NAMES) if len(files) > NAMES else ""
+  return "%s dropped files that no trunk ever had: %s%s" % (named(line), ", ".join(files[:NAMES]), more) if files else ""
+
+
+def rows(lines, files, room):
+  """The lines of notes `question` may need for these ticked ones, before the look. Of a branch whose files are not known
+  yet, room is kept to say that they cannot be told; that an item stays only the look can say."""
+  items, olds = [line for line in lines if "item" in line], [line for line in lines if "entry" in line]
+  notes = _olds(olds) + _weak(items) + [_lost(line, files.get(line["key"])) for line in items if line["item"]["kind"] == "branch"]
+  return sum(len(popup._wrap(note, room)) for note in notes + [_KEPT] * bool(items))
+
+
 def question(got, olds, action):
   """The box for what `judge` gave, [(line, (why, files, exact))], and the old backups. action: what a yes calls, with
   [("remove" or "empty", line)], each with the proof that is named here."""
@@ -522,20 +566,9 @@ def question(got, olds, action):
   stay = ["%s stays: %s" % (named(line), why) for line, (why, *_) in got if why]
   if not go + olds:
     return popup.Done("nothing can go", stay, bad=False)
-  notes = ["For good, with no way back:"] * bool(olds) + [named(line) + loose(line) for line in olds]
+  notes = _olds(olds)
   must = len(notes)
-  weak = [named(line) for line in go if not line["item"]["exact"]]
-  if weak:
-    notes.append("%s on the weaker proof: %s" % ("1 rests" if len(weak) == 1 else "%d rest" % len(weak), ", ".join(weak)))
-  for line, (why, files, _) in got:
-    if not why and files:
-      more = " and %d more" % (len(files) - NAMES) if len(files) > NAMES else ""
-      notes.append("%s dropped files that no trunk ever had: %s%s" % (named(line), ", ".join(files[:NAMES]), more))
-    elif not why and files is None:
-      notes.append("Whether %s dropped files that no trunk ever had cannot be told" % named(line))
-  notes += stay
-  if go:
-    notes.append("Backups stay until you remove them, u puts one back.")
+  notes += _weak(go) + list(filter(None, (_lost(line, files) for line, (why, files, _) in got if not why))) + stay + [_KEPT] * bool(go)
   todo = [("remove", line) for line in go] + [("empty", line) for line in olds]
   return popup.Ask("clear", ask(go + olds), notes, lambda: action(todo), must=must)
 

@@ -50,6 +50,15 @@ _KIND = {"submodule": ("submodule", None), "mirror": ("mirror", None), "no remot
          "unreadable": ("unreadable", "unreadable"), "other": ("for another reason", "for other reasons")}
 
 
+_ALWAYS = ["Remote branches here will follow the remotes. Your branches and files stay as they are.",
+           "After it, git push --force-with-lease no longer protects what you have not looked at."]
+
+
+def rows(room):
+  """The lines of notes the question may need: what is always said, and two each for what is left out and what is not asked."""
+  return sum(len(popup._wrap(note, room)) for note in _ALWAYS) + 4
+
+
 def question(plans, action):
   """The box for what `act.plans` gave: a question, or why there is none to ask."""
   out = [(r, what) for r, what in plans if what["left_out"]]
@@ -62,8 +71,7 @@ def question(plans, action):
   skipped = ["%s of %s %s" % (name, r["name"], why) for r, what in plans if not what["left_out"] for name, why in what["skipped"]]
   if skipped:
     notes.append("Not asked: " + skipped[0] + ("; and %d more" % (len(skipped) - 1) if len(skipped) > 1 else ""))
-  notes += ["Remote branches here will follow the remotes. Your branches and files stay as they are.",
-            "After it, git push --force-with-lease no longer protects what you have not looked at."]
+  notes += _ALWAYS
   n = len(plans) - len(out)
   return popup.Ask("fetch all", "Fetch all %d repos?" % n if n > 1 else "Fetch 1 repo?", notes, action)
 

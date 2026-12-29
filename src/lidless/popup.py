@@ -1,11 +1,12 @@
 """Boxes over the dashboard: the question before anything that changes repos, the popup while it
 works and what came of it.
 
-Each draws on a view's canvas and takes it over: nothing under it can be clicked any more.
+Each draws on a view's canvas and takes it over: nothing under it can be clicked any more. A box that waits for its answer
+has its place for good: what comes later, a question or the results, takes its frame, and no tile moves.
 """
 import math
 
-from .glyphs import cells, clean, cut, tier as pick
+from .glyphs import cells, clean, cut, spinner, tier as pick
 from .views import eye, pixels
 
 FRAME_S = .1  # the ring changes no more often than this
@@ -24,10 +25,13 @@ CLOSE = ("close", "ok", "fg", "surface_2", "surface_3")
 
 
 class Ask:
-  """must: how many of the notes, the first ones, have to be read before a yes: without room for them there is none."""
-  def __init__(self, title, question, notes, action, ready=True, must=0):
+  """must: how many of the notes, the first ones, have to be read before a yes: without room for them there is none.
+  rows: the lines of notes a box that is not ready keeps free for those of the question to come."""
+  def __init__(self, title, question, notes, action, ready=True, must=0, rows=0):
     self.title, self.question, self.notes, self.action = title, question, list(notes), action
     self.ready = ready  # else it is still being worked out what to ask, and there is no yes
+    self.rows, self.after = rows, None  # after: the waiting box this one takes the place of
+    self.waiting = None  # (x0, y0, x1, y1) of the yes that is not one yet, as last drawn
     self.must, self.held = must, False  # held: a y was swallowed just now
     self.box, self.tiles = None, {}  # (x0, y0, x1, y1) as last drawn
 
@@ -41,13 +45,36 @@ class Busy:
 
 
 # the frame ---------------------------------------------------------------
-def _frame(c, w, h, edge, title=""):
-  """A box of at most w by h, centred, over a canvas that stops reacting. Gives (x, y, w, h)."""
+def room(w):
+  """The cells of a line in a question, on a screen w wide."""
+  return max(1, min(MAX_W, w - 2) - 2 - 2 * PAD)
+
+
+def _sizes(c):
+  """(tall, the height of a tile, the lines of a question that are neither its words nor its tiles)"""
+  tall = c.h >= TALL
+  return tall, 3 if tall else 1, 4 if tall else 0  # above the question, under it, above the tiles, under them
+
+
+def _kept(c, box):
+  """What a box that waited keeps: (lines of the question, lines of notes, the top, the height). It goes by the screen and
+  by that box alone, so that whatever takes its place finds the same."""
+  tall, th, pads = _sizes(c)
+  free = max(0, c.h - 2 - pads - th)
+  n = room(c.w)
+  asked = min(len(_wrap(box.question, n)), free)
+  area = min(max(box.rows, sum(len(_wrap(t, n)) for t in box.notes)), free - asked)
+  h = asked + area + (3 if area else 2) * tall + th + 2 + tall
+  return asked, area, max(0, c.h - min(h, c.h)) // 2, min(h, c.h)
+
+
+def _frame(c, w, h, edge, title="", y=None):
+  """A box of at most w by h, centred unless y is given, over a canvas that stops reacting. Gives (x, y, w, h)."""
   c.hits.clear()
   for row in c.rows:  # a terminal can open a hyperlink by itself, past the question
     row[:] = [cell[:5] + ("",) for cell in row]
   w, h = min(w, c.w), min(h, c.h)
-  x, y = (c.w - w) // 2, (c.h - h) // 2
+  x, y = (c.w - w) // 2, (c.h - h) // 2 if y is None else y
   for row in c.rows[y:y + h]:  # half of a wide character would push the rest of the row along
     for at, half in ((x - 1, x), (x + w, x + w)):
       if half < c.w and not row[half][0]:
@@ -75,6 +102,16 @@ def _tile(c, x, y, w, h, tile, pointed):
   return x, y, x + w, y + h
 
 
+def _skeleton(c, x, y, w, h, label, sign):
+  """The place of a tile that is still to come: muted, and nothing to click or point at."""
+  for r in range(y, y + h):
+    c.fill(r, x, w, "surface_1")
+  said = sign + " " + label
+  said = said if cells(said) <= w else sign
+  c.put(y + h // 2, x + (w - cells(said)) // 2, said, "fg_mute", "surface_1")
+  return x, y, x + w, y + h
+
+
 def _wrap(text, n):
   """Lines of at most n cells, broken at spaces where there are any."""
   lines, line = [], ""
@@ -98,6 +135,7 @@ class Done:
   wrong or was lost, None for whenever there are lines."""
   def __init__(self, title, lines=(), more="not shown", bad=None):
     self.title, self.lines, self.more, self.bad = title, list(lines), more, bool(lines) if bad is None else bad
+    self.after = None  # the waiting box whose frame it takes
 
 
 def _fit(items, n, more="not shown"):
@@ -113,39 +151,54 @@ def _fit(items, n, more="not shown"):
 
 
 # the question ------------------------------------------------------------
-def draw_ask(c, ask, pointed=None):
+def draw_ask(c, ask, pointed=None, now=0, tier=None):
+  first = ask.after or ask
+  steady = ask.after or not ask.ready  # in the place the waiting box has, else as large as its words
   widest = min(MAX_W, c.w - 2)
-  room = max(1, widest - 2 - 2 * PAD)
-  tall = c.h >= TALL
-  th = 3 if tall else 1
-  pads = 4 if tall else 0  # above the question, under it, above the tiles, under them
-  question, notes = _wrap(ask.question, room), [_wrap(n, room) for n in ask.notes]
+  n = room(c.w)
+  tall, th, pads = _sizes(c)
+  question, notes = _wrap(ask.question, n), [_wrap(t, n) for t in ask.notes]
   free = c.h - 2 - pads - th
   seen = len(question) + bool(notes) <= free  # the question, and the notes or how many there are
   question = question[:max(0, free)]
   left = max(0, free - len(question))
-  if len(sum(notes[:ask.must], [])) + (len(notes) > ask.must) > left and ask.must:
-    seen, notes = False, [_wrap(t, room) for t in SMALL]
+  asked, area, top, kept = _kept(c, first) if steady else (0, 0, 0, 0)
+  need = len(sum(notes[:ask.must], [])) + (len(notes) > ask.must)  # of what has to be read
+  if need > left and ask.must:
+    seen, notes = False, [_wrap(t, n) for t in SMALL]
     while len(sum(notes, [])) > left:
       notes.pop()
     notes = sum(notes, [])
   else:
-    notes = _fit(notes, left) if seen else []
+    fit = min(left, max(area, need if ask.must else 0)) if steady else left
+    notes = _fit(notes, fit) if seen else []
+  # a line of the waiting question stays blank, unless what has to be read needs its room
+  question += [""] * (min(asked, free - len(notes)) - len(question))
+  notes += [""] * (area - len(notes))
   gap = [""] if tall else []
   lines = gap + [(t, "fg", True) for t in question] + (gap if notes else []) + [(t, "fg_mute", False) for t in notes] + gap
-  tw = min(TILE_W, max(1, (room - PAD) // 2))
+  tw = min(TILE_W, max(1, (n - PAD) // 2))
   inner = max([2 * tw + PAD, cells(clean(ask.title)) + 2] + [cells(line[0]) for line in lines if line])
-  x, y, w, h = _frame(c, min(inner + 2 * PAD + 2, widest), len(lines) + th + 2 + bool(tall), "red", ask.title)
+  h = len(lines) + th + 2 + tall
+  if steady:  # what is more than was kept goes up, away from the tiles
+    x, y, w, h = _frame(c, widest, h, "red", ask.title, max(0, top - max(0, h - kept)))
+  else:
+    x, y, w, h = _frame(c, min(inner + 2 * PAD + 2, widest), h, "red", ask.title)
   for r, line in enumerate(lines[:max(0, h - 2)], y + 1):
     if line:
       c.put(r, x + 1 + PAD, cut(line[0], w - 2 - PAD), line[1], bold=line[2])
   ty = y + 1 + len(lines)
-  ask.box, ask.tiles = (x, y, x + w, y + h), {}
+  ask.box, ask.tiles, ask.waiting = (x, y, x + w, y + h), {}, None
   if ty + th <= y + h - 1 and 2 * tw + PAD <= w - 2:
     left = x + (w - 2 * tw - PAD) // 2
     for tile, tx in ((YES, left), (NO, left + tw + PAD)):
-      if tile is NO or ask.ready and seen and tw >= len(YES[1]):
-        ask.tiles[tile[0]] = _tile(c, tx, ty, tw, th, tile, pointed)
+      if tile is NO:
+        ask.tiles["no"] = _tile(c, tx, ty, tw, th, tile, pointed)
+      elif seen and tw >= len(YES[1]):
+        if ask.ready:
+          ask.tiles["yes"] = _tile(c, tx, ty, tw, th, tile, pointed)
+        else:
+          ask.waiting = _skeleton(c, tx, ty, tw, th, tile[1], spinner(now, tier or pick("auto", c.w)))
   if ask.held and ("yes" in ask.tiles or not ask.ready):  # on the frame, where it moves nothing
     c.put(y + h - 1, x + 2, cut(" let go of y first ", w - 4), "orange", bold=True)
 
@@ -237,17 +290,24 @@ def draw_busy(c, state, now, tier=None):
 
 
 # what came of it ---------------------------------------------------------
-def draw_done(c, title, lines, pointed=None, more="not shown", bad=None):
-  widest = min(DONE_W, c.w - 2)
-  room = max(1, widest - 2 - 2 * PAD)
-  tall = c.h >= TALL
-  th = 3 if tall else 1
+def draw_done(c, title, lines, pointed=None, more="not shown", bad=None, after=None):
+  """after: the waiting box whose frame it takes, growing upwards where the lines need more."""
+  widest = min(MAX_W if after else DONE_W, c.w - 2)
+  n = max(1, widest - 2 - 2 * PAD)
+  tall, th, pads = _sizes(c)
   gap = [""] if tall else []
-  free = c.h - 2 - th - (4 if tall else 0) - 1
-  body = [cut(t, room) for t in _fit([_wrap(t, room) for t in lines], max(1, free), more)] if lines else []
-  said = gap + [(cut(title, room), "fg", True)] + (gap if body else []) + [(t, "fg", False) for t in body] + gap
+  top, kept = _kept(c, after)[2:] if after else (0, 0)
+  free = (top + kept if after else c.h) - 2 - th - pads - 1
+  body = [cut(t, n) for t in _fit([_wrap(t, n) for t in lines], max(1, free), more)] if lines else []
+  said = gap + [(cut(title, n), "fg", True)] + (gap if body else []) + [(t, "fg", False) for t in body] + gap
+  said += [""] * (kept - th - 2 - tall - len(said))
   inner = max([TILE_W] + [cells(line[0]) for line in said if line])
-  x, y, w, h = _frame(c, min(inner + 2 * PAD + 2, widest), len(said) + th + 2 + bool(tall), "red" if (lines if bad is None else bad) else "green")
+  h = len(said) + th + 2 + tall
+  edge = "red" if (lines if bad is None else bad) else "green"
+  if after:
+    x, y, w, h = _frame(c, widest, h, edge, after.title, max(0, top + kept - h))
+  else:
+    x, y, w, h = _frame(c, min(inner + 2 * PAD + 2, widest), h, edge)
   for r, line in enumerate(said[:max(0, h - 2)], y + 1):
     if line:
       c.put(r, x + 1 + PAD, cut(line[0], w - 2 - PAD), line[1], bold=line[2])

@@ -88,7 +88,7 @@ class Question(Case):
 
   def test_no_yes_while_the_plan_is_made(self):
     self.key("ctrl-f", "y")
-    self.assertNotIn("(y)es", self.said())
+    self.assertNotIn(("yes",), [hit[-1] for hit in self.app.draw(100, 36).hits])  # its place is there, and deaf
     self.assertEqual(list(self.later.waiting), ["_plan"])
     self.app.handle(("key", "n"))
     self.run_it("_plan")
@@ -422,7 +422,7 @@ class Live(test_app.Live):
     self.spawn("--no-github", self.at, **dict(self.env, **env))
     self.read("safe")
     os.write(self.fd, b"\x06")
-    self.read(r"\(y\)es")
+    self.read(r"Fetch 1 repo\?[\s\S]*\(y\)es")  # "(y)es" stands there before the question does
     os.write(self.fd, b"y")
     until = time.time() + 20
     while time.time() < until and not (os.path.exists(pid) and os.path.getsize(pid)):
@@ -483,7 +483,7 @@ class Live(test_app.Live):
     time.sleep(UNREAD + .1)
     seen = len(self.out)
     os.write(self.fd, b"\x06")
-    self.read(r"(?s)0 fetched.*\(y\)es")
+    self.read(r"(?s)0 fetched.*Fetch 1 repo\?.*\(y\)es")  # the question, not the box that waits for it
     os.write(self.fd, b"y")
     self.read("1 fetched")
     self.assertGreater(len(self.out), seen)

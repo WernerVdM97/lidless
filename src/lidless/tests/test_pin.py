@@ -487,10 +487,13 @@ class Buttons(Mouse):
     long = "/code/" + "deep/" * 30 + "end"
     self.load(repo("a", [branch("x", commit=1, tree=long)], [checkout(long)]))
     self.s.select(Wall.X)
-    for w in (100, 50):
+    for w in (100, 60):
       line = self.app.draw(w, 36).text()[-2]
       self.assertIn("deep/end ", line)
       self.assertEqual(cells(line), w)
+    line = self.app.draw(50, 36).text()[-2]  # fewer than 16 cells are left, so it goes and the keys have them
+    self.assertNotIn("deep", line)
+    self.assertIn("^f fetch", line)
 
   def test_a_repo_without_lines_opens_its_own_page(self):
     self.load(repo("e", [], error="cannot be read"))

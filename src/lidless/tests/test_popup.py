@@ -143,7 +143,8 @@ class Question(unittest.TestCase):
   def test_no_yes_before_it_is_known_what_to_ask(self):
     a = popup.Ask("fetch", "Fetch all repos?", [], None, ready=False)
     _, c = self.drawn(100, 30, a)
-    self.assertNotIn("(y)es", text(c))
+    self.assertNotIn(("yes",), [hit[3] for hit in c.hits])
+    self.assertNotIn("yes", a.tiles)
     self.assertIsNone(popup.answer(a, ("key", "y")))
     self.assertIs(popup.answer(a, ("key", "n")), False)
 
@@ -182,6 +183,112 @@ class Question(unittest.TestCase):
       _, lit = self.drawn(100, 30, pointed=(name,))
       x, y = tile(a, name)[0]
       self.assertNotEqual(c.rows[y][x][2], lit.rows[y][x][2], name)
+
+
+def words(a):
+  """A tile that may not be there yet: the cells it has or keeps."""
+  return a.tiles.get("yes") or a.waiting
+
+
+class Steady(unittest.TestCase):
+  """A box that waits for its answer has everything in its place from the first frame."""
+
+  SIZES = ((30, 10), (30, 30), (40, 14), (50, 39), (63, 20), (80, 24), (100, 13), (148, 39), (160, 45))
+
+  def pair(self, w, h, tier, rows, notes, question="Remove 2 branches in 1 repo?", asked="Remove 12 branches and 3 stashes in 4 repos?", **k):
+    """(the waiting box, what takes its place), both drawn."""
+    one = popup.Ask("clear", asked, ["looking once more whether it may go"], None, ready=False, rows=rows)
+    popup.draw_ask(under(w, h), one, None, NOW, tier)
+    two = popup.Ask("clear", question, notes, "go", **k)
+    two.after = one
+    popup.draw_ask(under(w, h), two, None, NOW, tier)
+    return one, two
+
+  def test_nothing_moves_when_the_answer_comes(self):
+    wraps = ["web-shop: feature/AB-123-login dropped files that no trunk ever had: a.txt, b.txt", LONG]
+    for w, h in self.SIZES:
+      for tier in TIERS:
+        for rows in (0, 1, 4, 12, 200):
+          for notes in ([], ["one"], wraps, MANY):
+            one, two = self.pair(w, h, tier, rows, notes)
+            at = (w, h, tier, rows, len(notes))
+            self.assertEqual(one.box, two.box, at)
+            self.assertEqual(one.tiles["no"], two.tiles["no"], at)
+            self.assertEqual(one.waiting, two.tiles.get("yes"), at)
+            self.assertIsNone(two.waiting, at)
+
+  def test_the_waiting_box_is_as_wide_and_as_high_as_asked(self):
+    for w, h in ((100, 30), (148, 39), (50, 39)):
+      one, _ = self.pair(w, h, "nerd", 5, ["one"])
+      x0, y0, x1, y1 = one.box
+      self.assertEqual(x1 - x0, min(popup.MAX_W, w - 2))
+      other, _ = self.pair(w, h, "nerd", 8, ["one"])
+      self.assertEqual(other.box[3] - other.box[1], y1 - y0 + 3, (w, h))
+
+  def test_more_notes_than_kept_free_are_counted(self):
+    _, two = self.pair(148, 39, "nerd", 4, MANY)
+    c = under(148, 39)
+    popup.draw_ask(c, two, None, NOW, "nerd")
+    self.assertIn("+57 more not shown", text(c))
+
+  def test_what_must_be_read_grows_upwards(self):
+    one, two = self.pair(148, 39, "nerd", 2, MANY[:9], must=8)
+    self.assertLess(two.box[1], one.box[1])
+    self.assertEqual((two.box[0], two.box[2], two.box[3]), (one.box[0], one.box[2], one.box[3]))
+    self.assertEqual((two.tiles["no"], two.tiles["yes"]), (one.tiles["no"], one.waiting))
+    c = under(148, 39)
+    popup.draw_ask(c, two, None, NOW, "nerd")
+    for line in MANY[:8]:
+      self.assertIn(line, text(c))
+
+  def test_no_yes_where_what_must_be_read_has_no_room(self):
+    one, two = self.pair(100, 13, "nerd", 3, MANY, must=50)
+    self.assertNotIn("yes", two.tiles)
+    self.assertIsNone(popup.answer(two, ("key", "y")))
+    self.assertEqual(one.tiles["no"], two.tiles["no"])
+
+  def test_a_blank_line_of_the_question_gives_way_to_what_must_be_read(self):
+    for w, h in ((30, 10), (40, 14), (100, 13)):
+      for n in range(1, 12):
+        _, two = self.pair(w, h, "nerd", 3, ["n%d" % i for i in range(n)], "Remove?", "word " * 12, must=n)
+        _, alone = self.pair(w, h, "nerd", 3, ["n%d" % i for i in range(n)], "Remove?", "Remove?", must=n)
+        self.assertEqual("yes" in two.tiles, "yes" in alone.tiles, (w, h, n))
+        self.assertIn("no", two.tiles, (w, h, n))
+
+  def test_the_skeleton_is_deaf_and_turns(self):
+    one = popup.Ask("clear", "Remove?", ["looking"], None, ready=False)
+    a, b, lit = under(100, 30), under(100, 30), under(100, 30)
+    popup.draw_ask(a, one, None, NOW, "nerd")
+    popup.draw_ask(lit, one, ("yes",), NOW, "nerd")
+    popup.draw_ask(b, one, None, NOW + .15, "nerd")
+    x0, y0, x1, y1 = one.waiting
+    self.assertNotIn("yes", one.tiles)
+    self.assertEqual({a.at(y, x) for y in range(y0, y1) for x in range(x0, x1)}, {None})
+    for y in range(y0, y1):
+      for x in range(x0, x1):
+        self.assertIsNone(popup.answer(one, ("click", x, y)))
+        self.assertIn(a.rows[y][x][2], ("surface_1", "surface_2", "surface_3"))
+    self.assertIn("(y)es", a.text()[y0 + (y1 - y0) // 2][x0:x1])
+    self.assertEqual(a.rows, lit.rows)
+    self.assertNotEqual(a.rows, b.rows)
+    for c, now in ((a, NOW), (b, NOW + .15)):
+      popup.draw_ask(c, one, None, now, "plain")
+    self.assertEqual(a.text()[y0:y1], b.text()[y0:y1])
+
+  def test_a_done_takes_the_frame(self):
+    for w, h in self.SIZES:
+      for lines in ([], ["app: x stays: it has moved since"], MANY):
+        one, _ = self.pair(w, h, "nerd", 6, [])
+        c = under(w, h)
+        popup.draw_done(c, "nothing can go", lines, None, after=one)
+        at = (w, h, len(lines))
+        x0, y0, x1, y1 = one.box
+        top = next(y for y, line in enumerate(c.text()) if "\u250f" in line)
+        self.assertEqual((c.text()[top].index("\u250f"), c.text()[top].index("\u2513") + 1), (x0, x1), at)
+        self.assertIn("\u2517", c.text()[y1 - 1], at)
+        self.assertEqual({y for y, *_, a in c.hits if a == ("close",)}, set(range(one.tiles["no"][1], one.tiles["no"][3])), at)
+        if len(lines) < 2:
+          self.assertEqual(top, y0, at)
 
 
 class Working(unittest.TestCase):
