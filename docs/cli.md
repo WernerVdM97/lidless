@@ -108,7 +108,7 @@ Whatever still waits for an answer has a spinner in front of it, and it is gone 
 
 When it is done lidless looks again and asks GitHub again, so that the checks and pull requests are new too.
 
-What the remotes said then counts from there on, also for `ls` and `check` and without a network. A tag that the remote has makes its commits safe, and so all that lie below it, for `stale_days`, since it may be deleted there; where a remote has more than 5,000 tags beside its branches, none of them does. A branch that is still listed here but is gone from the remote does not make anything safe any more, and the footer says `origin no longer has feature/x`; for one that was moved, only what the remote has now counts. That holds until the remote branch changes here or lidless fetches again, however long ago it was. A remote branch that changed here after that fetch, by a push of yours for one, counts as it is. Without such an answer every remote branch counts as git has it.
+What the remotes said then counts from there on, also for `ls` and `check` and without a network. A tag that the remote has makes its commits safe, and so all that lie below it, for `stale_days`, since it may be deleted there; where a remote has more than 5,000 tags beside its branches, none of them does. A branch that is still listed here but is gone from the remote does not make anything safe any more, and the footer says `gone from origin`; for one that was moved, only what the remote has now counts. That holds until the remote branch changes here or lidless fetches again, however long ago it was. A remote branch that changed here after that fetch, by a push of yours for one, counts as it is. Without such an answer every remote branch counts as git has it.
 
 ## Clear
 
