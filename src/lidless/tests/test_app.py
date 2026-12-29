@@ -218,9 +218,14 @@ class Proving(Case):
     self.load(repo("a", [branch("x", commit=1, proving=True)]))
     self.assertGreater(self.app.patience(), 1)
 
-  def test_no_sign_no_frames(self):
+  def test_a_repos_page_has_the_sign_too(self):
     self.load(repo("a", [branch("x", commit=1, proving=True)]))
     self.key("A")
+    self.assertEqual(self.app.patience(), .1)
+
+  def test_no_sign_no_frames(self):
+    self.load(repo("a", [branch("x", commit=1, proving=True)]))
+    self.app.draw(30, 10)  # too small for anything but that it is
     self.assertGreater(self.app.patience(), 1)
 
 

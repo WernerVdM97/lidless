@@ -156,13 +156,20 @@ def _fit(items, n, more="not shown"):
 
 
 # the question ------------------------------------------------------------
-def draw_ask(c, ask, pointed=None, now=0, tier=None):
+def _sign(now, tier):
+  """For a box drawn without a State, which has the helper that also asks for the short frames."""
+  return lambda words="": (spinner(now, tier) + " " + words).rstrip()
+
+
+def draw_ask(c, ask, pointed=None, now=0, tier=None, sign=None):
   first = ask.after or ask
   steady = ask.after or not ask.ready  # in the place the waiting box has, else as large as its words
   widest = min(MAX_W, c.w - 2)
   n = room(c.w)
   tall, th, pads = _sizes(c)
-  question, notes = _wrap(ask.question, n), [_wrap(t, n) for t in ask.notes]
+  sign = sign or _sign(now, tier or pick("auto", c.w))
+  loading = [] if ask.ready else [sign(ask.notes[0])] + ask.notes[1:] if ask.notes else []
+  question, notes = _wrap(ask.question, n), [_wrap(t, n) for t in (loading or ask.notes)]
   free = c.h - 2 - pads - th
   seen = len(question) + bool(notes) <= free  # the question, and the notes or how many there are
   question = question[:max(0, free)]
@@ -206,7 +213,7 @@ def draw_ask(c, ask, pointed=None, now=0, tier=None):
         if ask.ready:
           ask.tiles["yes"] = _tile(c, tx, ty, tw, th, tile, pointed)
         else:
-          ask.waiting = _skeleton(c, tx, ty, tw, th, tile[1], spinner(now, tier or pick("auto", c.w)))
+          ask.waiting = _skeleton(c, tx, ty, tw, th, tile[1], sign())
   if ask.held and ("yes" in ask.tiles or not ask.ready):  # on the frame, where it moves nothing
     c.put(y + h - 1, x + 2, cut(" let go of y first ", w - 4), "orange", bold=True)
 
@@ -260,7 +267,8 @@ def _running(names, n):
   return cut(names[0], n - 4) + ("  +%d" % (len(names) - 1) if len(names) > 1 else "") if names else ""
 
 
-def draw_busy(c, state, now, tier=None):
+def draw_busy(c, state, now, tier=None, sign=None):
+  sign = sign or _sign(now, tier or pick("auto", c.w))
   part = min(1, state.done / state.total) if state.total else 0
   count = "%d/%d" % (state.done, state.total)
   failed = "%d %s" % (state.failed, state.bad) if state.failed else ""
@@ -277,7 +285,7 @@ def draw_busy(c, state, now, tier=None):
     for text, style in parts:
       at = c.put(row, at, text, **style)
 
-  said = [(count, {"bold": True})] + ([("  " + failed, {"fg": "red"})] if failed else [])
+  said = [(sign(count), {"bold": True})] + ([("  " + failed, {"fg": "red"})] if failed else [])
   rows = [said, [(_running(state.running, room), {"fg": "fg_mute"})],
           [(cut(hint, room), {"fg": "orange" if state.stopping else "fg_mute", "italic": True, "act": ("stop",)})]]
   if burns:

@@ -12,7 +12,7 @@ from unittest import mock
 
 from lidless import clean, config, github, landed, popup, repos, sweep, views
 from lidless.app import HELD, LOOKING, TWICE, UNREAD, App
-from lidless.glyphs import TIERS, spinner
+from lidless.glyphs import SPIN, TIERS, spinner
 from lidless.views import ago
 
 from . import ROOT, clone, test_app
@@ -737,7 +737,7 @@ class Working(Fake):
       self.app.finish()
     self.assertTrue(self.app.job.stop.is_set())
     self.assertEqual(self.app.worker.join.call_args, mock.call())  # without a limit
-    self.assertEqual(err.getvalue().splitlines()[0], "lidless: waiting until a: x is done, ctrl-c ends the wait")
+    self.assertRegex(err.getvalue().splitlines()[0], "^lidless: [%s] waiting until a: x is done, ctrl-c ends the wait$" % SPIN)
 
   def left(self):
     """What quitting says when the work has come to its end."""
@@ -1006,6 +1006,7 @@ class Worktrees(Fake):
       self.app.draw(100, 36)
       self.later.waiting.pop("_ask_files", lambda: None)()
       self.app.pump()
+      self.app.draw(100, 36)  # the sign goes with the frame that has the answer
       self.assertGreater(self.app.patience(), popup.FRAME_S)
       self.key("end")
       before = self.app.draw(100, 36).text()
@@ -2053,7 +2054,7 @@ class Removal(TreeCase):
         self.assertIn("is back", self.open())
 
   def test_the_command_in_the_trash_followed_in_sh(self):
-    for branch, room in (("", 1000), ("topic", 1000), ("topic", None)):
+    for branch, room in (("", 10 ** 5), ("topic", 10 ** 5), ("topic", None)):  # however long the folder for temporary files is
       with self.subTest(branch=branch, room=room):
         self.c = self.copy("h%s%s" % (branch, room))
         self.ignore("*.env")
@@ -2063,7 +2064,7 @@ class Removal(TreeCase):
         self.assertEqual(clean.remove(self.c.d, [self.item(t, goes=["a.env"])], time.time())[0]["done"], True)
         line, = [x for x in sweep.removed(self.c.d, "app") if x["entry"]["kind"] == "tree"]
         # where the whole of it has no room, the part that leaves it detached
-        command = sweep.by_hand(line["entry"], room or len(sweep.by_hand(line["entry"], 1000)) - 1)
+        command = sweep.by_hand(line["entry"], room or len(sweep.by_hand(line["entry"], 10 ** 5)) - 1)
         self.assertEqual(command.startswith("by hand, detached: "), room is None, command)
         clone.sh(self.top, "sh", "-c", command.partition(": ")[2])
         self.assertEqual(t.rev("HEAD"), head)
@@ -2368,7 +2369,7 @@ class Live(test_app.Live):
   def test_quitting_while_a_hook_refuses(self):
     c, said = self.quits("sleep 1; echo 'not this one' >&2; exit 1")
     self.assertIn("refs/heads/topic", c.refs())
-    self.assertIn("lidless: waiting until app: topic is done, ctrl-c ends the wait", said)
+    self.assertRegex(said, "lidless: [%s] waiting until app: topic is done, ctrl-c ends the wait" % SPIN)
     self.assertRegex(said, "lidless: app: topic stays: .*not this one")
 
   def test_quitting_lets_it_finish(self):

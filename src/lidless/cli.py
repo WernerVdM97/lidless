@@ -1,9 +1,12 @@
 """The lidless command: the dashboard, the same as text, and a check for scripts."""
+import contextlib
 import json
 import os
 import shutil
 import subprocess
 import sys
+import threading
+import time
 import traceback
 
 from . import __version__, config, github, glyphs, landed, palette, remotes, repos, views
@@ -14,9 +17,9 @@ USAGE = """usage: lidless [DIR...]             the dashboard; a list when the ou
        lidless doctor
 
 Shows which git repos under DIR hold work that exists only on this machine.
-Without DIR: the `roots` setting, else the current folder. Never touches your files.
-The dashboard fetches, and removes branches and stashes that have landed, when you
-ask it to and say yes. ls and check never change anything.
+Without DIR: the `roots` setting, else the current folder.
+The dashboard fetches, and removes branches, stashes and worktrees that have landed,
+when you ask it to and say yes. ls and check never change anything.
 
   --depth N          how many folders deep to look (4)
   --no-github        do not ask GitHub
@@ -26,6 +29,7 @@ ask it to and say yes. ls and check never change anything.
 check exits 0 when it is safe, 1 when work exists only here, 2 when it could not tell.
 """
 SAFE, WORK, UNSURE = 0, 1, 2
+LATE = .3  # seconds until a wait is worth a line
 
 
 class Usage(Exception):
@@ -70,6 +74,47 @@ def roots(dirs, conf):
     if not os.path.isdir(os.path.expanduser(d)):
       raise Usage("%s is not a folder" % d)
   return out
+
+
+@contextlib.contextmanager
+def waiting(words, tier, quiet=False):
+  """A line with a spinner on a terminal behind stderr, wiped before anything else is said. For nobody else: a script or a
+  pipe sees none of it."""
+  try:
+    shown = not quiet and sys.stderr.isatty() and os.environ.get("TERM", "dumb") != "dumb"
+    width = shown and os.get_terminal_size(sys.stderr.fileno()).columns or 80
+  except ValueError:
+    shown = False
+  except OSError:
+    width = 80
+  if not shown:
+    yield
+    return
+  tier, over, drawn = glyphs.tier(tier, width), threading.Event(), []
+
+  def write(text):
+    try:
+      sys.stderr.write(text)
+      sys.stderr.flush()
+    except (OSError, ValueError):  # the screen is gone, the work goes on
+      over.set()
+
+  def turn():
+    pause = LATE
+    while not over.wait(pause):
+      write("\r" + glyphs.cut("%s %s" % (glyphs.spinner(time.time(), tier), words), width - 1))
+      drawn.append(True)
+      pause = .1 if tier == "nerd" else None
+
+  thread = threading.Thread(target=turn, daemon=True)
+  thread.start()
+  try:
+    yield
+  finally:
+    over.set()
+    thread.join()
+    if drawn:
+      write("\r\033[K")
 
 
 def prove(r):
@@ -147,7 +192,16 @@ def cmd_check(rs, o):
     print(text + (": " + ", ".join(names) if names else ""))
 
 
-def cmd_doctor(conf):
+def cmd_doctor(conf, tier=None):
+  with waiting("looking at what is installed", tier or conf.text("tier")):
+    rows = diagnose(conf)
+  for name, state, text in rows:
+    print("%-9s %-8s %s" % (name, state, glyphs.clean(text)))
+  return 1 if any(state == "missing" for _, state, _ in rows) else 0
+
+
+def diagnose(conf):
+  """[(name, state, words)]"""
   rows = []
 
   def ran(*cmd):
@@ -194,9 +248,7 @@ def cmd_doctor(conf):
   else:
     rows.append(("palette", "ok", views.home(used) if used else "built-in Catppuccin Mocha"))
   rows.append(("terminal", "ok", "%d columns, %s glyphs" % (shutil.get_terminal_size().columns, glyphs.tier(conf.text("tier"), shutil.get_terminal_size().columns))))
-  for name, state, text in rows:
-    print("%-9s %-8s %s" % (name, state, glyphs.clean(text)))
-  return 1 if any(state == "missing" for _, state, _ in rows) else 0
+  return rows
 
 
 def complain(text):
@@ -225,7 +277,7 @@ def main(args=None):
     if o["depth"]:
       conf.asked["depth"] = o["depth"]
     if command == "doctor":
-      return cmd_doctor(conf)
+      return cmd_doctor(conf, o["tier"])
     where = roots(dirs, conf)
     if not command and sys.stdin.isatty() and sys.stdout.isatty():
       from . import app, tabname
@@ -235,7 +287,8 @@ def main(args=None):
         return got
       rs = []
     else:
-      rs = look(where, conf, o["github"], others=o["json"])
+      with waiting("looking at the repos", o["tier"] or conf.text("tier"), o["quiet"]):
+        rs = look(where, conf, o["github"], others=o["json"])
     if not rs:
       raise Usage("no git repos in %s" % ", ".join(where))
     if command == "check":

@@ -21,6 +21,7 @@ from .glyphs import NARROW, cells, clean, cut, spinner
 DAY = 86400
 HEAVY = 500 << 20
 PATH = 16  # as few cells of a path as are worth showing in the footer
+STILL = "still looking at the folder"  # said to a y, and gone with the answer
 # the words of github.py's digest: (word, glyph, colour). Checks worst first
 CHECKS = {"failed": ("failed", "bad", "red"), "needs": ("needs you", "needs", "orange"), "running": ("running", "running", "yellow"),
           "waiting": ("waiting", "waiting", "yellow"), "passed": ("passed", "ok", "green"), "skipped": ("skipped", "skipped", "fg_mute")}
@@ -223,11 +224,19 @@ def looking(s):
   return (s.busy or s.asking) and s.view != "scan"
 
 
+def waiting(s):
+  """Is anything out that no line of this view waits for by itself: the sign beside the cross. The help has no footer,
+  so also the look for a copy."""
+  page = s.page
+  return s.view != "scan" and bool(looking(s) or s.sizing or s.deck() or proving(s.repos) or page and (page.due or page.reading)
+                                   or s.view == "help" and s.reading)
+
+
 def exit_button(s, c, fg="fg_mute", alone=True):
   """Three cells in the top right corner, the last one included, so that a thumb hits it. The first one has the sign of a
   look that is under way, where it moves nothing, unless there is one beside it already."""
   on = s.pointed == ("quit",)
-  sign = spinner(s.now, s.g.tier) if looking(s) and alone else " "
+  sign = s.sign() if alone and waiting(s) else " "
   c.put(0, c.w - 3, "%s%s " % (sign, s.g["quit"]), "fg" if on else fg, "surface_2" if on else None, bold=True, act=("quit",))
 
 
@@ -237,9 +246,12 @@ def headline(s, c):
   c.fill(0, 0, c.w, colour)
   left = proving(s.repos)
   sign = spinner(s.now, s.g.tier)
+  if left or looking(s):
+    s.sign()
   short = "%s%d" % (sign, left) if left else ""
   # the sign has its room also where the verdict has to give some up
-  end = c.put(0, 1, cut(s.g("ok" if safe else "warn", text), c.w - 4 - (left and cells(short) + 2)), "on_accent", bold=True) + 2
+  said = s.sign(text) if text.startswith("still ") else s.g("ok" if safe else "warn", text)
+  end = c.put(0, 1, cut(said, c.w - 4 - (left and cells(short) + 2)), "on_accent", bold=True) + 2
   notes, count = ["%s checking %d" % (sign, left)] if left else [], None
   if looking(s):  # until GitHub has answered too, and as wide all the time, so that the sign stays in its place
     count = "%s %*d/%d" % (sign, len(str(s.total)), s.scanned, s.total)
@@ -388,17 +400,24 @@ def footer(s, c, h, act, title, colour, lines):
   c.box(y, 0, h, c.w, "fg_mute" if s.pin else "surface_3")
   c.put(y, 2, " %s " % cut(title, c.w - 8), colour, bold=True)
   buttons(s, c, act)
-  for r, parts in enumerate([p for p in lines if p][:h - 3], 1):
+  lines = [p for p in lines if p]
+  if any(style.get("wait") for parts in lines[h - 3:] for _, style in parts):  # its line has no room, the sign stays
+    c.put(y, c.w - 4, s.sign(), "fg_mute")
+  for r, parts in enumerate(lines[:h - 3], 1):
     x = 2
     for text, style in parts:
       style.pop("apart", None)
+      style.pop("wait", None)
       if x < c.w - 4 and text:
         gap = style.pop("gap", 2)
         x = c.put(y + r, x, cut(text, c.w - 2 - x), **style) + gap
   hint = s.message or "? help"
-  if s.message and s.message == s.reading:
-    hint, s.spin = "%s %s" % (spinner(s.now, s.g.tier), hint), True
-  c.right(c.h - 1, c.w - 2, " %s " % cut(hint, c.w - 6), fg="fg" if s.message else "fg_mute", act=None if s.message else ("help",))
+  if s.message == STILL and s.view != "clean":  # its page is gone, and no answer will come
+    s.message = ""
+  if s.reading or s.message == STILL:  # also once another key has cleared the message
+    hint = s.sign(s.message or s.reading)
+  quiet = not (s.message or s.reading)
+  c.right(c.h - 1, c.w - 2, " %s " % cut(hint, c.w - 6), fg="fg_mute" if quiet else "fg", act=("help",) if quiet else None)
 
 
 def stopped(g, b, w):
@@ -478,14 +497,15 @@ def saving(r, b, w):
   return [[(next((x for x in (said, command + push) if cells(x) <= w - 4), command), {"fg": "red", "bold": True})]]
 
 
-def checked(g, b):
+def checked(s, b):
   """The words for what is known of an item having landed: what, on which base, by which commit. None for nothing."""
+  g = s.g
   proof = b["landed"]
   if look(b) == "landed":
     return g("broom", "landed in %s%s" % (proof["base"], " as " + proof["commit"][:7] if proof["commit"] else ", in several commits"))
   if look(b) == "local":
     return g("ok", "landed in %s here, %s is not pushed" % (proof["base"], proof["base"]))
-  return g("proving", "checking whether it has landed") if look(b) == "proving" else None
+  return s.sign("checking whether it has landed") if look(b) == "proving" else None
 
 
 def about(s, r, b, w):
@@ -494,9 +514,9 @@ def about(s, r, b, w):
   if b["kind"] == "ignored":
     return b["name"], "orange", [[(human(b["size"]), {"fg": "orange", "bold": True}), ("ignored by git, so only on this disk", dim)]]
   if b["kind"] == "stash":
-    said = checked(g, b)
+    said = checked(s, b)
     return b["name"], tone(b), [[(b["subject"], {})], [("%s old" % ago(b["ts"], s.now), dim), ("shared by every worktree", {"fg": "fg_mute", "italic": True})],
-                                said and [(said, dim if look(b) == "proving" else {"fg": "green", "bold": True})]]
+                                said and [(said, dict(dim, wait=True) if look(b) == "proving" else {"fg": "green", "bold": True})]]
   state = []
   for n, icon, text, style in ((b["commit"], "commit", "%d on no remote", {"fg": "red", "bold": True}),
                                (b["edit"], "edit", "%d edited", {"fg": "yellow", "bold": True}),
@@ -517,7 +537,7 @@ def about(s, r, b, w):
   elif sprout(b):
     state.append((g("sprout", "new, nothing committed yet"), {"fg": "green"}))
   elif look(b) == "landed":
-    state.append((checked(g, b), {"fg": "green" if b["clear"] else "fg_mute", "bold": True}))
+    state.append((checked(s, b), {"fg": "green" if b["clear"] else "fg_mute", "bold": True}))
   elif b["clear"]:
     state.append((g("broom", "nothing on it that is not merged"), {"fg": "green", "bold": True}))
   p = b["pr"]
@@ -531,9 +551,9 @@ def about(s, r, b, w):
     state.append((g("merged", "merged into %s in #%d" % (p["base"], p["number"])), {"fg": "purple", "bold": True, "link": p["url"]}))
   here = []
   if look(b) == "local":
-    here = [[(checked(g, b), {"fg": "green", "bold": True})]]
+    here = [[(checked(s, b), {"fg": "green", "bold": True})]]
   elif look(b) == "proving":
-    here = [[(checked(g, b), {"fg": "red_soft"})]]
+    here = [[(checked(s, b), {"fg": "red_soft", "wait": True})]]
   lines = [state or (None if b["held"] else [(g("ok", "in sync"), {"fg": "green"})])] + here
   if b["astray"]:
     lines.append([(b["astray"], {"fg": "orange" if b["commit"] + b["other"] else "fg_mute"})])
@@ -545,8 +565,12 @@ def about(s, r, b, w):
   at = repos.bases(r, b)
   if at:  # its line is there before the answer is, so that nothing moves when it comes
     s.want = (r["path"], b["oid"]), b["ts"], at
-    found = s.bases.get(s.want[0])
-    lines.append([(forked(s, found) if found else "", {"fg": "fg_mute", "apart": True})])
+    key = s.want[0]
+    found, style = s.bases.get(key), {"fg": "fg_mute", "apart": True}
+    said = forked(s, found) if found else ""
+    if key not in s.bases and s.late(key):
+      said, style["wait"] = s.sign(), True
+    lines.append([(said, style)])
   if p:
     word, glyph, colour = PULL[p["state"]]
     number = "PR #%d" % p["number"] if g.tier == "plain" else g(glyph, "#%d" % p["number"])
@@ -584,7 +608,7 @@ def about_repo(s, r):
     return r["name"], "red", [[(g("bad", r["error"]), {"fg": "red", "bold": True})], [(home(r["path"]), {"fg": "fg_mute", "italic": True})]]
   looking, left = all_proving(r), len(repos.stashes(r))
   landed = len(r["stashes"]) - left
-  state = [(g(icon, text), dict(fg=colour, bold=True)) for n, icon, text, colour in (
+  state = [(s.sign(text) if icon == "proving" else g(icon, text), dict(fg=colour, bold=True, **({"wait": True} if icon == "proving" else {}))) for n, icon, text, colour in (
     (r["commit"], "proving" if looking else "commit", many(r["commit"], "commit") + (", being checked" if looking else ""),
      "red_soft" if looking else "red"), (r["edit"] + r["new"], "edit", many(r["edit"] + r["new"], "file"), "yellow"),
     (left, "stash", many(left, "stash", "stashes"), "purple"), (landed, "broom", many(landed, "stash", "stashes") + " landed", "green")) if n]
@@ -608,6 +632,8 @@ def about_repo(s, r):
   weight = sum(n for n, _ in r["ignored"] or ())
   if weight > 5 << 20:
     disk += [(g("disk", "%s ignored" % human(weight)), {"fg": "orange" if weight > HEAVY else "fg_mute"}), (r["ignored"][0][1], {"fg": "fg_mute", "italic": True})]
+  elif r["ignored"] is None and r["path"] in s.sizing:
+    disk.append((s.sign(), {"fg": "fg_mute", "wait": True}))
   return r["name"], "fg", [state, links, disk]
 
 
@@ -621,7 +647,7 @@ def tell(s, c, h, act, r, b):
 def scan(s, w, h):
   c = Canvas(w, h)
   c.fill(0, 0, w, "surface_1")
-  c.put(0, 1, "looking at %s" % many(s.total, "repo") if s.total else "looking for repos", bold=True)
+  c.put(0, 1, s.sign("looking at %s" % many(s.total, "repo") if s.total else "looking for repos"), bold=True)
   if s.total:
     c.right(0, w - 3, "%d/%d" % (s.scanned, s.total), fg="fg_mute")
   exit_button(s, c)
@@ -956,7 +982,7 @@ def wall(s, w, h):
     landed = len(r["stashes"]) - len(left)
     footer(s, c, fh, act, "%s  %s%s" % (r["name"], many(len(left or r["stashes"]), "stash", "stashes"), (", %d landed" % landed if left else ", landed") if landed else ""),
            "purple" if left else "green",
-           [[(ago(b["ts"], s.now), {"fg": "fg_mute"}), ("" if b in left else checked(s.g, b), {"fg": "green"}), (b["subject"], {})] for b in left or r["stashes"]])
+           [[(ago(b["ts"], s.now), {"fg": "fg_mute"}), ("" if b in left else checked(s, b), {"fg": "green"}), (b["subject"], {})] for b in left or r["stashes"]])
   else:
     tell(s, c, fh, act, r, b)
   return c

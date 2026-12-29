@@ -2,7 +2,7 @@ import unittest
 
 from lidless import popup
 from lidless.canvas import Canvas
-from lidless.glyphs import TIERS, cells
+from lidless.glyphs import SPIN, TIERS, cells
 
 SIZES = ((148, 39), (100, 30), (63, 20), (50, 39), (40, 12))
 NOW = 1_800_000_000
@@ -331,7 +331,8 @@ class Working(unittest.TestCase):
   def test_a_narrow_or_low_screen_gets_a_bar_that_stands_still(self):
     for w, h, tier in ((50, 39, None), (40, 12, None), (100, 14, None), (148, 39, "plain")):
       a, b = (self.drawn(w, h, now=now, tier=tier) for now in (NOW, NOW + 7.3))
-      self.assertEqual(a.rows, b.rows, (w, h))
+      still = lambda c: [[cell[1:] if cell[0] in SPIN else cell for cell in row] for row in c.rows]  # the sign may turn
+      self.assertEqual(still(a), still(b), (w, h))
       bar = next(line for line in a.text() if "\u2591" in line)
       self.assertEqual(bar.count("\u2588"), bar.count("\u2591"), (w, h))
 

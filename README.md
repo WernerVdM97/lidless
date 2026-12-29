@@ -68,7 +68,7 @@ Open pull requests and their checks, on the branch they belong to. Every link cl
 
 ### 🙈 Hands off
 
-It writes only when you tell it to. A fetch asks first, and so does removing branches and stashes that have landed, each with a backup; putting one back only adds. It never touches your files. If it cannot read a repo, it will not call you safe.
+It writes only when you tell it to. A fetch asks first, and so does removing branches, stashes and worktrees that have landed, each with a backup; putting one back only adds. It never touches a file you have not committed: a worktree with edits stays, and what git ignores in one is named with its size before you say yes. If it cannot read a repo, it will not call you safe.
 
 </td>
 </tr>

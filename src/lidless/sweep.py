@@ -13,9 +13,9 @@ import time
 
 from . import clean, config, deck, popup, repos
 from .canvas import Canvas
-from .glyphs import cells, cut, spinner
+from .glyphs import cells, cut
 from .glyphs import clean as plain
-from .views import KINDS, about, ago, exit_button, footer, many, pack, proving, scrollbar, since, tell
+from .views import KINDS, STILL, about, ago, exit_button, footer, many, pack, proving, scrollbar, since, tell
 
 NAMES = 8  # as many dropped files as a question lists by name
 MOST = 6  # as many ignored names as a question lists of one worktree
@@ -358,20 +358,19 @@ class Page:
       elif what == "error":
         c.put(y, 1, cut(line, w - 2), "red")
     if not self.rows:
-      c.put(3, 1, "looking at what can go" if self.due or self.reading else "nothing here can go", "fg_mute", italic=True)
+      c.put(3, 1, s.sign("looking at what can go") if self.searching(s) else "nothing here can go", "fg_mute", italic=True)
     scrollbar(c, vh, self.top, len(self.rows))
     self._footer(s, c, fh)
     return c
 
-  def _tree(self, line, room, n=9, sign=""):
-    """The footer of a worktree in at most n lines: why it can go, the command or why there is none, and what goes with it.
-    sign: the spinner before what is still being read."""
+  def _tree(self, s, line, room, n=9):
+    """The footer of a worktree in at most n lines: why it can go, the command or why there is none, and what goes with it."""
     key, t = line["key"], line["tree"]
     fold = lambda text, n, **style: [[(x, style)] for x in _short(text, room, n)]
     # [(rank, of what is lost, lines)] as they are shown: the higher the rank, the sooner a low footer does without
     why = [(6, False, [[(line["why"], {"fg": "green" if line["exact"] else "yellow", "bold": True})]])]
     if key not in self.files:
-      return _fit(why + [(0, False, [[(sign + " looking at what is in the folder", {"fg": "fg_mute", "apart": True})]])], n)
+      return _fit(why + [(0, False, [[(s.sign("looking at what is in the folder"), {"fg": "fg_mute", "apart": True})]])], n)
     got = self.files[key]
     if got is None:
       return _fit(why + [(0, False, [[("no command: whether it can go cannot be told", {"fg": "orange", "apart": True})]])], n)
@@ -417,12 +416,23 @@ class Page:
       parts.append((2, x != "nothing ignored goes along", lines))
     return _fit(parts + rest, n)
 
+  def _heard(self, s):
+    """The answer a y was told to wait for is in once the footer waits for none."""
+    if s.message == STILL and not self.want:
+      s.message = ""
+
+  def searching(self, s):
+    """May a line still come, so that it is too soon to say that nothing can go?"""
+    return bool(self.due or self.reading or s.busy or s.asking or proving(self.scope(s.repos)))
+
   def notes(self, s):
     """What else is to be cleared, which this page does not name, and whether more may come."""
     others = sum(f["others"] for f in self.found.values())
     out = [many(others, "branch", "branches") + " to clear not offered, look at the repo"] * bool(others)
     left = proving(self.scope(s.repos))
-    return "; ".join(out + ["still checking %s" % many(left, "brick")] * bool(left))
+    # first, so that a narrow screen keeps the sign
+    more = ["looking at what can go"] * bool(self.rows and (self.due or self.reading)) + ["still checking %s" % many(left, "brick")] * bool(left)
+    return "; ".join(([s.sign("; ".join(more))] if more else []) + out)
 
   def _line(self, s, c, y, key, line, split):
     g, w, act, on, why = s.g, c.w, ("item",) + key, key == self.at, self.why_not(key)
@@ -457,12 +467,13 @@ class Page:
     key, self.want, room = act[1:], None, c.w - 4
     line = self.lines.get(key) if act[0] == "item" else None
     if not line:
+      self._heard(s)
       return tell(s, c, fh, act, r, b)
     fold = lambda text, n, **style: [[(t, style)] for t in _short(text, room, n)]
     if "tree" in line:
       self.want = None if key in self.files else key
-      s.spin = self.want is not None
-      return footer(s, c, fh, act, line["name"], "green" if line["exact"] else "yellow", self._tree(line, room, fh - 3, spinner(s.now, s.g.tier)))
+      self._heard(s)
+      return footer(s, c, fh, act, line["name"], "green" if line["exact"] else "yellow", self._tree(s, line, room, fh - 3))
     if "entry" in line:
       e, mute = line["entry"], {"fg": "fg_mute"}
       left = {"branch": "by hand its settings do not come back", "tree": GONE.lower().rstrip(".")}.get(e["kind"], "")
@@ -470,6 +481,7 @@ class Page:
                [("u puts it back", {"bold": True}), ("tick it to remove it for good" if old(line) else "", mute)],
                [(by_hand(e, room), mute)], [(left, mute)],
                [("the backup is " + e["refs"][0][0], mute)], [(loose(line).lstrip(",; "), mute)]]
+      self._heard(s)
       return footer(s, c, fh, act, line["name"], "fg", pack(lines, fh - 3, c.w))
     title, colour, rest = about(s, r, b, c.w)
     item, why, lines = line["item"], self.why_not(key), []
@@ -488,10 +500,12 @@ class Page:
           lines += fold("whether it dropped files that no trunk had cannot be told", 2, fg="orange")
         else:
           known = key in self.files
-          lines.append([("no file dropped on the way" if known else "looking for files it dropped on the way", {"fg": "fg_mute", "apart": True})])
+          said = "no file dropped on the way" if known else s.sign("looking for files it dropped on the way")
+          lines.append([(said, {"fg": "fg_mute", "apart": True, "wait": not known})])
           self.want = None if known else key
     # the first line of a branch and the last of a stash say what the proof does
     lines += rest[1:] if item["kind"] == "branch" else rest[:-1]
+    self._heard(s)
     footer(s, c, fh, act, title if item["kind"] == "branch" else line["name"], colour, pack(lines, fh - 3, c.w))
 
 
