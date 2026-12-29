@@ -524,14 +524,18 @@ def _reached(r, data, p, base):
 
 
 def _pulled(r, item, data, bases, own):
-  """(why no merged pull request with exactly this tip shows it, "" when none is known, the base that has one). own: only
+  """(why no merged pull request of this tip shows it, "" when none is known, the base that has one). own: only
   one of the branch itself, as another says nothing about a new branch on the same commit."""
   home, why = r["home"], ""
   pulls = list(data["branches"].get(item["name"], []))
+  # as on the page: one that only holds a detached commit counts too, when nothing on it is yours
+  holding = [] if item["name"] else data["commits"].get(item["oid"], [])
+  if holding and repos._yours(dict(r, me=_me(r)), [item["oid"]]):
+    holding = []
   if not own:
     pulls += [p for name, ps in data["branches"].items() if name != item["name"] for p in ps] + data["commits"].get(item["oid"], [])
   for p in pulls:
-    if p["oid"] == item["oid"] and p["state"] == "merged":
+    if (p["oid"] == item["oid"] or p in holding) and p["state"] == "merged":
       for name, oid, _ in bases:
         if _reached(r, data, p, oid):
           return "", ("refs/remotes/" + name, oid)
@@ -1003,7 +1007,7 @@ def _bundled(path):
 def _store_at(top, path, stores):
   """Is path a git folder that no checkout in it would name, bare or not."""
   inner = os.path.relpath(path, top).split(os.sep)
-  if ".git" in inner or _bundled(path) or any(path.startswith(s + os.sep) for s in stores):
+  if ".git" in inner or _bundled(path) or any(path.startswith(os.path.join(s, "modules") + os.sep) for s in stores):
     return False
   return repos._bare(path)
 
@@ -1017,6 +1021,10 @@ def look(folder, names, seconds):
   gem of it without work, are left out."""
   end, seen, out, commons = time.monotonic() + seconds, [], [], set()
   sizes = weigh(folder, names, seconds, seen)
+  for at in {name[:i] for name in names for i in range(1, len(name) - 1) if name[i] == "/"}:  # the outer names, which `_goes` drops
+    path = os.path.join(folder, at)
+    if os.path.lexists(os.path.join(path, ".git")) or _store_at(folder, path, []):
+      seen.append((path, ""))
   # checkouts first, so that the git folder of one is not named a second time
   for path, what in sorted(set(seen), key=lambda x: (not os.path.lexists(os.path.join(x[0], ".git")), x)):
     at, read, mark, keeps = os.path.relpath(path, folder), not what, "", ""
@@ -1075,13 +1083,14 @@ def _outline(top):
 
 
 def _within(url, at, top):
-  """Is the address of a remote a path in the folder top. Bundler's cache is a copy of a remote elsewhere."""
+  """Is the address of a remote a path in the folder top, or one that is not there. Bundler's cache is a copy of a remote elsewhere."""
   if url.startswith("file://"):
     url = url[len("file://"):]
   elif "://" in url or ":" in url.split("/")[0]:
     return False
   path = os.path.realpath(os.path.join(at, os.path.expanduser(url)))
-  return not _bundled(path) and _same(path + os.sep).startswith(_same(os.path.realpath(top) + os.sep))
+  return not _bundled(path) and (_same(path + os.sep).startswith(_same(os.path.realpath(top) + os.sep))
+                                 or not any(os.path.lexists(path + end) for end in ("", ".git", ".bundle")))
 
 
 def _work(top, d):
@@ -1115,7 +1124,10 @@ def _work(top, d):
   out, inside, outside, mirror = [], [], [], False
   for name in git(d, "remote").split("\n") if goes else []:
     if name:
-      urls = git(d, "remote", "get-url", "--all", name).split("\n")
+      try:
+        urls = git(d, "remote", "get-url", "--all", name).split("\n")
+      except repos.GitError:
+        urls = []  # the settings name it without an address, so it is none
       (inside if all(_within(u, d, top) for u in urls if u) else outside).append(name)
   if bare:
     mirror = any("+refs/*:refs/*" in repos.maybe(d, "config", "--get-all", "remote.%s.fetch" % n).split() for n in outside)
@@ -1540,7 +1552,7 @@ def _remove_tree(r_path, item, now, near):
       why = why or _weaker(item, exact) or ("" if same() else "it has moved since")
       if not why:  # the repos in there last: nothing holds them back
         goes = _ignored(r, item)
-        why = _unnamed(goes, item) or _found(d, goes, item)
+        why = _unnamed(goes, item) or _found(d, goes, item) or _unnamed(_ignored(r, item), item)  # that look may take seconds
     except Exception as e:
       why = _said(e)
     if why:
@@ -1558,8 +1570,9 @@ def _removed(item, d, gitdir, code, said, undo):
   """What is so after git was asked to remove a worktree, whatever it says."""
   listed = os.path.isdir(gitdir)
   if code and listed:
-    now = os.path.dirname(repos._read(os.path.join(gitdir, "gitdir")))
-    if now and os.path.realpath(now) != d and os.path.exists(now):
+    now = repos._read(os.path.join(gitdir, "gitdir"))
+    now = now and os.path.realpath(os.path.join(gitdir, os.path.dirname(now)))  # may be relative, from git 2.48 on
+    if now and now != d and os.path.exists(now):
       return _result(item, "it was moved to %s, so nothing was removed%s" % (now, _KEPT))
   if not os.path.lexists(d):
     return _result(item, "git still lists it: git worktree remove takes it off the list" if listed else "", undo)
@@ -1757,7 +1770,8 @@ def _trash(r):
       with_it = [] if kind == "reflog" else loose if not n else []
       out.append({"repo": r["path"], "folder": folder, "kind": kind, "name": name, "oid": oid, "at": _when(folder),
                   "refs": [[ref, oid]] + [[f[4], f[3]] for f in with_it]})
-  return sorted(out, key=lambda e: (-(e["at"] or 0), e["folder"], e["kind"], e["name"]))
+  # of one second the last one has the highest number
+  return sorted(out, key=lambda e: (-(e["at"] or 0), -int(e["folder"][16:] or 1) if e["at"] else 0, e["folder"], e["kind"], e["name"]))
 
 
 def trash(r_path):

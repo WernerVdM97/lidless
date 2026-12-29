@@ -922,6 +922,12 @@ class Trees(TreeCase):
       self.assertTrue(clean.restore(self.c.d, entry)["done"])
     self.assertLessEqual({i["name"] for i in items}, set(self.listed()))
 
+  def test_the_newest_first_of_one_second(self):
+    now, names = time.time(), ["wt%d" % n for n in range(11)]
+    for name in names:
+      self.assertTrue(clean.remove(self.c.d, [self.item(self.add(name))], now)[0]["done"])
+    self.assertEqual([os.path.basename(e["path"]) for e in clean.trash(self.c.d)], names[::-1])
+
   def test_the_worktree_goes_before_the_branch_stays(self):
     t = self.add("wt", "topic")
     got = clean.remove(self.c.d, [self.c.branch("topic"), self.item(t), self.c.stash(1)], time.time())

@@ -35,7 +35,7 @@ from . import repos
 KEEP_S = 600
 SHOW_S = 7 * 86400
 BATCH = 60
-SHAPE = 3  # of a cached answer; a new number drops the old ones
+SHAPE = 4  # of a cached answer; a new number drops the old ones
 NEWEST = 5  # pull requests asked of one branch
 DEPTH = 8  # branches a stack is followed up, a question each
 # checks by what they mean for you, worst first
@@ -83,7 +83,7 @@ def _sound(c):
             and all(has(b, oid=str, pulls=list) and all(pull(p) and has(p, oid=str, base=str, merge=str, commits=list)
                                                         and all(isinstance(x, str) for x in p["commits"]) for p in b["pulls"]) for b in d["bases"].values())
             and all(isinstance(x, str) for x in c["stood"].values())
-            and all(isinstance(ps, list) and all(pull(p) and has(p, oid=str, base=str, branch=str) for p in ps) for ps in d["commits"].values())
+            and all(isinstance(ps, list) and all(pull(p) and has(p, oid=str, base=str, merge=str, branch=str) for p in ps) for ps in d["commits"].values())
             and all(isinstance(x, str) for x in c["for"][:2] + sum(c["for"][2:] + c.get("tips", []), [])))
   except (KeyError, TypeError, AttributeError):
     return False
@@ -114,7 +114,7 @@ def _query(batch):
     per_branch = " ".join("b%d: pullRequests(headRefName: %s, first: %d, orderBy: {field: CREATED_AT, direction: DESC}) "
                           "{ nodes { %s } }" % (j, json.dumps(name), NEWEST, PULL) for j, (name, _) in enumerate(_branches(r)))
     per_commit = " ".join("c%d: object(oid: %s) { ... on Commit { associatedPullRequests(first: %d) { nodes { number url title state isDraft "
-                          "baseRefName headRefName headRefOid isCrossRepository commits(last: 100) { nodes { commit { oid } } } } } } }"
+                          "baseRefName headRefName headRefOid isCrossRepository mergeCommit { oid } commits(last: 100) { nodes { commit { oid } } } } } } }"
                           % (j, json.dumps(oid), NEWEST) for j, oid in enumerate(asked(r)))
     parts.append("""r%d: repository(owner: %s, name: %s) {
       defaultBranchRef { name target { ... on Commit { %s } } }
@@ -213,7 +213,7 @@ def _digest(r, raw):
     # GitHub's association alone proves nothing: the commit has to be the tip or one of the commits
     mine = [p for p in _nodes(found) if oid == p["headRefOid"]
             or oid in [n["commit"]["oid"] for n in _nodes((p.get("commits") or {}).get("nodes"))]]
-    pulls = [_pull(p, oid=p["headRefOid"], base=p["baseRefName"] or "", branch=p["headRefName"] or "") for p in mine]
+    pulls = [_merged(p, branch=p["headRefName"] or "") for p in mine]
     out["commits"][oid] = [p for p in pulls if p["state"] in STATES]
   return out
 
