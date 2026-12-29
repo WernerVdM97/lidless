@@ -2,6 +2,7 @@ import contextlib
 import io
 import json
 import os
+import pty
 import shutil
 import subprocess
 import sys
@@ -210,6 +211,66 @@ class List(Case):
     with mock.patch.dict(os.environ, LIDLESS_CONFIG=conf):
       self.assertEqual(self.run_cli("check")[0], 0)
       self.assertEqual(self.run_cli("check", "--depth", "0")[0], 2)
+
+
+class Waiting(Case):
+  """A line on stderr while there is nothing to read yet, for a person at a terminal only."""
+  def on_a_terminal(self, *args, slow=.8, env={}):
+    """(status, what stdout got, what the terminal behind stderr got)"""
+    here, there = pty.openpty()
+    self.addCleanup(os.close, here)
+    git = os.path.join(self.top, "slow", "git")
+    os.makedirs(os.path.dirname(git), exist_ok=True)
+    with open(git, "w") as f:
+      f.write("#!/bin/sh\n[ -e \"$0.done\" ] || { : > \"$0.done\"; sleep %s; }\nexec %s \"$@\"\n" % (slow, shutil.which("git")))
+    os.chmod(git, 0o755)
+    if os.path.exists(git + ".done"):
+      os.remove(git + ".done")
+    p = subprocess.run([sys.executable, BIN] + list(args), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=there, timeout=60,
+                       env={**os.environ, "TERM": "xterm", "PATH": os.path.dirname(git) + os.pathsep + os.environ["PATH"], **env})
+    os.write(there, b"END")
+    said = b""
+    while not said.endswith(b"END"):  # before the far end is closed, which throws away what was not read on macOS
+      said += os.read(here, 65536)
+    os.close(there)
+    return p.returncode, p.stdout.decode(), said[:-3].decode()
+
+  def test_a_line_that_goes_before_the_answer(self):
+    self.clone("app")
+    for args, words in ((("ls", "--no-github", self.at), "looking at the repos"), (("check", "--no-github", self.at), "looking at the repos"),
+                        (("doctor",), "looking at what is installed")):
+      code, out, err = self.on_a_terminal(*args)
+      self.assertEqual((code, words in err, err.endswith("\r\033[K")), (0, True, True), (args, err))
+      self.assertNotIn(words, out)
+
+  def test_it_turns_with_a_nerd_font_and_stands_still_without(self):
+    self.clone("app")
+    signs = lambda tier: {line[0] for line in self.on_a_terminal("check", "--no-github", "--tier", tier, self.at, slow=1.2)[2].split("\r") if "looking" in line}
+    self.assertGreater(len(signs("nerd")), 2)
+    self.assertEqual(signs("plain"), {"~"})
+
+  def test_nothing_for_a_quick_answer_a_quiet_one_or_a_pipe(self):
+    self.clone("app")
+    self.assertEqual(self.on_a_terminal("check", "--no-github", "-q", self.at), (0, "", ""))
+    self.assertEqual(self.on_a_terminal("check", "--no-github", self.at, env={"TERM": "dumb"})[2], "")
+    with mock.patch.object(cli, "LATE", 60):
+      self.assertEqual(self.run_cli("check", "--no-github", self.at)[2], "")
+    p = subprocess.run([sys.executable, BIN, "check", "--no-github", self.at], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
+    self.assertEqual(p.stderr, b"")
+
+  def test_it_goes_with_an_error_too(self):
+    code, out, err = self.on_a_terminal("check", "--no-github", self.at, slow=0)
+    self.assertEqual((code, out, err), (2, "", "lidless: no git repos in %s\r\n" % self.at))
+    self.clone("app")
+    with mock.patch.object(sys, "stderr", mock.Mock(isatty=lambda: True, fileno=lambda: 2)) as err, mock.patch.object(cli, "LATE", 0), \
+         mock.patch.dict(os.environ, TERM="xterm"), self.assertRaises(RuntimeError):
+      with cli.waiting("looking", "plain"):
+        for _ in range(500):
+          if err.write.called:
+            break
+          cli.time.sleep(.01)
+        raise RuntimeError
+    self.assertEqual(err.write.call_args_list[-1], mock.call("\r\033[K"))
 
 
 class Rest(Case):
