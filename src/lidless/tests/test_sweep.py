@@ -1799,7 +1799,7 @@ class RealWorktrees(Case):
     self.c.g("worktree", "remove", inner)
     self.assertEqual(self.ask(path)["why"], "")
     self.c.g("init", "-q", os.path.join(path, "vendor", "x"))
-    self.assertIn("vendor/x", self.ask(path, near=[path, os.path.join(path, "vendor", "x"), path + "-other"])["why"])
+    self.assertEqual(self.ask(path, near=[path, os.path.join(path, "vendor", "x"), path + "-other"])["why"], "")  # it is warned of
     self.assertEqual(self.ask(path, near=[path, path + "-other", os.path.join(path, "gone")])["why"], "")
 
   def test_a_ref_of_its_own(self):
@@ -2097,10 +2097,9 @@ class Removal(TreeCase):
     self.put(t.d, "config/other.env", "x" * 40)
     self.ignore("config/local.env", "config/other.env")
     self.open()
-    with mock.patch.object(clean, "_goes", lambda *a: ["config/", "config/local.env"]):  # what some gits list
-      self.tick("wt")
-      self.ask()
-    self.assertIn("app: wt takes along for good: config 340 B", self.must().split(" | "))
+    self.tick("wt")
+    self.ask()  # git names config/ as well as the two files in it
+    self.assertIn("app: wt takes along for good: config/local.env 300 B, config/other.env 40 B", self.must().split(" | "))
 
   def test_no_more_than_six_names(self):
     t = self.add()
@@ -2153,6 +2152,30 @@ class Removal(TreeCase):
     self.assertEqual(self.clear().title, "1 removed")
     self.assertFalse(os.path.exists(probe))
 
+  def test_a_worktree_of_another_clone_in_there_stays_with_why(self):
+    t = self.add()
+    other = self.copy("other")
+    other.g("worktree", "add", "-q", "--detach", os.path.join(t.d, "tmp", "wt"), "topic")
+    self.open()
+    self.tick("wt")  # before the footer has read it, which takes the box away
+    self.assertIn("stays: the worktree tmp/wt is in it: look at that one first", self.ask())
+    self.key("esc")
+    self.footer("wt")
+    self.assertIn("no command: the worktree tmp/wt is in it", self.said(148))
+
+  def test_a_nested_repo_that_changes_after_the_question_keeps_it(self):
+    t = self.add()
+    probe = os.path.join(t.d, "tmp", "probe")
+    self.c.g("clone", "-q", self.c.d, probe)
+    self.open()
+    self.tick("wt")
+    self.ask()
+    self.assertIn("goes too: tmp/probe, all of it is on its remote", self.must())
+    self.c.g("-C", probe, "commit", "-q", "--allow-empty", "-m", "late")
+    done = self.clear()
+    self.assertIn("a git repo has changed since the question: tmp/probe", " ".join(done.lines))
+    self.assertTrue(os.path.isdir(probe))
+
   def test_what_the_time_did_not_reach_is_asked_again_without_a_limit(self):
     t = self.add()
     self.c.g("init", "-q", os.path.join(t.d, "tmp", "probe"))
@@ -2162,7 +2185,7 @@ class Removal(TreeCase):
       self.ask()
       self.assertIn("is not known: tmp, not all of it was looked through", self.must())
       done = self.clear()
-      self.assertIn("a git repo with work of its own since the question: tmp/probe", " ".join(done.lines))
+      self.assertIn("a git repo has changed since the question: tmp/probe", " ".join(done.lines))
       self.rescan()
       self.rescan()  # the one after the work still says why it stayed, the next one is of the user
       self.tick("wt")

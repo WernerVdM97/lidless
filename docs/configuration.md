@@ -30,7 +30,7 @@ A removed worktree takes its ignored files along, and no backup holds them. `cle
 clean_ignored=.DS_Store,__pycache__,node_modules,log,tmp,*.log,web/dist
 ```
 
-An entry without `/` is the name of a file or folder at any depth, one with `/` inside or in front is a path from the top of the worktree, and either takes all that lies below a folder it names. `*` and `?` stand for characters of one name, never for a `/`. A `/` at the end changes nothing.
+An entry without `/` is the name of a file or folder at any depth, one with `/` inside or in front is a path from the top of the worktree, and either takes all that lies below a folder it names. `*` and `?` stand for characters of one name, never for a `/`; every other character, `[` too, stands for itself. A `/` at the end changes nothing.
 
 To find what to put there, list what git ignores in a worktree:
 
@@ -40,7 +40,7 @@ git ls-files --others --ignored --exclude-standard --directory
 
 The list only changes what is warned about. What is not on it does not keep a worktree, and what is on it gets no backup.
 
-A git repo below an ignored folder is another matter: when it has commits on no remote, a stash, no remote at all or edited files, the page names it before the worktree goes, whether the folder is on the list or not. [Bare repos are not looked for](architecture.md).
+A git repo below an ignored folder is another matter: the page names it before the worktree goes, with what it has that is nowhere else, whether the folder is on the list or not. Bundler's cache and its gems without work of their own are left out. [What may go unnamed](architecture.md#known-gaps).
 
 ## Environment
 

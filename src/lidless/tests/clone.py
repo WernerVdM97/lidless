@@ -226,7 +226,7 @@ class TreeCase(Case):
     branch = subprocess.run(["git", "-C", t.d, "symbolic-ref", "-q", "HEAD"], stdout=subprocess.PIPE).stdout.decode().strip()
     main = "" if c.g("config", "--type=bool", "core.bare") == "true" else os.path.realpath(c.d)
     return dict({"repo": c.d, "kind": "tree", "name": os.path.realpath(t.d), "oid": head, "branch": branch[len("refs/heads/"):],
-                 "main": main, "why": "", "exact": True, "goes": [], "repos": []}, **k)
+                 "main": main, "why": "", "exact": True, "goes": [], "repos": {}}, **k)
 
   def listed(self, c=None):
     return [line[len("worktree "):] for line in (c or self.c).g("worktree", "list", "--porcelain").splitlines() if line.startswith("worktree ")]

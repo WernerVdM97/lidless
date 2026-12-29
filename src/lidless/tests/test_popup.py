@@ -374,6 +374,11 @@ class Results(unittest.TestCase):
     popup.draw_done(c, "1 fetched", [line])
     self.assertIn(line, " ".join(" ".join(row.strip("\u2503 x") for row in c.text()).split()))
 
+  def test_a_size_keeps_its_unit(self):
+    for n in range(8, 30):
+      lines = popup._wrap("goes for good: vendor 4.1 MB, log 12 KB and a 9 B", n)
+      self.assertEqual([l for l in lines if l.split()[0].rstrip(",") in ("B", "KB", "MB")], [], (n, lines))
+
   def test_where_the_rest_is(self):
     c = under(148, 39)
     popup.draw_done(c, "1 fetched", MANY, more="in the log")

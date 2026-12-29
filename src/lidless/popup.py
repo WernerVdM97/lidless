@@ -5,6 +5,7 @@ Each draws on a view's canvas and takes it over: nothing under it can be clicked
 has its place for good: what comes later, a question or the results, takes its frame, and no tile moves.
 """
 import math
+import re
 
 from .glyphs import cells, clean, cut, spinner, tier as pick
 from .views import eye, pixels
@@ -117,7 +118,9 @@ def _skeleton(c, x, y, w, h, label, sign):
 def _wrap(text, n):
   """Lines of at most n cells, broken at spaces where there are any."""
   lines, line = [], ""
-  for word in clean(str(text)).split():
+  # a size keeps its unit: \0 holds them together, as split() would not part them there
+  for word in re.sub(r"(\d) (?=[KMGT]?B\b)", "\\1\0", clean(str(text))).split():
+    word = word.replace("\0", " ")
     joined = line + " " + word if line else word
     if cells(joined) <= n:
       line = joined

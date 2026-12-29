@@ -126,18 +126,18 @@ def near(rs):
 def dropped(line, around=(), until=None):
   """What the footer of a line waits for: of a branch the files it dropped, of a worktree what `clean.worktree` says, and
   where something ignored goes with it "sizes" and "repos" of `clean.look`, and those names as "listed" in `clean_ignored`
-  and the "rest". around: what `near` gave, for a worktree. until: the clock at which the sizes are cut off."""
+  and the "rest". One of the repos that no yes lets go is its "why".
+  around: what `near` gave, for a worktree. until: the clock at which the sizes are cut off."""
   try:
     if "tree" not in line:
       return clean.dropped(line["item"]["repo"], line["item"])
     got = clean.worktree(line["tree"], line["main"], around)
     if got["goes"]:
-      # some gits name a folder and a file in it as well, which is in its size already
-      outer = [n for n in got["goes"] if not any(m != n and m.endswith("/") and n.startswith(m) for m in got["goes"])]
-      listed, rest = clean.expected(outer, config.load().items("clean_ignored"))
+      listed, rest = clean.expected(got["goes"], config.load().items("clean_ignored"))
       seconds = REST_S if until is None else max(0, until - time.monotonic())
       sizes, found = clean.look(line["tree"]["path"], rest + listed, seconds)  # the rest first, should the time run out
       got.update(listed=listed, rest=rest, sizes=sizes, repos=found)
+      got["why"] = next((p["keeps"] for p in found if "keeps" in p), got["why"])
     return got
   except Exception:  # said as such, and never taken for none
     return None
@@ -746,7 +746,7 @@ def question(got, olds, action):
       continue
     item = dict(line["item"], exact=exact)
     if item["kind"] == "tree":  # what was named is what may go
-      item.update(goes=gone["goes"], repos=[p["path"] for p in gone.get("repos", [])])
+      item.update(goes=gone["goes"], repos={p["path"]: p["mark"] for p in gone.get("repos", [])})
       names = gone.get("listed", []) + gone.get("rest", [])
       line = dict(line, freed=_size(*_total(names, gone["sizes"])) if names else "")
     go.append(dict(line, item=item))
