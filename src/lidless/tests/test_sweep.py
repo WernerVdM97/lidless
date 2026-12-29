@@ -509,7 +509,7 @@ class Ticks(Fake):
     self.files = {"x": ["notes.txt", "try.py"], "y": None}
     said = self.open()
     self.assertIn("looking for files it dropped", said)
-    for key, words in (("home", "no trunk ever had: notes.txt, try.py"), ("down", "cannot be told"), ("down", "no file dropped on the way")):
+    for key, words in (("home", "dropped notes.txt, try.py"), ("down", "dropped cannot be told"), ("down", "dropped nothing")):
       self.key(key)
       self.app.files.since -= 1
       self.app.draw(100, 36)
@@ -531,7 +531,7 @@ class Ticks(Fake):
     self.app.files.since -= 1
     self.app.draw(100, 36)
     self.run_it("_ask_files")
-    self.assertIn("no trunk ever had: notes.txt", self.said())
+    self.assertIn("dropped notes.txt", self.said())
     self.load(repo("a", [branch("x", clear=True, oid=A)]))
     self.assertIn("looking for files it dropped", self.look())
 
@@ -545,7 +545,7 @@ class Asking(Fake):
     self.key("a")
     self.click("item", "/code/a", "branch", "y")
     said = self.ask()
-    for words in ("Remove 3 branches and 1 stash in 2 repos?", "WEAKER PROOF a: y", "DROPPED files that no trunk ever had a: x f0, f1", "f7 and 2 more", "u PUTS BACK a: x, y, stash WIP; b: z"):
+    for words in ("Remove 3 branches and 1 stash in 2 repos?", "WEAKER PROOF a: y", "DROPPED never in a trunk a: x f0, f1", "f7 and 2 more", "THE REST a: stash WIP; b: z"):
       self.assertIn(words, said)
     self.assertEqual(self.handed, [])
 
@@ -774,8 +774,11 @@ class Asking(Fake):
     self.open(repo("a", [branch(n, clear=True, oid=o) for n, o in (("x", A), ("y", B), ("z", C))], [tree("det", clear=True, oid=B, landed=dict(PROOF))]),
               repo("b", [branch("old", clear=True, oid=D)]))
     self.key("a", "end", "space")
-    self.assertIn("u PUTS BACK a: x, y, z, worktree det; b: old", self.ask())
-    self.assertGreaterEqual([note.label for note in self.s.box.notes].index("u PUTS BACK"), self.s.box.grow)
+    said = self.ask()
+    self.assertIn("WEAKER PROOF a: z", said)
+    self.assertIn("THE REST a: x, y, worktree det; b: old", said)
+    self.assertLess([note.label for note in self.s.box.notes].index("THE REST"), self.s.box.grow)
+    self.assertNotIn("PUTS BACK", said)
     self.key("n")
 
   def test_a_single_one_needs_no_repo_and_no_kind(self):
@@ -784,11 +787,49 @@ class Asking(Fake):
     names = lambda: [str(n) for n in self.s.box.notes]
     self.key("home", "space")
     self.ask()
-    self.assertEqual(names(), ["det: .env 0 B", "u PUTS BACK: det"])
+    self.assertEqual(names(), ["det: .env 0 B"])
     self.key("n")
     self.disk = {}
     self.ask()
-    self.assertEqual(names(), ["u PUTS BACK: det"])
+    self.assertEqual(names(), ["REMOVES: det"])
+
+  def test_the_rest_has_its_repo_when_the_question_is_about_more(self):
+    self.weak = {"w"}
+    self.open(repo("app", [branch("w", clear=True, oid=A)]), repo("lib", [branch("old", clear=True, oid=B)]))
+    self.key("home", "space", "end", "space")
+    said = self.ask()
+    self.assertIn("Remove 2 branches in 2 repos?", said)
+    self.assertIn("WEAKER PROOF app: w", said)
+    self.assertIn("THE REST lib: old", said)
+
+  def test_one_that_stays_hides_none_that_goes(self):
+    self.open()
+    self.key("a")
+    self.no = {"x": "it has moved since"}
+    self.s.page.files = {key: [] for key in self.s.page.keys}  # read before, so no line is kept for them
+    self.ask()
+    for w, h in ((100, 36), (148, 39), (50, 39), (80, 24)):
+      self.app.draw(w, h)
+      self.assertIn("yes", self.s.box.tiles)
+      self.assertIn("REMOVES y, z", self.said(w, h), (w, h))
+
+  def test_the_rest_pushes_out_no_name_of_what_is_lost(self):
+    self.disk = {"/code/x/a": {"goes": ["f0.env"]}, "/code/x/b": {"goes": ["f0.env", "f1.env", "f2.env"]}}
+    self.open(repo("a", [branch(n, clear=True, oid=n * 40) for n in "xyz"], [tree(n, clear=True, oid=o, landed=dict(PROOF)) for n, o in (("a", A), ("b", B))]))
+    self.key("a")
+    self.no = {"x": "it has moved since"}
+    self.ask()
+    whole = 0
+    for w in (50, 80, 120):
+      for h in range(12, 40):
+        self.app.draw(w, h)
+        said = self.said(w, h)
+        if "yes" not in self.s.box.tiles:
+          continue
+        if "THE REST" not in said and "REMOVES" not in said:
+          self.assertRegex(said, r"\+\d more not shown", (w, h))
+          whole += "worktree a f0.env 0 B worktree b f0.env 0 B, f1.env 0 B, f2.env 0 B" in said
+    self.assertGreater(whole, 0)  # there are windows with room for these and not for the rest
 
   def test_the_names_take_two_lines(self):
     lines = lambda n, size=8: [{"key": ("/code/r%d" % (i // 9), "branch", "b", A), "at": "r%d" % (i // 9), "name": ("n%02d" % i).ljust(size, "x")} for i in range(n)]
@@ -948,14 +989,16 @@ class Working(Fake):
       self.app.handle(("key", "esc"))
       self.app.handle(("key", "esc"))
       return remove(path, items, now)
+    self.trash = {"/code/a": [gone("x", A)]}
     with mock.patch.object(clean, "remove", pressed):
       self.later.waiting.pop("_cleaning")()
     self.assertIn("stopping after this one", self.said())
     self.app.pump()
     said = self.said()
     self.assertEqual([h[3] for h in self.handed], ["x"])
-    for words in ("1 removed, 2 not begun", "2 others were not begun", "u puts it back"):
+    for words in ("1 removed, 2 not begun", "u to undo"):
       self.assertIn(words, said)
+    self.assertNotIn("others were", said)  # the title has it
     self.assertEqual(self.names(), ["y", "z"])
 
   def test_quitting_waits_for_it(self):
@@ -1030,19 +1073,102 @@ class Working(Fake):
     self.assertTrue(self.app.job.stop.is_set())
     self.app.worker.join.assert_called_once_with(1)
 
+  def test_only_a_backup_of_the_very_thing_is_put_back(self):
+    line = lambda kind, name, oid=A: {"key": ("/code/a", kind, name, oid), "item": {"kind": kind, "name": name, "oid": oid}}
+    entry = lambda kind, name, oid=A, path="", n=0: {"key": n, "entry": dict(gone(name, oid, kind=kind), path=path)}
+    lines = [entry("branch", "wt"), entry("tree", "wt", path="/code/y/wt"), entry("branch", "twin"), entry("branch", "x", B), entry("stash", A), entry("tree", "wt", path="/code/x/wt"),
+             entry("branch", "x"), entry("branch", "x", n=1), entry("stash", A, n=1)]
+    back = lambda *those: [lines.index(at) for at in sweep.undoing([("remove", one, {"done": True}) for one in those], {"/code/a": lines})]
+    self.assertEqual(back(line("branch", "x")), [6])  # the newest
+    self.assertEqual(back(line("tree", "/code/x/wt")), [5])
+    self.assertEqual(back(line("stash", "stash@{0}")), [4])
+    self.assertEqual(back(line("stash", "stash@{0}"), line("stash", "stash@{1}")), [4, 8])  # one commit under two messages
+    self.assertEqual(back(line("branch", "x"), line("branch", "z")), [])
+    self.assertEqual(sweep.undoing([("remove", line("branch", "x"), {"done": False}), ("empty", lines[6], {"done": True}), ("restore", lines[6], {"done": True})], {"/code/a": lines}), [])
+
+  def test_no_undo_is_claimed_for_what_is_gone_for_good(self):
+    self.trash = {"/code/a": [gone("old", D, 31 * clone.DAY, folder="20261215-080000")]}
+    self.open(repo("a", [branch("x", clear=True, oid=A)]))
+    self.key("a", "end", "space")
+    self.ask()
+    self.yes()
+    self.trash = {"/code/a": [gone("x", A)]}
+    self.run_it("_cleaning")
+    self.assertIn("1 removed, 1 gone for good u puts back the 1 removed", self.said())
+
   def test_what_stayed_and_what_is_left_to_know(self):
     self.result = {"x": {"done": False, "why": "it has moved since"}, "y": {"why": "its settings stay in the config: odd"}}
     self.begin()
+    self.trash = {"/code/a": [gone("z", C), gone("y", B)]}
     self.run_it("_cleaning")
     said = self.said()
-    want = ("2 removed, 1 not", "a: x stays: it has moved since", "a: y is removed, but its settings stay in the config: odd", "Select one below REMOVED, and u puts it back.", "a: z is removed")
+    want = ("2 removed, 1 not", "u to undo", "a: x stays: it has moved since", "a: y is removed, but its settings stay in the config: odd")
     self.assertEqual([said.index(w) for w in want], sorted(said.index(w) for w in want))
+    self.assertNotIn("a: z", said)  # it went as the question said
     self.assertEqual(self.scans, [False])
     self.app.boxed -= UNREAD
     self.key("x")
     self.assertNotIn("[ ]", self.said())
     self.load(repo("a", [branch("x", clear=True, oid=A)]))
     self.assertIn("stays: it has moved since", self.look())  # still, after the scan that follows
+
+  def removed(self, *trash):
+    """All three went, and this is in the trash by now."""
+    self.begin()
+    self.trash = {"/code/a": list(trash)}
+    self.run_it("_cleaning")
+    self.assertEqual([h[0] for h in self.handed], ["remove"] * 3)
+    self.handed.clear()
+    return self.said()
+
+  def test_u_puts_back_what_was_just_removed(self):
+    new, old = [gone(n, o) for n, o in (("z", C), ("y", B), ("x", A))], [gone("x", A, 90, folder="20270114-080000"), gone("w", D, 90, folder="20270114-080000")]
+    at = lambda: next((x, y) for y, x, _, a in self.app.frame.hits if a == ("undo",))
+    for press in (lambda: ("key", "u"), lambda: ("key", "U"), lambda: ("click",) + at()):
+      self.assertIn("3 removed u to undo", self.removed(*new + old))
+      self.assertEqual(self.s.box.lines, [])
+      event = press()
+      self.app.handle(event)  # nobody has read it yet
+      self.assertNotIn("_cleaning", self.later.waiting)
+      self.app.boxed -= UNREAD
+      self.app.handle(event)
+      with mock.patch.object(clean, "restore", side_effect=lambda path, e: self.handed.append(e) or self.do("restore", path, [e])[0]):
+        self.run_it("_cleaning")
+      self.assertEqual([e for e in self.handed if isinstance(e, dict)], new)  # the last one first, none from before
+      self.assertEqual((self.s.box.title, self.s.box.undo), ("3 put back", None))
+      self.assertNotIn("undo", self.said())
+      self.app.boxed -= UNREAD
+      self.key("u")
+      self.assertEqual((self.s.box, "_cleaning" in self.later.waiting), (None, False))
+      self.handed.clear()
+      self.key("esc")
+
+  def test_another_key_only_closes_it(self):
+    for event in (("key", "enter"), ("click", 0, 0), ("key", "y")):
+      self.removed(*[gone(n, o) for n, o in (("z", C), ("y", B), ("x", A))])
+      self.app.boxed -= UNREAD
+      self.app.handle(event)
+      self.assertEqual((self.s.box, "_cleaning" in self.later.waiting), (None, False), event)
+      self.handed.clear()
+      self.key("esc")
+
+  def test_no_undo_that_would_leave_one_out(self):
+    self.assertNotIn("undo", self.removed(gone("z", C), gone("x", A), gone("y", D)))
+    self.app.boxed -= UNREAD
+    self.key("u")
+    self.assertEqual((self.s.box, "_cleaning" in self.later.waiting), (None, False))
+
+  def test_nothing_went_so_nothing_to_undo(self):
+    self.result = {n: {"done": False, "why": "it has moved since", "undo": ""} for n in "xyz"}
+    self.assertNotIn("undo", self.removed(gone("x", A)))
+
+  def test_what_is_news_of_one_that_is_back(self):
+    why = "it is on the branch topic; ignored files do not come back"
+    for kind, says, line in (("tree", why, None), ("tree", why + "; git said: no hook", "a: worktree wt is back, but it is on the branch topic; git said: no hook"),
+                             ("branch", "the file with its settings cannot be read", "a: wt is back, but the file with its settings cannot be read"), ("branch", "", None)):
+      told = [("restore", {"entry": gone("wt", kind=kind), "at": "a", "name": "wt", "key": ("/code/a", "trash")}, {"done": True, "why": says, "undo": ""})]
+      done = sweep.results(told, 1)
+      self.assertEqual((done.title, done.lines, done.hint), ("1 put back", [line] * bool(line), "ignored files do not come back" if kind == "tree" else ""), says)
 
   def test_what_is_gone_is_not_offered_before_the_scan(self):
     self.begin()
@@ -1104,7 +1230,7 @@ class Trash(Fake):
     self.click("item", "/code/a", "trash", "20261215-080000")
     said = self.ask()
     self.assertIn("Remove 1 old backup for good in a?", said)
-    self.assertIn("NO WAY BACK old backups, gone for good feature/old", said)
+    self.assertIn("NO WAY BACK old backups feature/old", said)
     self.assertNotIn("PUTS BACK", said)
     self.yes()
     self.run_it("_cleaning")
@@ -1118,7 +1244,7 @@ class Trash(Fake):
     self.assertIn("1 commit that only its reflog held", self.said())
     self.trash = {"/code/a": old(3)}  # by now
     said = self.ask()
-    self.assertIn("gone for good old with 3 commits that only its reflog held plain (y)es", said)
+    self.assertIn("NO WAY BACK old backups old with 3 commits that only its reflog held plain (y)es", said)
     self.app.draw(40, 14)
     self.assertNotIn("yes", self.s.box.tiles)
     self.assertIn("too small to name what goes for good", self.said(40, 14))
@@ -1128,8 +1254,9 @@ class Trash(Fake):
     self.yes()
     self.run_it("_cleaning")
     said = self.said()
-    self.assertIn("a: old is gone for good, with 3 commits that only its reflog held", said)
-    self.assertIn("a: plain is gone for good", said)
+    self.assertIn("2 gone for good", said)
+    self.assertNotIn("u to undo", said)
+    self.assertEqual(self.s.box.lines, [])
 
   def test_for_good_when_that_cannot_be_told(self):
     self.trash = {"/code/a": [gone("old", C, 31 * clone.DAY, folder="20261215-080000", loose=None)]}
@@ -1283,11 +1410,11 @@ class Worktrees(Fake):
     self.assertIn("looking at what is in the folder", self.said())
     self.assertNotIn("worktree remove", self.said())
     said = self.read("home")
-    for words in (REMOVE + "det", "goes for good: .env 1.2 KB", "log over 3.0 KB", "copy command", "/code/x/det"):
+    for words in (REMOVE + "det", "loses .env 1.2 KB", "also log over 3.0 KB", "copy command", "/code/x/det"):
       self.assertIn(words, said)
-    self.assertNotIn("stays: ctrl-r", said)
+    self.assertNotIn("keeps", said)
     said = self.read("down")
-    for words in (REMOVE + "wt", "nothing ignored goes along", "the branch feature/done stays: ctrl-r, then tick it here"):
+    for words in (REMOVE + "wt", "loses nothing", "keeps the branch feature/done"):
       self.assertIn(words, said)
     self.assertEqual(self.handed, [])
 
@@ -1340,21 +1467,21 @@ class Worktrees(Fake):
     self.open(trees())
     said = self.read("home")
     self.assertIn("no command: what goes along for good cannot be read", said)
-    self.assertNotIn("nothing ignored", said)
+    self.assertNotIn("loses", said)
     self.assertNotIn("worktree remove", said)
 
   def test_many_names_and_narrow_windows(self):
     self.disk = {"/code/x/det": {"goes": ["ignored-%02d.log" % n for n in range(20)]}}
     self.open(trees())
     self.read("home")
-    self.assertRegex(self.said(), r"goes for good: ignored-00\.log 0 B, .* and \d+ more")
+    self.assertRegex(self.said(), r"loses ignored-00\.log 0 B, .* and \d+ more")
     for tier in TIERS:
       self.s.tier = tier
       for w, h in ((148, 39), (50, 39), (50, 20), (40, 14)):
         c = self.app.draw(w, h)
         self.assertEqual(c.over, [], (tier, w, h))
         said = self.said(w, h)
-        self.assertIn("goes for good", said, (tier, w, h))
+        self.assertIn("loses", said, (tier, w, h))
         # the command whole or not at all
         fits = len(REMOVE + "det") <= w - 4
         self.assertIn(REMOVE + "det" if fits else "too long to show here, y copies it", said, (tier, w, h))
@@ -1370,8 +1497,31 @@ class Worktrees(Fake):
     self.run_it("_ask_copy")
     self.assertEqual(base64.b64decode(self.app.raw[0].split(";")[2][:-1]).decode(), clean._shell(("-C", "/code/a", "worktree", "remove", path)))
 
+  def test_gone_from_origin_is_still_told(self):
+    for name in ("x", "a-long-name-" * 3):
+      r = repo("a", [branch("x", clear=True, oid=A, up=False, astray="gone from origin"), branch("y", clear=True, oid=B, up=False, astray=name + " moved on origin")])
+      self.open(r)
+      self.key("home")
+      self.assertIn("merged into origin/main gone from origin", self.said(100))
+      self.key("down")
+      said = self.said(62)
+      self.assertEqual(said.count("moved on origin"), 1)
+      self.assertEqual("merged into origin/main " + name in said, name == "x")  # else on a line of its own
+      self.key("esc")
+
+  def test_only_what_is_on_the_list(self):
+    self.disk, self.sizes = {"/code/x/det": {"goes": ["log/"]}}, {"log/": (3000, True)}
+    self.open(trees())
+    said = self.read("home")
+    self.assertIn("loses log 3.0 KB", said)
+    self.assertNotIn("also", said)
+    self.disk["/code/x/det"]["dropped"] = ["notes"]
+    self.key("esc")
+    self.open(trees())
+    self.assertIn("also log 3.0 KB", self.read("home"))
+
   def test_a_commit_that_is_then_on_no_branch(self):
-    said = ("its commit 2222222222 is then on no branch",)
+    said = ("leaves commit 2222222222 on no branch",)
     for k, told in ((dict(), True), (dict(local="topic"), False), (dict(tag="v1"), False), (dict(landed=dict(PROOF, kind="ancestor")), False)):
       self.open(repo("a", [], [tree("det", **dict({"clear": True, "oid": B, "landed": dict(PROOF)}, **k))]))
       self.assertEqual(said[0] in self.read("home"), told, k)
@@ -1381,7 +1531,7 @@ class Worktrees(Fake):
     self.open(repo("a", [], [tree("det", clear=True, oid=B, landed=dict(PROOF))]))
     self.read("home")
     said = self.said(50, 20)
-    for words in ("git -C /code/a", "nothing ignored goes along", "is then on no branch"):
+    for words in ("git -C /code/a", "loses nothing", "leaves commit 2222222222 on no branch"):
       self.assertIn(words, said)
 
   def test_a_read_that_fails_has_no_command(self):
@@ -1421,7 +1571,7 @@ class Worktrees(Fake):
     self.run_it("_ask_copy")
     self.assertEqual(self.copied(), [REMOVE + "det"])
     self.assertIn("has changed", self.s.message)
-    self.assertIn("goes for good: .env", self.said())
+    self.assertIn("loses .env", self.said())
 
   def test_one_read_at_a_time(self):
     self.pressed()
@@ -1490,49 +1640,49 @@ class Worktrees(Fake):
 
   def test_the_weaker_proof_in_the_footer(self):
     self.open(repo("a", [], [tree("det", clear=True, oid=B, landed=dict(PROOF, kind="content"))]))
-    self.assertIn("weaker proof: every version", self.read("home"))
+    self.assertIn("weaker proof: file by file", self.read("home"))
 
   def test_what_else_is_lost(self):
     self.disk = {"/code/x/det": {"alone": True, "dropped": ["notes", "try.py"], "reflog": 2}}
     self.open(repo("a", [], [tree("det", clear=True, oid=B, landed=dict(PROOF))]))
     said = self.read("home")
-    for words in ("dropped on the way: notes, try.py", "2 commits that only its reflog holds go too", "is then on no branch", REMOVE + "det"):
+    for words in ("dropped notes, try.py", "loses 2 commits only in its reflog", "leaves commit 2222222222 on no branch", REMOVE + "det"):
       self.assertIn(words, said)
     for tier in TIERS:
       self.s.tier = tier
       for w, h in ((50, 20), (40, 14)):
         self.assertEqual(self.app.draw(w, h).over, [])
         said = self.said(w, h)
-        self.assertIn("goes for good", said, (w, h))
+        self.assertIn("loses", said, (w, h))
         self.assertIn("and more: open a larger window", said, (w, h))
-    self.assertIn("dropped on the way: notes, try.py; 2 commits", self.said(148, 20))
+    self.assertIn("loses 2 commits only in its reflog", self.said(148, 20))
 
   def test_what_the_disk_says_is_held_by_nothing_now(self):
     self.disk = {"/code/x/det": {"alone": True}}
     self.open(repo("a", [], [tree("det", clear=True, oid=B, landed=dict(PROOF), local="topic")]))
-    self.assertIn("is then on no branch", self.read("home"))
+    self.assertIn("on no branch", self.read("home"))
 
   def test_what_cannot_be_told_still_has_the_command(self):
     self.disk = {"/code/x/det": {"alone": True, "dropped": None, "reflog": None}}
     self.open(repo("a", [], [tree("det", clear=True, oid=B, landed=dict(PROOF))]))
     said = self.read("home")
-    for words in ("cannot tell what files it dropped", "cannot tell what its reflog holds", REMOVE + "det"):
+    for words in ("dropped cannot be told", "cannot tell what its reflog holds", REMOVE + "det"):
       self.assertIn(words, said)
 
   def test_one_commit_of_the_reflog(self):
     self.disk = {"/code/x/det": {"reflog": 1}}
     self.open(trees())
-    self.assertIn("1 commit that only its reflog holds goes too", self.read("home"))
+    self.assertIn("loses 1 commit only in its reflog", self.read("home"))
 
   def test_thousands_of_names_are_quick(self):
     names = ["src/app/module%04d.js" % i for i in range(4000)]
     at = time.monotonic()
-    said = sweep._goes(names, 144)
+    said = sweep._named(names, 144, ("ignored name",))
     self.assertLess(time.monotonic() - at, .1)
-    self.assertRegex(said, r"^goes for good: src/app/module0000\.js, .* and \d+ more$")
+    self.assertRegex(said, r"^src/app/module0000\.js, .* and \d+ more$")
     self.assertLessEqual(len(said), 144)
-    self.assertEqual(sweep._goes(["a", "b"], 40), "goes for good: a, b")
-    self.assertEqual(sweep._goes(["x" * 50, "b"], 40), "goes for good: 2 ignored names")
+    self.assertEqual(sweep._named(["a", "b"], 40, ("ignored name",)), "a, b")
+    self.assertEqual(sweep._named(["x" * 50, "b"], 40, ("ignored name",)), "2 ignored names")
 
 
 class Sized(Fake):
@@ -1562,7 +1712,7 @@ class Sized(Fake):
     self.app.draw(100, 36)
     self.run_it("_ask_files")
     said = self.said()
-    for words in ("goes for good: .env 1.2 KB, vendor/bundle 412 MB", "a git repo in tmp/probe: 2 commits on no remote", "node_modules 512 MB"):
+    for words in ("loses .env 1.2 KB, vendor/bundle 412 MB", "a git repo in tmp/probe: 2 commits on no remote", "also node_modules 512 MB"):
       self.assertIn(words, said)
 
   def test_what_was_not_counted(self):
@@ -1884,6 +2034,21 @@ class Real(Case):
     self.assertTrue(all(t[2]["done"] for t in self.work(*[("restore", line) for line in lines])))
     self.assertEqual((c.refs("refs/heads", "refs/remotes"), c.config()), ({k: v for k, v in refs.items() if k != "refs/stash"}, config))
     self.assertEqual(len(c.stashes()), 2)
+
+  def test_an_undo_keeps_the_order_of_the_stashes(self):
+    c = self.c
+    c.g("stash", "store", "-m", "On main: twin", c.stashes()[1])
+    was = c.stashes()
+    self.assertEqual((len(was), len(set(was))), (3, 2))  # one commit under two messages
+    item = lambda i, oid: {"key": (c.d, "stash", oid, i), "at": "app", "name": oid, "item": {"kind": "stash", "oid": oid, "name": "stash@{%d}" % i}}
+    told = []
+    for i, oid in enumerate(was):
+      item_ = item(i, oid)
+      c.g("update-ref", "refs/lidless/trash/20270115-08000%d/stash/%s" % (i, oid), oid)
+      told.append(("remove", item_, {"done": True}))
+    back = sweep.undoing(told, {c.d: sweep.removed(c.d, "app")})
+    self.assertEqual([line["entry"]["oid"] for line in back], was[::-1])
+    self.assertEqual(len({line["key"] for line in back}), len(was))
 
   def test_the_command_of_the_footer(self):
     c, tip, idea = self.c, self.c.rev("topic"), self.c.stashes()[1]
@@ -2363,10 +2528,20 @@ class Removal(TreeCase):
         self.assertEqual([k[1] for k in self.s.page.ticks], ["tree"])
         self.ask()
         self.assertEqual(self.s.box.question, "Remove 1 worktree in app?")
-        self.assertEqual(self.notes(), "u PUTS BACK: " + name)
+        self.assertEqual(self.notes(), "REMOVES: " + name)
         done = self.clear()
-        self.assertEqual(done.title, "1 removed", done.lines)
+        self.assertEqual((done.title, done.lines), ("1 removed", []))
         self.assertFalse(os.path.exists(t.d))
+        self.app.draw(100, 36)
+        self.app.boxed -= UNREAD
+        self.key("u")
+        self.run_it("_cleaning")
+        self.assertEqual((self.s.box.title, self.s.box.lines, self.s.box.hint), ("1 put back", [], "ignored files do not come back"))
+        self.assertEqual((t.rev("HEAD"), t.g("branch", "--show-current")), (self.c.rev("topic"), branch))
+        self.open()
+        self.tick(name)
+        self.ask()
+        self.clear()
         self.assertNotIn("is back", self.said(160))  # the scan in hand is from before
         said = self.open()
         self.assertIn(("branch", "topic"), [k[1:3] for k in self.s.page.keys])  # its branch stays, and is free now
@@ -2405,18 +2580,18 @@ class Removal(TreeCase):
     self.open()
     self.footer("wt")
     said = self.said()
-    self.assertIn("goes for good: .env 1.2 KB, vendor 48 KB", said)
+    self.assertIn("loses .env 1.2 KB, vendor 48 KB", said)
     self.assertIn("log 3.0 KB", said)
     self.tick("wt")
     self.ask()
     self.assertEqual("wt: .env 1.2 KB, vendor 48 KB", self.must())
     self.assertNotIn("log", self.must())
-    self.assertIn("ALSO GOES: log, 3.0 KB, on the clean_ignored list, in no backup", self.notes())
+    self.assertIn("ALSO: log, 3.0 KB", self.notes())
     c = self.app.draw(100, 36)
     hue = lambda words: next(row[line.index(words)][1] for line, row in zip(c.text(), c.rows) if words in line)
     self.assertEqual((hue(".env 1.2 KB"), hue("log, 3.0 KB")), ("orange", "fg_mute"))
     done = self.clear()
-    self.assertIn("app: worktree wt is removed, 52 KB of ignored files freed", done.lines)
+    self.assertEqual((done.title, done.lines), ("1 removed", []))
 
   def test_a_size_has_a_colour_of_its_own(self):
     t = self.add()
@@ -2436,7 +2611,8 @@ class Removal(TreeCase):
       found = hues(w, h)
       self.assertIn("1.2 KB", found["fg_dim"], (w, h))
       self.assertFalse([x for colour in ("orange", "fg_mute") for x in found.get(colour, ()) if re.search(r"\d [KM]?B\b", x)], (w, h, found))
-    self.assertIn("goes for good: .env", hues(100, 36)["orange"])
+    self.assertIn(".env", hues(100, 36)["orange"])
+    self.assertIn("loses", hues(100, 36)["fg_mute"])
     self.tick("wt")
     self.ask()
     self.assertEqual(len(self.app.draw(100, 36).lines(palette.BUILTIN)), 36)  # a colour that no palette has would stop lidless
@@ -2494,7 +2670,7 @@ class Removal(TreeCase):
     self.assertIn("and 11 more files and 5 more folders, 110 KB", said)
     said = self.said(50, 16)
     self.assertIn("yes", self.s.box.tiles)
-    self.assertIn("GOES FOR GOOD 3 worktrees: 3 x a-rather-long-name-00.env 2.7 KB, 3 x build-with-a-long-name-0 60 KB and 33 more files and 15 more folders, 330 KB", said)
+    self.assertIn("LOSES 3 worktrees: 3 x a-rather-long-name-00.env 2.7 KB, 3 x build-with-a-long-name-0 60 KB and 33 more files and 15 more folders, 330 KB", said)
 
   def test_the_tiles_stay_for_many_names_of_one_that_was_not_read(self):
     t = self.add()
@@ -2525,7 +2701,7 @@ class Removal(TreeCase):
     self.open()
     self.footer("wt")
     for w, h in ((148, 39), (50, 39)):
-      self.assertRegex(self.said(w, h), r"goes for good: \.env 90 B(, config/local.yml 340 B, build0 20 KB)?( and \d more|, )")
+      self.assertRegex(self.said(w, h), r"loses \.env 90 B(, config/local.yml 340 B, build0 20 KB)?( and \d more|, )")
     self.tick("wt")
     self.ask()
     self.assertIn("wt: .env 90 B, config/local.yml 340 B, build0 20 KB", self.must())
@@ -2545,7 +2721,7 @@ class Removal(TreeCase):
         f.write("clean_ignored=*.env\n")
       self.ask()
       self.assertEqual(self.must(), "")
-      self.assertIn("ALSO GOES: .env, 5 B", self.notes())
+      self.assertIn("LOSES: .env, 5 B", self.notes())
 
   def test_a_new_ignored_file_keeps_the_worktree(self):
     t = self.add()
@@ -2632,6 +2808,35 @@ class Removal(TreeCase):
     lines = [{"key": ("/code/app", "tree", "/%d/%s" % (i, name), A), "at": "app", "name": name, "item": {"kind": "tree", "exact": i > 0}} for i, name in enumerate(names)]
     return sweep.question([(line, ("", got, i > 0)) for i, line in enumerate(lines)], [], None)
 
+  def test_each_one_that_goes_is_named(self):
+    probe = [{"path": "tmp/probe", "what": "2 commits, no remote", "read": True, "mark": 1}]
+    names = lambda box: [str(note) for note in box.notes]
+    both = {"sizes": {"log/": (5, True), ".env": (5, True)}}
+    self.assertEqual(names(self.boxed("a", "b", listed=["log/"], **both)), ["WEAKER PROOF: a", "LOSES: log, 10 B", "THE REST: b"])
+    self.assertEqual(names(self.boxed("a", "b", rest=[".env"], listed=["log/"], **both)), ["a: .env 5 B", "b: .env 5 B", "WEAKER PROOF: a", "ALSO: log, 10 B"])
+    self.assertEqual(names(self.boxed("a", "b", repos=probe))[2:], ["WEAKER PROOF: a"])
+    box = self.boxed("a", "b", rest=[".env"], **both)
+    together = [[str(note) for note in notes] for notes, *_ in box.shorter if notes[0].label == "LOSES"]
+    self.assertTrue(together)
+    for notes in together:
+      self.assertEqual(notes, ["LOSES: 2 worktrees: 2 x .env 10 B", "WEAKER PROOF: a", "REMOVES: a, b"])
+
+  def test_one_that_comes_back_detached_is_told(self):
+    t = self.add("wt", "topic")
+    self.open()
+    self.tick("wt")
+    self.ask()
+    self.clear()
+    self.c.g("branch", "-f", "topic", "main")
+    self.app.draw(100, 36)
+    self.app.boxed -= UNREAD
+    self.key("u")
+    self.run_it("_cleaning")
+    self.assertEqual((self.s.box.title, self.s.box.hint, self.s.box.bad), ("1 put back", "ignored files do not come back", True))
+    said, = self.s.box.lines
+    self.assertEqual(said, "app: worktree wt is back, but it is detached, not on topic: it has moved")
+    self.assertTrue(os.path.isdir(t.d))
+
   def test_a_repo_alone_goes_for_good_in_so_many_words(self):
     box = self.boxed("a", "b", "c", listed=["tmp/"], sizes={"tmp/": (5, True)}, repos=[{"path": "tmp/probe", "what": "2 commits, no remote", "read": True, "mark": 1}])
     for w in range(30, 160, 10):
@@ -2639,7 +2844,7 @@ class Removal(TreeCase):
         c = canvas.Canvas(w, h)
         popup.draw_ask(c, box)
         if "yes" in box.tiles:
-          self.assertIn("GOES FOR GOOD", "".join(c.text()), (w, h))
+          self.assertIn("LOSES", "".join(c.text()), (w, h))
 
   def test_a_name_that_cannot_be_shown_is_no_name_of_the_one_above(self):
     for name in ("\u200b", "  "):
@@ -2651,7 +2856,7 @@ class Removal(TreeCase):
     self.assertEqual(box.notes[0].label, "WEAKER PROOF")
 
   def test_what_is_on_the_list_is_in_no_backup_either(self):
-    self.assertIn("ALSO GOES: log, 5 B, on the clean_ignored list, in no backup", map(str, self.boxed("a", listed=["log/"], sizes={"log/": (5, True)}).notes))
+    self.assertIn("LOSES: log, 5 B", map(str, self.boxed("a", listed=["log/"], sizes={"log/": (5, True)}).notes))
 
   def test_two_worktrees_of_one_name_have_a_line_each(self):
     box = self.boxed("wt", "wt", rest=[".env"], sizes={".env": (5, True)})
@@ -2784,7 +2989,7 @@ class Live(test_app.Live):
     os.write(self.fd, b"a")
     self.seen("remove 2")
     os.write(self.fd, b"\r")
-    self.seen(r"PUTS BACK[\s\S]*\(y\)es")  # "(y)es" stands there before the question does
+    self.seen(r"REMOVES[\s\S]*\(y\)es")  # "(y)es" stands there before the question does
     self.assertIn("refs/heads/topic", c.refs())
     self.rest(UNREAD + .1)
     os.write(self.fd, b"y")
@@ -2821,7 +3026,7 @@ class Live(test_app.Live):
     os.write(self.fd, b" ")
     self.seen("remove 1")
     os.write(self.fd, b"\r")
-    self.seen(r"PUTS BACK[\s\S]*\(y\)es")  # "(y)es" stands there before the question does
+    self.seen(r"REMOVES[\s\S]*\(y\)es")  # "(y)es" stands there before the question does
     self.rest(UNREAD + .1)
     os.write(self.fd, b"y")
     until = time.time() + 20
@@ -2851,11 +3056,11 @@ class Live(test_app.Live):
     os.write(self.fd, b"\x18")
     self.seen("squashed into origin/main")
     os.write(self.fd, b"G")  # the worktree is the last line
-    self.seen("goes for good")
+    self.seen("loses")
     os.write(self.fd, b" ")
     self.seen("remove 1")
     os.write(self.fd, b"\r")
-    self.seen(r"GOES FOR GOOD[\s\S]*\(y\)es")
+    self.seen(r"LOSES[\s\S]*\(y\)es")
     self.rest(UNREAD + .1)
     os.write(self.fd, b"y")
     _until(lambda: os.path.exists(going))

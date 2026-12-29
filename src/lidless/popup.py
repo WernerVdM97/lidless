@@ -41,17 +41,18 @@ class Row:
 class Ask:
   """notes: each a text or a `Row`. must: how many of them, the first ones, have to be read before a yes: without room for
   them there is none.
-  grow: how many of the first name a loss, the box grows for them while the window has room.
-  shorter: the same with fewer names, [(notes, must, grow)], for a window that is too low.
+  lost: how many of the first name a loss. grow: how many the box grows for while the window has room.
+  shorter: the same with fewer names, [(notes, must, lost, grow)], for a window that is too low.
   rows: the lines of notes a box that is not ready keeps free for those of the question to come. vague: more of them may
   come, so that it is at least as large a part of the screen in height as it is in width."""
-  def __init__(self, title, question, notes, action, ready=True, must=0, rows=0, grow=0, vague=False, shorter=()):
+  def __init__(self, title, question, notes, action, ready=True, must=0, rows=0, lost=0, grow=0, vague=False, shorter=()):
     self.title, self.question, self.notes, self.action = title, question, list(notes), action
     self.ready = ready  # else it is still being worked out what to ask, and there is no yes
     self.rows, self.vague, self.after = rows, vague, None  # after: the waiting box this one takes the place of
     self.waiting = None  # (x0, y0, x1, y1) of the yes that is not one yet, as last drawn
     self.must, self.held, self.hasty = must, False, False  # was a y, or a click on the yes, swallowed just now
-    self.grow, self.shorter = max(grow, must), list(shorter)
+    self.lost = max(lost, must)
+    self.grow, self.shorter = max(grow, self.lost), list(shorter)
     self.box, self.tiles = None, {}  # (x0, y0, x1, y1) as last drawn
 
 
@@ -165,9 +166,10 @@ def _wrap(text, n, first=None):
 
 class Done:
   """lines: the first ones are the last to go. more: what is said of those that do not fit, bad: whether something went
-  wrong or was lost, None for whenever there are lines."""
-  def __init__(self, title, lines=(), more="not shown", bad=None):
+  wrong or was lost, None for whenever there are lines. hint: said beside the title, behind a `u` when there is an undo, which that calls."""
+  def __init__(self, title, lines=(), more="not shown", bad=None, hint="", undo=None):
     self.title, self.lines, self.more, self.bad = title, list(lines), more, bool(lines) if bad is None else bad
+    self.hint, self.undo = hint, undo
     self.after = None  # the waiting box whose frame it takes
 
 
@@ -237,9 +239,9 @@ def high(notes, n):
 
 
 def _words(ask, n, free):
-  """(the notes, how many have to be read, how many name a loss), with as many names as leave room for all that names a
+  """(the notes, how many have to be read, how many name a loss, how many the box grows for), with as many names as leave room for all that names a
   loss, else for all that has to be read, else with the fewest. free: the lines there are, of n cells."""
-  tries = [(ask.notes, ask.must, ask.grow)] + ask.shorter
+  tries = [(ask.notes, ask.must, ask.lost, ask.grow)] + ask.shorter
   lines = lambda notes, k: sum(map(len, _lay(notes, n)[:k])) + (len(notes) > k)
   return next((t for least in (2, 1) for t in tries if lines(t[0], t[least]) <= free), tries[-1])
 
@@ -261,7 +263,7 @@ def draw_ask(c, ask, pointed=None, now=0, tier=None, sign=None):
   area = min(area, over)  # a question that got longer takes its lines from the notes
   must, grow = ask.must, ask.grow
   if ask.shorter and ask.ready:
-    words, must, grow = _words(ask, n, over)
+    words, must, _, grow = _words(ask, n, over)
   notes = _lay(words, n, must)
   taken = lambda k: len(sum(notes[:k], [])) + (len(notes) > k)  # the lines that the first k take
   if taken(must) > left and must:
@@ -400,18 +402,23 @@ def draw_busy(c, state, now, tier=None, sign=None):
 
 
 # what came of it ---------------------------------------------------------
-def draw_done(c, title, lines, pointed=None, more="not shown", bad=None, after=None):
-  """after: the waiting box whose frame it takes, growing upwards where the lines need more."""
+def draw_done(c, title, lines, pointed=None, more="not shown", bad=None, after=None, hint="", undo=False):
+  """after: the waiting box whose frame it takes, growing upwards where the lines need more. hint and undo: as of `Done`."""
   widest = _width(c.w) if after else min(DONE_W, c.w - 2)
   n = max(1, widest - 2 - 2 * PAD)
   tall, th, pads = _sizes(c)
   gap = [""] if tall else []
   top, kept = _kept(c, after)[2:] if after else (0, 0)
   free = (top + kept if after else c.h) - 2 - th - pads - 1
-  body = [cut(t, n) for t in _fit([_wrap(t, n) for t in lines], max(1, free), more)] if lines else []
-  said = gap + [(cut(title, n), "fg", True)] + (gap if body else []) + [(t, "fg", False) for t in body] + gap
+  title = cut(title, n)
+  aside = [("u ", {"bold": True})] * undo + [(hint, {"fg": "fg_mute"})] * bool(hint)
+  wide = sum(cells(text) for text, _ in aside)
+  beside = cells(title) + 3 + wide <= n
+  below = bool(aside) and not beside and wide <= n and free > 2  # a line of its own, which leaves two for the rest
+  body = [cut(t, n) for t in _fit([_wrap(t, n) for t in lines], max(1, free - below), more)] if lines else []
+  said = gap + [(title, "fg", True)] + [""] * below + (gap if body else []) + [(t, "fg", False) for t in body] + gap
   said += [""] * (kept - th - 2 - tall - len(said))
-  inner = max([TILE_W] + [cells(line[0]) for line in said if line])
+  inner = max([TILE_W, cells(title) + 3 + wide if aside and beside else wide if below else 0] + [cells(line[0]) for line in said if line])
   h = len(said) + th + 2 + tall
   edge = "red" if (lines if bad is None else bad) else "green"
   if after:
@@ -421,10 +428,19 @@ def draw_done(c, title, lines, pointed=None, more="not shown", bad=None, after=N
   for r, line in enumerate(said[:max(0, h - 2)], y + 1):
     if line:
       c.put(r, x + 1 + PAD, cut(line[0], w - 2 - PAD), line[1], bold=line[2])
+  if below or beside and h > 2 + len(gap):
+    at = x + 1 + PAD + (cells(title) + 3 if beside else 0)
+    for text, style in aside:
+      at = c.put(y + 1 + len(gap) + below, at, text, act=("undo",) if undo else None, **style)
   ty = y + 1 + len(said)
   if ty + th <= y + h - 1:
     tw = min(TILE_W, max(2, w - 2))
     _tile(c, x + (w - tw) // 2, ty, tw, th, CLOSE, pointed)
+
+
+def undoes(event, act):
+  """Is it for the `u` beside the title? act: what was drawn where it clicked."""
+  return event in (("key", "u"), ("key", "U")) or event[0] == "click" and act == ("undo",)
 
 
 def closes(event):

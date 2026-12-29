@@ -318,6 +318,19 @@ def totals(s, c, y):
       x = c.put(y - 1, x, text, act=act, bg="surface_2" if s.pointed == act else None, **style)
 
 
+def _fits(parts, w):
+  """Do these fit on one line of the footer?"""
+  return sum(cells(text) + style.get("gap", 2) for text, style in parts) - 2 <= w - 4
+
+
+def follow(lines, part, w):
+  """Puts a part behind the first of the lines, or below them all where it does not fit there."""
+  if lines and lines[0] and _fits(lines[0] + [part], w):
+    lines[0].append(part)
+  else:
+    lines.append([part])
+
+
 def pack(lines, n, w):
   """At most n lines where the first ones fit beside each other, so that a low footer drops less. Where only one is
   left, what to do goes before how much, which the brick says too. A line that is still to come stays apart: nothing
@@ -325,7 +338,7 @@ def pack(lines, n, w):
   lines = [p for p in lines if p]
   while len(lines) > max(n, 1) and not lines[1][0][1].get("apart"):
     both = [p for p in lines[0] + lines[1] if p[0]]
-    if sum(cells(text) + style.get("gap", 2) for text, style in both) - 2 <= w - 4:
+    if _fits(both, w):
       lines[:2] = [both]
     elif n < 2 and lines[1][0][1].get("bold"):
       del lines[0]
@@ -411,11 +424,11 @@ def put_sized(c, y, x, text, fg, **style):
   return x
 
 
-def footer(s, c, h, act, title, colour, lines):
-  """In h rows, of which the last inner one is kept free for buttons."""
+def footer(s, c, h, act, title, lines):
+  """In h rows, of which the last inner one is kept free for buttons. The title has no colour: the lines below say it."""
   y = c.h - h
   c.box(y, 0, h, c.w, "fg_mute" if s.pin else "surface_3")
-  c.put(y, 2, " %s " % cut(title, c.w - 8), colour, bold=True)
+  c.put(y, 2, " %s " % cut(title, c.w - 8), bold=True)
   buttons(s, c, act)
   lines = [p for p in lines if p]
   if any(style.get("wait") for parts in lines[h - 3:] for _, style in parts):  # its line has no room, the sign stays
@@ -526,13 +539,13 @@ def checked(s, b):
 
 
 def about(s, r, b, w):
-  """Footer for one item: (title, colour, lines)."""
+  """Footer for one item: (title, lines)."""
   g, dim = s.g, {"fg": "fg_mute"}
   if b["kind"] == "ignored":
-    return b["name"], "orange", [[(human(b["size"]), {"fg": "orange", "bold": True}), ("ignored by git, so only on this disk", dim)]]
+    return b["name"], [[(human(b["size"]), {"fg": "orange", "bold": True}), ("ignored by git, so only on this disk", dim)]]
   if b["kind"] == "stash":
     said = checked(s, b)
-    return b["name"], tone(b), [[(b["subject"], {})], [("%s old" % ago(b["ts"], s.now), dim), ("shared by every worktree", {"fg": "fg_mute", "italic": True})],
+    return b["name"], [[(b["subject"], {})], [("%s old" % ago(b["ts"], s.now), dim), ("shared by every worktree", {"fg": "fg_mute", "italic": True})],
                                 said and [(said, dict(dim, wait=True) if look(b) == "proving" else {"fg": "green", "bold": True})]]
   state = []
   for n, icon, text, style in ((b["commit"], "commit", "%d on no remote", {"fg": "red", "bold": True}),
@@ -573,7 +586,7 @@ def about(s, r, b, w):
     here = [[(checked(s, b), {"fg": "red_soft", "wait": True})]]
   lines = [state or (None if b["held"] else [(g("ok", "in sync"), {"fg": "green"})])] + here
   if b["astray"]:
-    lines.append([(b["astray"], {"fg": "orange" if b["commit"] + b["other"] else "fg_mute"})])
+    follow(lines, (b["astray"], dim), w)
   lines += keeping(r, b, w) if b["letter"] == "T" else saving(r, b, w) or standing(b, w)
   if b["doing"]:
     lines += stopped(g, b, w)
@@ -611,8 +624,7 @@ def about(s, r, b, w):
       for _, style in parts:
         if style.get("fg") == "red":
           style["fg"] = "red_soft"
-    return b["name"], "red_soft", lines
-  return b["name"], tone(b) or "fg", lines
+  return b["name"], lines
 
 
 def branch_url(r, b):
@@ -622,7 +634,7 @@ def branch_url(r, b):
 def about_repo(s, r):
   g, dim = s.g, {"fg": "fg_mute"}
   if r["error"]:
-    return r["name"], "red", [[(g("bad", r["error"]), {"fg": "red", "bold": True})], [(home(r["path"]), {"fg": "fg_mute", "italic": True})]]
+    return r["name"], [[(g("bad", r["error"]), {"fg": "red", "bold": True})], [(home(r["path"]), {"fg": "fg_mute", "italic": True})]]
   looking, left = all_proving(r), len(repos.stashes(r))
   landed = len(r["stashes"]) - left
   state = [(s.sign(text) if icon == "proving" else g(icon, text), dict(fg=colour, bold=True, **({"wait": True} if icon == "proving" else {}))) for n, icon, text, colour in (
@@ -651,13 +663,13 @@ def about_repo(s, r):
     disk += [(g("disk", "%s ignored" % human(weight)), {"fg": "orange" if weight > HEAVY else "fg_mute"}), (r["ignored"][0][1], {"fg": "fg_mute", "italic": True})]
   elif r["ignored"] is None and r["path"] in s.sizing:
     disk.append((s.sign(), {"fg": "fg_mute", "wait": True}))
-  return r["name"], "fg", [state, links, disk]
+  return r["name"], [state, links, disk]
 
 
 def tell(s, c, h, act, r, b):
   """The footer for an item, or for a repo."""
-  title, colour, lines = about(s, r, b, c.w) if b else about_repo(s, r)
-  footer(s, c, h, act, title, colour, pack(lines, h - 3, c.w))
+  title, lines = about(s, r, b, c.w) if b else about_repo(s, r)
+  footer(s, c, h, act, title, pack(lines, h - 3, c.w))
 
 
 # scan ------------------------------------------------------------------
@@ -998,7 +1010,6 @@ def wall(s, w, h):
     left = repos.stashes(r)
     landed = len(r["stashes"]) - len(left)
     footer(s, c, fh, act, "%s  %s%s" % (r["name"], many(len(left or r["stashes"]), "stash", "stashes"), (", %d landed" % landed if left else ", landed") if landed else ""),
-           "purple" if left else "green",
            [[(ago(b["ts"], s.now), {"fg": "fg_mute"}), ("" if b in left else checked(s, b), {"fg": "green"}), (b["subject"], {})] for b in left or r["stashes"]])
   else:
     tell(s, c, fh, act, r, b)

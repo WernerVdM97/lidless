@@ -16,7 +16,7 @@ from . import clean, config, deck, popup, repos
 from .canvas import Canvas
 from .glyphs import cells, cut
 from .glyphs import clean as plain
-from .views import KINDS, STILL, about, ago, exit_button, footer, many, pack, proving, scrollbar, since, tell
+from .views import KINDS, STILL, about, ago, exit_button, follow, footer, many, pack, proving, scrollbar, since, tell
 
 NAMES = 8  # as many dropped files as a question lists by name
 # as many ignored files and folders as a question lists of one worktree, and in windows that are too low for that
@@ -27,7 +27,7 @@ LOOK_S, REST_S = 10, 2  # how long a question, for all its worktrees, and a foot
 MAIN = "it is the main checkout: switch it to another branch"
 UNTOLD = "whether it can go cannot be told"
 GONE = "Ignored files do not come back."
-WEAKER = "weaker proof: every version of its files was there, not the change as one"
+WEAKER = "weaker proof: file by file, not as one change"
 HINTS = "esc stops after this one", "stopping after this one"
 
 
@@ -212,7 +212,7 @@ class Page:
         trash += found["trash"]
         errors += found["errors"]
     trash.sort(key=lambda line: -(line["ts"] or 0))
-    for title, words, lines in (("REMOVED", "u puts one back", [t for t in trash if not old(t)]),
+    for title, words, lines in (("REMOVED", "", [t for t in trash if not old(t)]),
                                 ("REMOVED MORE THAN 30 DAYS AGO", "tick to remove for good", [t for t in trash if old(t)])):
       if lines:
         self.rows += [("gap", None, "")] * bool(self.rows) + [("heading", None, (title, words))] + [("trash", t["key"], t) for t in lines]
@@ -376,7 +376,8 @@ class Page:
     key, t = line["key"], line["tree"]
     fold = lambda text, n, **style: [[(x, style)] for x in _short(text, room, n)]
     # [(rank, of what is lost, lines)] as they are shown: the higher the rank, the sooner a low footer does without
-    why = [(6, False, [[(line["why"], {"fg": "green" if line["exact"] else "yellow", "bold": True})]])]
+    first, *more = _proof(line["why"], line["exact"], room)
+    why = [(6, False, [first])] + [(5, False, more)] * bool(more)
     if key not in self.files:
       return _fit(why + [(0, False, [[(s.sign("looking at what is in the folder"), {"fg": "fg_mute", "apart": True})]])], n)
     got = self.files[key]
@@ -388,40 +389,33 @@ class Page:
                          for x in dict.fromkeys((got["why"], self.why_not(key))) if x], n)
     shown = command if cells(command) <= room else "too long to show here, y copies it"
     parts = why + [(1, False, [[(shown, {"bold": True, "apart": True})]])]
-    lost = []
-    if got["dropped"]:
-      lost.append(_named("goes for good, dropped on the way: ", got["dropped"], room, ("file",)))
-    elif got["dropped"] is None:
-      lost.append("cannot tell what files it dropped")
-    if got["reflog"]:
-      lost.append("%s that only its reflog holds %s too" % (many(got["reflog"], "commit"), "goes" if got["reflog"] == 1 else "go"))
-    elif got["reflog"] is None:
-      lost.append("cannot tell what its reflog holds")
+    inner = room - LABEL
     sizes, rest = got.get("sizes", {}), []
     off = [words for words, _, _ in _sized(got.get("rest", []), sizes)]
-    goes = [_goes(off, room)] if off or not got["goes"] else []
-    lost += [_repo_line(p) for p in got.get("repos", [])]
+    lost = [_named(off, inner, ("ignored name",))] * bool(off) + [_inner(p) for p in got.get("repos", [])]
+    if got["reflog"]:
+      lost.append("%s only in its reflog" % many(got["reflog"], "commit"))
+    elif got["reflog"] is None:
+      lost.append("cannot tell what its reflog holds")
+    dropped = "cannot be told" if got["dropped"] is None else _named(got["dropped"], inner, ("file",)) if got["dropped"] else ""
     on = got.get("listed", [])
     if on:
       size = "  " + _size(*_total(on, sizes))
-      head = _named("", [words for words, _ in _plain_names(on, sizes)], room - cells(size), ("name on the list", "names on the list"))
-      rest.append((4, False, [[(head + size, {"fg": "fg_mute", "sizes": True})]]))
+      names = _named([words for words, _ in _plain_names(on, sizes)], inner - cells(size), ("name on the list", "names on the list"))
+      rest.append((4, False, _labelled("also" if lost or dropped else "loses", [names + size], "fg_mute")))
     alone = got["alone"] or not (t["upon"] or t["local"] or t["tag"] or t["landed"] and t["landed"]["kind"] == "ancestor")
     if line["branch"]:
-      end = " stays: ctrl-r, then tick it here"
-      said = "the branch " + line["branch"] + end
-      rest.append((4, False, [[(said if cells(said) <= room else "the branch" + end, {"fg": "fg_mute"})]]))
+      rest.append((4, False, _labelled("keeps", _short("the branch " + line["branch"], inner, 1), "fg_mute")))
     elif alone:
-      rest.append((3, True, fold("its commit %s is then on no branch" % t["oid"][:10], 1, fg="orange")))
-    if not line["exact"]:
-      rest.append((5, False, fold(WEAKER, 2, fg="yellow")))
-    said = goes + lost
-    if len(parts) + len(said) + len(rest) > n:  # beside each other where they fit, and what is not lost needs no words
-      said = _beside(said[1:] if got["goes"] == [] and lost else said, room)
-    for x in said:
-      style = {"fg": "fg_mute" if x == "nothing ignored goes along" else "orange", "sizes": True}
-      lines = fold(x, 2, **style) if n > 3 else [[(x, style)]]  # a low footer has a line for it, cut
-      parts.append((2, x != "nothing ignored goes along", lines))
+      rest.append((3, True, _labelled("leaves", _short("commit %s on no branch" % t["oid"][:10], inner, 1))))
+    if len(parts) + len(lost) + bool(dropped) + len(rest) > n:
+      lost = _beside(lost, inner)
+    for i, x in enumerate(lost):  # a low footer has a line for each, cut
+      parts.append((2, True, _labelled("" if i else "loses", _short(x, inner, 2) if n > 3 else [x])))
+    if dropped:
+      parts.append((2, True, _labelled("dropped", [dropped])))
+    if not (lost or dropped or on):
+      parts.append((2, False, _labelled("loses", ["nothing"], "fg_mute")))
     return _fit(parts + rest, n)
 
   def _heard(self, s):
@@ -481,52 +475,59 @@ class Page:
     if "tree" in line:
       self.want = None if key in self.files else key
       self._heard(s)
-      return footer(s, c, fh, act, line["name"], "green" if line["exact"] else "yellow", self._tree(s, line, room, fh - 3))
+      return footer(s, c, fh, act, line["name"], self._tree(s, line, room, fh - 3))
     if "entry" in line:
       e, mute = line["entry"], {"fg": "fg_mute"}
       left = {"branch": "by hand its settings do not come back", "tree": GONE.lower().rstrip(".")}.get(e["kind"], "")
       lines = [[("removed %s from %s" % (since(line["ts"], s.now) if line["ts"] else "at a time not known", line["at"]), {}), ("it is back" if back(s, line) else "", {"fg": "green"})],
-               [("u puts it back", {"bold": True}), ("tick it to remove it for good" if old(line) else "", mute)],
+               [("tick it to remove it for good", mute)] if old(line) else None,
                [(by_hand(e, room), mute)], [(left, mute)],
                [("the backup is " + e["refs"][0][0], mute)], [(loose(line).lstrip(",; "), mute)]]
       self._heard(s)
-      return footer(s, c, fh, act, line["name"], "fg", pack(lines, fh - 3, c.w))
-    title, colour, rest = about(s, r, b, c.w)
+      return footer(s, c, fh, act, line["name"], pack(lines, fh - 3, c.w))
+    title, rest = about(s, r, b, c.w)
     item, why, lines = line["item"], self.why_not(key), []
     if why:
       lines += fold("stays: " + why, 3, fg="orange", bold=True)
     else:
       link = {"link": b["merged"]["url"]} if item["why"].startswith("merged in #") and b["merged"] else {}
-      lines.append([(item["why"], dict(link, fg="green" if item["exact"] else "yellow", bold=True))])
-      if not item["exact"]:
-        lines += fold(WEAKER, 2, fg="yellow")
+      lines += _proof(item["why"], item["exact"], room, **link)
       if item["kind"] == "branch":
-        files = self.files.get(key, ())
-        if files:
-          lines += fold("it dropped, and no trunk ever had: " + ", ".join(files), 3, fg="orange")
-        elif files is None:
-          lines += fold("whether it dropped files that no trunk had cannot be told", 2, fg="orange")
+        files, known = self.files.get(key, ()), key in self.files
+        if files or files is None:
+          lines += _labelled("dropped", _short(", ".join(files), room - LABEL, 3) if files else ["cannot be told"], "yellow")
+        elif known:
+          lines += _labelled("dropped", ["nothing"], "fg_mute")
         else:
-          known = key in self.files
-          said = "no file dropped on the way" if known else s.sign("looking for files it dropped on the way")
-          lines.append([(said, {"fg": "fg_mute", "apart": True, "wait": not known})])
-          self.want = None if known else key
+          lines.append([(s.sign("looking for files it dropped on the way"), {"fg": "fg_mute", "apart": True, "wait": True})])
+        self.want = None if known else key
     # the first line of a branch and the last of a stash say what the proof does
     lines += rest[1:] if item["kind"] == "branch" else rest[:-1]
+    if b["astray"] and rest[0] and b["astray"] in [text for text, _ in rest[0]]:
+      follow(lines, (b["astray"], {"fg": "fg_mute"}), c.w)
     self._heard(s)
-    footer(s, c, fh, act, title if item["kind"] == "branch" else line["name"], colour, pack(lines, fh - 3, c.w))
+    footer(s, c, fh, act, title if item["kind"] == "branch" else line["name"], pack(lines, fh - 3, c.w))
 
 
-def _goes(names, room):
-  """The words for what `git worktree remove` deletes without a word, as many names as fit."""
-  if not names:
-    return "nothing ignored goes along"
-  return _named("goes for good: ", names, room, ("ignored name",))
+LABEL = 9  # the cells of the left column of a footer, the space behind it included
 
 
-def _named(head, names, room, what):
-  """head and as many of the names as fit, else their number. Built forwards, as there may be thousands."""
-  best, said = "", head
+def _labelled(label, texts, hue="orange"):
+  """The lines of a footer that say one thing, with a quiet word on the left for what it is."""
+  return [[(("" if i else label).ljust(LABEL - 2), {"fg": "fg_mute", "apart": True}), (text, {"fg": hue, "sizes": True})] for i, text in enumerate(texts)]
+
+
+def _proof(why, exact, room, **link):
+  """The lines that say why it can go, and how good a reason that is."""
+  lines = [[(why, dict(link, fg="green" if exact else "yellow", bold=True))]]
+  if not exact:
+    follow(lines, (WEAKER, {"fg": "fg_mute"}), room + 4)
+  return lines
+
+
+def _named(names, room, what):
+  """As many of the names as fit, else their number. Built forwards, as there may be thousands."""
+  best, said = "", ""
   for n, name in enumerate(names[:room]):
     said += (", " if n else "") + plain(name)
     if cells(said) > room:
@@ -534,7 +535,7 @@ def _named(head, names, room, what):
     full = said + (" and %d more" % (len(names) - n - 1) if n < len(names) - 1 else "")
     if cells(full) <= room:
       best = full
-  return best or head + many(len(names), *what)
+  return best or many(len(names), *what)
 
 
 def _size(n, whole):
@@ -569,11 +570,6 @@ def _sized(names, sizes):
 def _plain_names(names, sizes):
   """[(a name, the name as git has it)], in the same order."""
   return [(_seen(n), n) for n in _in_order(names, sizes)]
-
-
-def _repo_line(p):
-  """Of a repo in the folder of a worktree, for its footer. What was not read may be no repo."""
-  return ("a git repo in %s: %s" if p["read"] else "not known whether a git repo goes: %s, %s") % (p["path"], p["what"])
 
 
 def _beside(texts, room):
@@ -688,9 +684,9 @@ def _namer(lines):
     plain(line["name"]) if plain(line["name"]).strip() else ascii(line["name"]))
 
 
-def _names(items, name, room):
-  """What goes, by repo where there are more, as many as fit in two lines of a question, and how many more."""
-  several = len({line["key"][0] for line in items}) > 1
+def _names(items, name, room, several=True):
+  """What goes, as many as fit in two lines of a question, and how many more. several: is the question about more than one
+  repo, so that these are said."""
   def said(k, n):
     repos_ = [list(lines) for _, lines in itertools.groupby(items[:k], key=lambda line: line["key"][0])]
     more = " and %d more" % (len(items) - k) if k < len(items) else ""
@@ -714,9 +710,9 @@ def again(olds):
 
 
 # (the heading of a group of rows, what it says of all of them, its colour)
-_GOOD = "GOES FOR GOOD", "ignored files, in no backup", "orange"
-_OLD = "NO WAY BACK", "old backups, gone for good", "orange"
-_DROPPED = "DROPPED", "files that no trunk ever had", "yellow"
+_GOOD = "LOSES", "in no backup", "orange"
+_OLD = "NO WAY BACK", "old backups", "orange"
+_DROPPED = "DROPPED", "never in a trunk", "yellow"
 _STAYS = "STAYS", "", "fg_dim"
 
 
@@ -771,10 +767,11 @@ def _lost(files, most):
 
 
 def _notes(items, olds, files, room, stay=(), most=NAMED[0], together=False, mute=False):
-  """(the notes of a question, how many of the first have to be read, how many say what is lost). files: {key: what goes
+  """(the notes of a question, how many of the first have to be read, how many name a loss, how many name what goes). files: {key: what goes
   with a branch or a worktree}, without the key of a worktree that is not read. room: the cells of a line. stay: [(line, why)].
   most: as of `_off`. together: one row for all worktrees on what they take along. mute: does swarmdeck not answer."""
-  Row, name = popup.Row, _namer(items + olds + [line for line, _ in stay])
+  every = items + olds + [line for line, _ in stay]
+  Row, name = popup.Row, _namer(every)
   trees = [(line, files[line["key"]]) for line in items if line["item"]["kind"] == "tree" and files.get(line["key"])]
   must = [Row("NOT KNOWN", "whether an agent is at work in %s: swd does not answer" % (
     plain(trees[0][0]["name"]) if len(trees) == 1 else "one of these %d worktrees" % len(trees)), "orange", tint="orange")] if mute and trees else []
@@ -785,18 +782,24 @@ def _notes(items, olds, files, room, stay=(), most=NAMED[0], together=False, mut
     texts = [off] * bool(off) + [_inner(p) for p in got.get("repos", [])]
     must += [Row(name(line), text, "orange", None if together else _GOOD, "orange", again=i > 0) for i, text in enumerate(texts)]
   must += [Row(name(line), loose(line).lstrip(",; "), "orange", _OLD) for line in olds]
-  weak = [name(line) for line in items if not line["item"]["exact"]]
-  said = must + [Row("WEAKER PROOF", ", ".join(weak), tint="yellow")] * bool(weak)
+  told = {line["key"] for line, got in trees if got.get("rest") or got.get("repos")}
+  weak = [line for line in items if not line["item"]["exact"]]
+  told.update(line["key"] for line in weak)
+  said = must + [Row("WEAKER PROOF", ", ".join(map(name, weak)), tint="yellow")] * bool(weak)
   for line in items:
     kind, known = line["item"]["kind"], files.get(line["key"])
-    lost = _lost(known if kind == "branch" else known["dropped"], min(NAMES, most[0])) if kind == "branch" or kind == "tree" and known else ""
-    said += [Row(name(line), lost, head=_DROPPED)] * bool(lost)
+    words = _lost(known if kind == "branch" else known["dropped"], min(NAMES, most[0])) if kind == "branch" or kind == "tree" and known else ""
+    if words:
+      said.append(Row(name(line), words, head=_DROPPED))
+      told.add(line["key"])
   listed = _listed(got for _, got in trees)
-  said += [Row("ALSO GOES", listed + ", on the clean_ignored list, in no backup")] * bool(listed)
+  said += [Row("ALSO" if any(got.get("rest") or got.get("repos") for _, got in trees) else "LOSES", listed)] * bool(listed)
+  lost = len(said)
+  rest = items if together else [line for line in items if line["key"] not in told]  # named nowhere above
+  said += [Row("REMOVES" if len(rest) == len(items) else "THE REST", _names(rest, name, room * 3 // 4, len({line["key"][0] for line in every}) > 1))] * bool(rest)
   grow = len(said)
-  said += [Row("u PUTS BACK", _names(items, name, room * 3 // 4))] * bool(items)
   said += [Row(name(line), why, head=_STAYS) for line, why in stay]
-  return said, len(must), grow
+  return said, len(must), lost, grow
 
 
 def _known(files):
@@ -829,16 +832,14 @@ def question(got, olds, action, room=popup.room(80), mute=False):
     item = dict(line["item"], exact=exact)
     if item["kind"] == "tree":  # what was named is what may go
       item.update(goes=gone["goes"], repos={p["path"]: p["mark"] for p in gone.get("repos", [])})
-      names = gone.get("listed", []) + gone.get("rest", [])
-      line = dict(line, freed=_size(*_total(names, gone["sizes"])) if names else "")
     go.append(dict(line, item=item))
     files[line["key"]] = gone
   stay = [(line, why) for line, (why, *_) in got if why]
   if not go + olds:
     return popup.Done("nothing can go", ["%s stays: %s" % (named(line), why) for line, why in stay], bad=False)
-  (notes, must, grow), *shorter = (_notes(go, olds, files, room, stay, most, together, mute) for together in (False, True) for most in NAMED)
+  (notes, must, lost, grow), *shorter = (_notes(go, olds, files, room, stay, most, together, mute) for together in (False, True) for most in NAMED)
   todo = [("remove", line) for line in go] + [("empty", line) for line in olds]
-  return popup.Ask("clear", ask(go + olds), notes, lambda: action(todo), must=must, grow=grow, shorter=shorter)
+  return popup.Ask("clear", ask(go + olds), notes, lambda: action(todo), must=must, lost=lost, grow=grow, shorter=shorter)
 
 
 # working ----------------------------------------------------------------
@@ -904,8 +905,29 @@ def work(todo, job, tell, near=(), used=None):
 
 
 def _calm(what, line, result):
-  """Is what is said beside it no more than how it went? A worktree that is made again says on what it is."""
-  return not result["why"] or what == "restore" and "entry" in line and line["entry"]["kind"] == "tree" and "git said" not in result["why"]
+  """Is what is said beside it no news? A worktree that is made again says on what it is, which is news only where that is
+  not the branch it was on."""
+  return not result["why"] or what == "restore" and _is_tree(line) and not any(words in result["why"] for words in ("git said", ", not on "))
+
+
+def _is_tree(line):
+  return "entry" in line and line["entry"]["kind"] == "tree"
+
+
+def undoing(told, trash):
+  """The backups of all that was just removed, [] when one is not found. The last one comes first, so that stashes are in
+  their order again. told: [(what, line, result)], trash: {path: its lines now}, the newest first."""
+  out = []
+  for what, line, result in reversed(told):
+    if what == "remove" and result["done"]:
+      item = line["item"]
+      name = {"branch": "name", "tree": "path"}.get(item["kind"])  # of a stash only the commit stays the same
+      same = lambda e: e["kind"] == item["kind"] and e["oid"] == item["oid"] and (not name or e[name] == item["name"])
+      found = next((at for at in trash.get(line["key"][0], ()) if same(at["entry"]) and at not in out), None)
+      if not found:
+        return []
+      out.append(found)
+  return out
 
 
 VERB = {"remove": ("stays", "is removed"), "empty": ("stays in the trash", "is gone for good"), "restore": ("is not put back", "is back")}
@@ -920,21 +942,16 @@ def open_ends(told, total, error="", undo=False):
   return [error] * bool(error) + stay + know + ["%s not begun" % many(left, "other was", "others were")] * bool(left)
 
 
-def results(told, total, error=""):
-  """The box after it: what stayed and why, what is left to know, what went. told: [(what, line, result)]"""
+def results(told, total, error="", undo=None):
+  """The box after it: how many, and only what the question did not say already, what stayed and why and what is left to
+  know. told: [(what, line, result)]. undo: puts back what was removed."""
   done = lambda *whats: sum(result["done"] for what, _, result in told if what in whats)
-  gone_first = sorted(told, key=lambda one: one[0] != "empty")  # those are not on the page behind it
-  def more(what, line, result):
-    if what == "empty":
-      return loose(line)
-    if what == "remove" and line.get("freed"):
-      return ", %s of ignored files freed" % line["freed"]
-    return ": " + result["why"] if result["why"] else ""
-  fine = ["%s %s%s" % (named(line), VERB[what][1], more(what, line, result)) for what, line, result in gone_first
-          if result["done"] and _calm(what, line, result)]
   stay, left = sum(not result["done"] for *_, result in told), total - len(told)
-  lines = open_ends(told, total, error)
-  bad = len(lines) > bool(left)
-  lines += ["Select one below REMOVED, and u puts it back."] * bool(done("remove"))
   counts = [(done("remove"), "removed"), (done("empty"), "gone for good"), (done("restore"), "put back"), (stay, "not"), (left, "not begun")]
-  return popup.Done(", ".join("%d %s" % c for c in counts if c[0]) or "nothing was done", lines + fine, "on the page behind this", bad)
+  hint, gone = "", GONE.lower().rstrip(".")
+  if undo:  # nothing undoes what is gone for good
+    hint = "puts back the %d removed" % done("remove") if done("empty") else "to undo"
+  elif any(what == "restore" and result["done"] and _is_tree(line) for what, line, result in told):
+    hint = gone
+  lines = [line.replace("; " + gone, "") if hint == gone else line for line in open_ends(told, len(told), error)]
+  return popup.Done(", ".join("%d %s" % c for c in counts if c[0]) or "nothing was done", lines, "on the page behind this", hint=hint, undo=undo)

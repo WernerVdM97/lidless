@@ -311,8 +311,8 @@ class Grey(Case):
 
   def foot(self, r, w=148, name="feature/b"):
     b = self.item(r, name)
-    _, colour, lines = views.about(fake.state([r]), r, b, w)
-    return colour, " ".join(text for line in lines if line for text, _ in line)
+    _, lines = views.about(fake.state([r]), r, b, w)
+    return views.tone(b) or "fg", " ".join(text for line in lines if line for text, _ in line)
 
   def test_in_the_branch_and_not_in_main(self):
     r = self.is_("grey")

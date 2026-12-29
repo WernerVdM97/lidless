@@ -86,8 +86,8 @@ class Every(unittest.TestCase):
 class Shorter(unittest.TestCase):
   """A question that has fewer names for a low window."""
   def words(self, h):
-    ask = popup.Ask("clear", "Remove it?", ["loss " * 40, "also " * 10, "backups stay"], None, must=1, grow=2,
-                    shorter=[(["loss " * 20, "also " * 10, "backups stay"], 1, 2), (["loss", "also " * 10, "backups stay"], 1, 2)])
+    ask = popup.Ask("clear", "Remove it?", ["loss " * 40, "also " * 10, "backups stay"], None, must=1, lost=2,
+                    shorter=[(["loss " * 20, "also " * 10, "backups stay"], 1, 2, 2), (["loss", "also " * 10, "backups stay"], 1, 2, 2)])
     c = Canvas(60, h)
     popup.draw_ask(c, ask)
     said = "\n".join(c.text())
@@ -501,6 +501,32 @@ class Results(unittest.TestCase):
       self.assertIn("+%d more not shown" % (60 - shown), lines, (w, h))
       self.assertIn("0 fetched, 60 not", lines)
       self.assertEqual({a[0] for *_, a in c.hits}, {"close"}, (w, h))
+
+  def test_the_undo_stands_beside_the_title_or_below_it(self):
+    for w, h in SIZES + ((24, 12), (20, 6), (12, 5), (3, 3)):
+      for title in ("4 removed", "12 removed, 3 gone for good, 1 not, 7 not begun"):
+        for lines in ([], ["app: x stays: it has moved since"], MANY):
+          c = under(w, h)
+          popup.draw_done(c, title, lines, hint="to undo", undo=True)
+          self.assertEqual(c.over, [], (w, h))
+          said, hits = c.text(), {(y, x0) for y, x0, _, a in c.hits if a == ("undo",)}
+          at = [(y, line.index("u to undo")) for y, line in enumerate(said) if "u to undo" in line]
+          self.assertEqual({y for y, _ in hits}, {y for y, _ in at} if at else {y for y, _ in hits}, (w, h))
+          if w >= 50 and h >= 20:
+            top = next(y for y, line in enumerate(said) if title.split(",")[0] in line)
+            self.assertIn(at[0][0] - top, (0, 1), (w, h, title))
+            self.assertIn(("undo",), {a for *_, a in c.hits})
+    c = under(100, 36)
+    popup.draw_done(c, "4 removed", [], hint="to undo", undo=True)
+    row = next(row for row in c.rows if "4 removed   u to undo" in "".join(cell[0] for cell in row))
+    x = "".join(cell[0] for cell in row).index("u to undo")
+    self.assertEqual([row[x][1], row[x + 2][1]], ["fg", "fg_mute"])
+
+  def test_a_hint_beside_the_title(self):
+    c = under(100, 36)
+    popup.draw_done(c, "1 put back", [], hint="ignored files do not come back")
+    self.assertIn("1 put back   ignored files do not come back", "\n".join(c.text()))
+    self.assertEqual({a[0] for *_, a in c.hits}, {"close"})
 
   def test_a_long_line_is_wrapped_and_not_cut(self):
     line = "app: origin/feature/AB-123-login is gone, its last commit was 1a2b3c4d5e"

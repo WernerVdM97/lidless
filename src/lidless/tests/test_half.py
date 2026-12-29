@@ -157,7 +157,7 @@ class Words(unittest.TestCase):
     self.assertIn("1 merge", text(s))
     self.assertIn("1 half done", text(s))
     s.g.__init__("nerd")
-    self.assertNotIn("clean", "".join(p[0] for p in views.about_repo(s, r)[2][0]))
+    self.assertNotIn("clean", "".join(p[0] for p in views.about_repo(s, r)[1][0]))
 
   def test_nothing_half_done_says_nothing(self):
     s = state([repo("a", [branch("x", commit=1)])], "plain")

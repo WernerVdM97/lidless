@@ -61,7 +61,7 @@ class Checks(Case):
     """Those of the default branch, while another one may well have passed since."""
     data = {"checks": {"failed": 4, "passed": 4}, "default": "main", "prs": 0, "open": [], "branches": {}}
     rs = lambda: repo("a", [branch("dev"), branch("main")], web="https://example.com/a")
-    said = lambda: " ".join(part[0] for part in views.about_repo(self.s, self.s.repos[0])[2][1])
+    said = lambda: " ".join(part[0] for part in views.about_repo(self.s, self.s.repos[0])[1][1])
     self.load(rs())
     self.send("answer", "/code/a", data, (0, 0, [], {}), {})
     self.assertIn("4 checks on main", said())

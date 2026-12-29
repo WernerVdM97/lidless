@@ -252,7 +252,7 @@ class Green(Case):
     return cli.look([os.path.join(self.at, "app")], config.Settings({}), True, others=True)[0]
 
   def foot(self, r, b):
-    return "\n".join("  ".join(text for text, _ in line) for line in views.about(state([r]), r, b, 148)[2] if line)
+    return "\n".join("  ".join(text for text, _ in line) for line in views.about(state([r]), r, b, 148)[1] if line)
 
   def test_a_detached_worktree(self):
     self.clone()

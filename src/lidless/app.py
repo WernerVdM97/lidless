@@ -620,7 +620,8 @@ class App:
   def _cleaned(self, total, trash, error):
     if self.s.page:
       self.s.page.went(self.told, trash, self.s.repos)
-    self._show(sweep.results(self.told, total, error))
+    gone = sweep.undoing(self.told, trash)
+    self._show(sweep.results(self.told, total, error, (lambda: self._put_back(gone)) if gone else None))
     self.job = None
     self.start()
 
@@ -628,9 +629,12 @@ class App:
     """What was removed, back again. It only adds, so there is no question."""
     line = self.s.page.lines.get(key)
     if line and "entry" in line:
-      self._clean([("restore", line)], "putting back")
+      self._put_back([line])
     else:
       self.s.message = "select one below REMOVED first"
+
+  def _put_back(self, lines):
+    self._clean([("restore", line) for line in lines], "putting back")
 
   def pump(self):
     while True:
@@ -831,8 +835,11 @@ class App:
         self.stopped = now
         self._stop()
     elif popup.closes(ev) and self.boxed and now - self.boxed > UNREAD:
+      undo = box.undo and popup.undoes(ev, self.frame.at(ev[2], ev[1]) if ev[0] == "click" else None)
       self._show(None)
-      if ev == ("key", "ctrl-f"):
+      if undo:
+        box.undo()
+      elif ev == ("key", "ctrl-f"):
         self.ask_fetch()
     if ev[0] == "click":
       self._turned = (ev[1:], now) if s.box is not box else None
@@ -1114,7 +1121,7 @@ class App:
       box.running = self.running()
       popup.draw_busy(self.frame, box, s.now, s.g.tier, s.sign)
     else:
-      popup.draw_done(self.frame, box.title, box.lines, s.pointed, box.more, box.bad, box.after)
+      popup.draw_done(self.frame, box.title, box.lines, s.pointed, box.more, box.bad, box.after, box.hint, bool(box.undo))
 
   def patience(self):
     """Seconds until the screen has to change by itself, or swarmdeck is to be asked again."""

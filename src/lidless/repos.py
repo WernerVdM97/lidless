@@ -402,13 +402,14 @@ def address(p, remote):
   return maybe(p, "remote", "get-url", "--", remote).split("\n")[0]
 
 
-def _astray(ref, off):
+def _astray(ref, off, local):
+  """local: what the branch is called here, which needs no saying."""
   if not ref:
     return ""
   remote, _, has = off[ref]
   name = ref[len("refs/remotes/"):]
   name = name[len(remote) + 1:] if name.startswith(remote + "/") else name
-  return "%s has moved %s" % (remote, name) if has else "%s no longer has %s" % (remote, name)
+  return (name + " " if name != local else "") + ("moved on " if has else "gone from ") + remote
 
 
 def here(p, oids, run=git):
@@ -875,7 +876,7 @@ def _scan(r, emails, said):
     own, other = (0, 0) if up and level else unpushed(r, oid)
     behind = re.search(r"behind (\d+)", track)
     r["branches"].append(_item("branch", name, letter=letter(name), oid=oid, up=up, ts=int(ts or 0), subject=subject,
-                               behind=int(behind[1]) if behind else 0, commit=own, other=other, astray=_astray(away, off),
+                               behind=int(behind[1]) if behind else 0, commit=own, other=other, astray=_astray(away, off, name),
                                tree="" if bare and tree == p else tree,  # a bare clone's HEAD is no checkout
                                # checked out means in use, or only just made
                                clear=ref in merged and not trunk(r, name) and not own + other and (not tree or bare and tree == p)))

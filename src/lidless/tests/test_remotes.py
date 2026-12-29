@@ -84,7 +84,7 @@ class Gone(Case):
     self.assertEqual((r["commit"], self.branch(r)["commit"], self.branch(r)["up"]), (1, 1, False))
     self.assertEqual(self.git("app", "rev-parse", X), self.git("app", "rev-parse", "feature/x"))  # it is left where it is
     self.assertNotIn("feature/x", r["origin"])
-    self.assertEqual(self.branch(r)["astray"], "origin no longer has feature/x")
+    self.assertEqual(self.branch(r)["astray"], "gone from origin")
 
   def test_a_branch_that_was_moved_back(self):
     old = self.git("app", "rev-parse", "main")
@@ -95,7 +95,7 @@ class Gone(Case):
     remotes.keep(dict(got, remotes=[dict(x, heads=dict(x["heads"], **{"feature/x": old}), off={X: [self.git("app", "rev-parse", X), old]})]))
     r = self.scan()
     self.assertEqual((r["commit"], self.branch(r)["commit"], self.branch(r)["up"]), (1, 1, True))
-    self.assertEqual((r["origin"]["feature/x"], self.branch(r)["astray"]), (old, "origin has moved feature/x"))
+    self.assertEqual((r["origin"]["feature/x"], self.branch(r)["astray"]), (old, "moved on origin"))
 
   def test_a_push_after_it_counts(self):
     self.pushed()
@@ -209,7 +209,7 @@ class Moved(Case):
     self.onto("feature/x", "main")
     self.fetch()
     r = self.scan()
-    self.assertEqual((r["commit"], self.branch(r)["astray"]), (1, "origin has moved feature/x"))
+    self.assertEqual((r["commit"], self.branch(r)["astray"]), (1, "moved on origin"))
 
   def test_a_prune_takes_no_more_for_it(self):
     self.narrowed("feature/x")
@@ -226,7 +226,7 @@ class Moved(Case):
     with mock.patch.object(act, "MOST", 0):
       self.fetch()
     r = self.scan()  # and it can be read
-    self.assertEqual((r["commit"], "develop" in r["origin"], self.branch(r)["astray"]), (1, False, "origin has moved feature/x"))
+    self.assertEqual((r["commit"], "develop" in r["origin"], self.branch(r)["astray"]), (1, False, "moved on origin"))
 
   def test_so_many_at_a_time(self):
     names = "feature/a", "feature/b", "feature/c"
@@ -277,7 +277,7 @@ class Moved(Case):
     self.onto("feature/y")  # nobody here knows that it only moved on
     self.failed()
     r = self.scan()
-    self.assertEqual((r["commit"], self.branch(r)["astray"], self.branch(r, "feature/y")["astray"]), (1, "origin no longer has feature/x", ""))
+    self.assertEqual((r["commit"], self.branch(r)["astray"], self.branch(r, "feature/y")["astray"]), (1, "gone from origin", ""))
     self.assertEqual(remotes.seen(r, time.time()), before)
     os.remove(remotes.cache_path())  # and with no answer before it
     self.failed()
@@ -292,7 +292,7 @@ class Moved(Case):
     self.assertFalse(got["ok"])
     remotes.keep(got)
     r = self.scan()
-    self.assertEqual((r["commit"], self.branch(r)["astray"]), (1, "origin has moved feature/x"))
+    self.assertEqual((r["commit"], self.branch(r)["astray"]), (1, "moved on origin"))
 
 
 class Guards(Case):
@@ -517,11 +517,28 @@ class Off(unittest.TestCase):
 class Words(unittest.TestCase):
   def test_the_footer_says_it(self):
     for w in (148, 50):
-      s = state([repo("a", [branch("feature/x", commit=1, up=False, astray="origin no longer has feature/x")])])
+      s = state([repo("a", [branch("feature/x", commit=1, up=False, astray="gone from origin")])])
       s.select(("brick", "/code/a", "branch", "feature/x"))
       said = "\n".join(views.draw(s, w, 39).text())
-      self.assertIn("origin no longer has feature/x", said)
+      self.assertIn("gone from origin", said)
       self.assertNotIn("no upstream", said)
+
+  def test_another_name_there_is_said(self):
+    off = {"refs/remotes/origin/feature/x": ("origin", "", False), "refs/remotes/up/feature/x": ("up", "", True)}
+    for ref, local, words in (("refs/remotes/origin/feature/x", "feature/x", "gone from origin"), ("refs/remotes/origin/feature/x", "mine", "feature/x gone from origin"),
+                              ("refs/remotes/up/feature/x", "feature/x", "moved on up"), ("", "x", "")):
+      self.assertEqual(repos._astray(ref, off, local), words)
+
+  def test_only_what_to_do_has_a_loud_colour(self):
+    s = state([repo("a", [branch("feature/x", commit=1, up=False, astray="gone from origin")])])
+    s.select(("brick", "/code/a", "branch", "feature/x"))
+    rows = views.draw(s, 148, 39).rows
+    top = next(y for y, row in enumerate(rows) if "\u256d\u2500 feature/x " in "".join(cell[0] for cell in row))
+    text = "".join(cell[0] for cell in rows[top + 1])
+    self.assertIn("1 on no remote  gone from origin", text)
+    colours = lambda y: {cell[1] for cell in rows[y] if cell[0].strip()}
+    self.assertEqual((rows[top][4][1], rows[top + 1][text.index("1 on")][1], rows[top + 1][text.index("gone")][1]), ("fg", "red", "fg_mute"))
+    self.assertFalse(any("orange" in colours(y) for y in range(top, len(rows))))
 
   def test_never_for_a_first_try_that_failed(self):
     s = state([repo("a", fetched=None)])
