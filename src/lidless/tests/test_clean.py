@@ -1150,6 +1150,56 @@ class Trees(TreeCase):
     self.assertTrue(clean.remove(self.c.d, [self.item(t)], time.time())[0]["done"])
 
 
+class HeldByAPull(TreeCase):
+  """A detached worktree on a commit of others that a merged pull request holds, though it is not its last one."""
+
+  def setUp(self):
+    super().setUp()
+    c = self.c
+    c.g("checkout", "-qb", "sam", "main~2")
+    c.commit(5, "of Sam", "--author=Sam <sam@example.com>")
+    self.oid = c.commit(33, "changed in review", "--author=Sam <sam@example.com>")
+    c.g("checkout", "-q", "main")
+    self.t = self.add(at="sam")
+
+  def said(self, **k):
+    """What GitHub said last time of the commit the worktree stands on."""
+    p = dict(pull(12, "9" * 40, "main", self.c.rev("main~1"), branch="feature/x"), **k)
+    data = self.merged(name="another", oid="8" * 40)
+    data["branches"], data["commits"] = {}, {self.oid: [p]}
+    r = repos.scan(repos.Found(self.c.d))
+    github._save({r["path"]: {"at": time.time(), "for": github._signature(r), "tips": github._tips(r), "head": "", "stood": {}, "data": data}})
+
+  def why(self):
+    return clean.check(self.c.d, self.item(self.t), time.time())
+
+  def test_it_goes_as_the_page_says(self):
+    self.assertIn("nothing shows that it has landed", self.why()[0])
+    self.said()
+    self.assertEqual(self.why(), ("", True))
+    got, = clean.remove(self.c.d, [self.item(self.t)], time.time())
+    self.assertEqual((got["done"], got["why"], os.path.exists(self.t.d)), (True, "", False))
+    self.c.g("branch", "-D", "sam")
+    self.assertIn(self.oid, self.c.held())
+
+  def test_not_with_a_commit_of_yours(self):
+    self.said()
+    self.c.g("config", "user.email", "sam@example.com")
+    self.assertIn("nothing shows that it has landed", self.why()[0])
+
+  def test_not_while_the_trunk_as_fetched_does_not_have_it(self):
+    for k, why in (({"merge": "1" * 40}, "it was merged in #12, but origin/main does not have it"), ({"merge": ""}, "origin/main does not have it"),
+                   ({"state": "closed"}, "nothing shows"), ({"base": "feature/lower", "merge": "1" * 40}, "nothing shows")):
+      with self.subTest(k):
+        self.said(**k)
+        self.assertIn(why, self.why()[0])
+
+  def test_not_on_a_branch(self):
+    self.said()
+    t = self.add("on", "sam")
+    self.assertIn("nothing shows that it has landed", clean.check(self.c.d, self.item(t), time.time())[0])
+
+
 class TreeRaces(TreeCase):
   """Another session does something between two steps. `_claim` follows the first look, `_act` is git removing."""
 
@@ -1318,6 +1368,15 @@ class TreeRaces(TreeCase):
     self.assertEqual((got["done"], got["undo"], os.path.isdir(t.d + "-new")), (False, "", True), got)
     self.assertIn("it was moved to %s-new" % t.d, got["why"])
 
+  def test_moved_and_written_down_as_a_relative_path(self):
+    """As git may do from 2.48 on."""
+    t = self.add()
+    item, admin = self.item(t), t.g("rev-parse", "--absolute-git-dir")
+    os.rename(t.d, t.d + "-new")
+    self.put(admin, "gitdir", os.path.relpath(t.d + "-new/.git", admin) + "\n")
+    got = clean._removed(item, t.d, admin, 128, "said", "undo")
+    self.assertEqual((got["done"], got["why"].split(",")[0]), (False, "it was moved to %s-new" % t.d))
+
   def test_ctrl_c_while_git_runs(self):
     t = self.add()
     admin, real, seen = t.g("rev-parse", "--absolute-git-dir"), clean._lines, []
@@ -1422,6 +1481,54 @@ class Nested(TreeCase):
     probe.commit(1)
     probe.commit(2)
     self.named_then_goes("2 commits on no remote")
+
+  def test_one_right_in_a_folder_of_which_only_the_content_is_ignored(self):
+    """git names what is in the folder, and the folder itself is dropped as the outer name of that."""
+    self.ignore("data/*")
+    for name, ruin in (("no HEAD", lambda d: os.remove(os.path.join(d, ".git", "HEAD"))),
+                       ("points at nothing", lambda d: (shutil.rmtree(os.path.join(d, ".git")), self.put(d, ".git", "gitdir: /gone\n")))):
+      with self.subTest(name):
+        probe = self.clone("data")
+        probe.commit(1)
+        ruin(probe.d)
+        goes = clean._goes(self.t.d, "", [])
+        self.assertNotIn("data/", goes)
+        self.assertEqual(self.said(*goes), {"data": "cannot be read"})
+        self.stays_for("data", "whether a git repo with work of its own is there cannot be told: ", goes=goes)
+        shutil.rmtree(probe.d)
+    self.c.g("clone", "-q", "--bare", self.c.d, os.path.join(self.t.d, "data"))
+    goes = clean._goes(self.t.d, "", [])
+    self.assertIn("data", self.said(*goes))
+
+  def test_a_bare_repo_in_a_bare_repo(self):
+    self.c.g("init", "-q", "--bare", os.path.join(self.t.d, "tmp/out.git"))
+    self.c.g("clone", "-q", "--bare", self.c.d, os.path.join(self.t.d, "tmp/out.git/in.git"))
+    self.assertEqual(set(self.said()), {"tmp/out.git", "tmp/out.git/in.git"})
+
+  def test_a_remote_whose_folder_is_gone(self):
+    probe = self.clone()
+    for url in ("/gone/away.git", "file:///gone/away.git", "../gone.git"):
+      probe.g("remote", "set-url", "origin", url)
+      self.assertRegex(self.said()["tmp/probe"], "no remote$", url)
+    probe.g("remote", "set-url", "origin", "https://example.com/acme/app.git")
+    self.assertEqual(self.said(), {"tmp/probe": "all of it is on its remote"})
+    up = os.path.join(os.path.realpath(self.top), "a b")
+    self.c.g("clone", "-q", "--bare", self.c.d, up)
+    for host in ("", "localhost"):
+      probe.g("remote", "set-url", "origin", "file://" + host + up.replace(" ", "%20"))
+      self.assertEqual(self.said(), {"tmp/probe": "all of it is on its remote"}, host)
+
+  def test_a_remote_without_an_address(self):
+    probe = self.init()
+    probe.g("config", "remote.origin.fetch", "+refs/pull/*/head:refs/remotes/origin/pr/*")
+    self.assertEqual(self.said(), {"tmp/probe": "no remote"})
+
+  def test_an_ignored_file_made_during_the_last_look_at_the_repos(self):
+    probe = self.clone()
+    self.ignore("tmp/", "*.env")
+    with self.during("_found", lambda: self.put(self.t.d, "late.env"), n=2, after=True):
+      got, = clean.remove(self.c.d, [self.item(self.t, goes=["tmp/"], repos=self.marks())], time.time())
+    self.assertEqual((got["done"], got["why"], os.path.exists(probe.d)), (False, "new since the question: late.env", True))
 
   def test_only_a_stash(self):
     probe = self.clone()
