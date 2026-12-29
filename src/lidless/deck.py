@@ -105,12 +105,18 @@ class Deck:
   """Asks on a thread of its own, one call at a time. Tells `heard` what parse() gave and then, where there are
   repos, `drawn` what parse_faces() gave, or nothing when that call failed: the glyphs known by then still hold."""
 
-  def __init__(self, heard, clock=time.monotonic, drawn=lambda got: None):
+  def __init__(self, heard, clock=time.monotonic, drawn=lambda got: None, answered=lambda: None):
     self.heard, self.clock, self.drawn = heard, clock, drawn
+    self.answered = answered  # for when a first answer has nothing to tell
+    self.first, self.there = {"ls", "faces"}, False  # what was never answered; is there a swarmdeck to wait for
     self.due, self.busy, self.stopped, self.child = 0, False, False, None
     self.paths, self.asked = [], set()  # the repos there are, and those of the last asking
     self.lock = threading.Lock()
     self.starting = threading.Lock()  # a child we do not know of yet could not be killed
+
+  def waiting(self):
+    """Is a first answer still out? A poll that repeats it is waited for by nobody."""
+    return self.there and self.busy and ("ls" in self.first or bool(self.paths) and "faces" in self.first)
 
   def poll(self):
     """Ask when it is time to. Gives the seconds until it is again."""
@@ -132,6 +138,7 @@ class Deck:
       if self.busy or self.stopped:
         return
       self.busy = True
+    self.there = bool(self.first) and bool(shutil.which(command() or ""))
     threading.Thread(target=self._work, daemon=True).start()
 
   def _work(self):
@@ -142,12 +149,16 @@ class Deck:
           paths = self.paths
           self.asked = set(paths)
         got = self.ask_now()
+        self.first.discard("ls")  # before the message, whose frame has no sign
         if not self.stopped:
           self.heard(got)
         if paths:
           got = self.faces_now(paths)
+          self.first.discard("faces")
           if got is not None and not self.stopped:
             self.drawn(got)
+          else:
+            self.answered()
         with self.lock:
           more = self.busy = not (self.stopped or self.asked.issuperset(self.paths))
     finally:

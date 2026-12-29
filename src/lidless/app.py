@@ -16,6 +16,7 @@ import threading
 import time
 
 from . import act, deck, github, glyphs, landed, palette, popup, remotes, report, repos, sweep, term, views
+from .glyphs import spinner
 
 KEYS = "ABCDEFGHIJKLMNOPRSTUVWXYZ"  # without Q, which quits
 # seconds in which a Tab after a click is the other half of a double tap, as a phone sends it, and a click after one that
@@ -86,6 +87,32 @@ def say(text):
     pass
 
 
+def wait_out(worker, words, tier):
+  """Say what is waited for, behind a sign, until the worker is done. It turns on a terminal that has the line on one row:
+  a longer one cannot be written over."""
+  sign = lambda: glyphs.spinner(time.time(), tier)
+  line = "%s %s" % (sign(), words)
+  try:
+    turns = tier == "nerd" and sys.stderr.isatty() and len("lidless: ") + glyphs.cells(line) < shutil.get_terminal_size().columns
+  except (OSError, ValueError):
+    turns = False
+  if not turns:
+    say(line)
+    return worker.join()
+  try:
+    sys.stderr.write("lidless: " + glyphs.clean(line))
+    try:
+      while worker.is_alive():
+        sys.stderr.write("\r\033[%dC%s" % (len("lidless: "), sign()))  # over the sign alone
+        sys.stderr.flush()
+        worker.join(popup.FRAME_S)
+    finally:  # also on a ctrl-c, which ends the wait
+      sys.stderr.write("\n")
+      sys.stderr.flush()
+  except (OSError, ValueError):  # the screen is gone, the work goes on
+    worker.join()
+
+
 class State:
   def __init__(self, conf, tier="auto"):
     self.conf, self.tier, self.g = conf, tier, glyphs.Glyphs("nerd")
@@ -105,10 +132,18 @@ class State:
     self.message = ""
     # the message of a look that runs, which gets a spinner; whether the frame has one, and so has to turn
     self.reading, self.spin = "", False
+    self.sizing = set()  # the repos of this scan whose ignored files are still being weighed
+    # does swarmdeck still owe its first answer; has the footer waited long enough for a sign where a value will stand
+    self.deck, self.late = lambda: False, lambda key: True
     # want: what the footer drawn needs, (key, ts, bases) of `repos.fork`. bases: {key: its answer}, of this scan
     self.want, self.bases = None, {}
     self.box = None  # over the view: a popup.Ask, Busy or Done, which gets every key and click
     self.page = None  # the sweep.Page of the view "clean", also while the help lies over it
+
+  def sign(self, words=""):
+    """The spinner before what is waited for, and the short frames it turns in: never one without the other."""
+    self.spin = True
+    return (spinner(self.now, self.g.tier) + " " + words).rstrip()
 
   def repo_at(self, path):
     return next((r for r in self.repos if r["path"] == path), None)
@@ -212,9 +247,18 @@ class Rest:
       self.key, self.since = key, time.monotonic()
     return bool(key) and not self.busy and key not in known and time.monotonic() - self.since >= REST
 
+  def late(self, key):
+    """What comes within a rest after it was asked for gets no sign, which would only flicker."""
+    return key == self.key and time.monotonic() - self.since >= 2 * REST
+
   def wait(self, known):
-    """Seconds until then, when there is something to ask."""
-    return max(.01, self.since + REST - time.monotonic()) if self.key and not self.busy and self.key not in known else 1e9
+    """Seconds until then, when there is something to ask, or a sign that the answer is still out."""
+    if not self.key or self.key in known:
+      return 1e9
+    waited = time.monotonic() - self.since
+    if not self.busy:
+      return max(.01, REST - waited)
+    return max(.01, 2 * REST - waited) if waited < 2 * REST else 1e9
 
 
 class Answers:
@@ -253,13 +297,15 @@ class App:
     self.s.lazygit = lazygit_command()
     self.agents, self.faces = [], {}  # as swarmdeck last told
     # of no run: a rescan keeps them
-    self.deck = deck.Deck(lambda got: self._post(None, "agents", got), drawn=lambda got: self._post(None, "faces", got))
+    self.deck = deck.Deck(lambda got: self._post(None, "agents", got), drawn=lambda got: self._post(None, "faces", got),
+                          answered=lambda: self.wake())
     self.frame, self.drawn = None, None  # the last one, and its (view, repo)
     self._tap = None  # the last click: (what it pinned or None, when), until a key follows
     self._turned = None  # the last click that changed the view or a box: (where, when), until a key follows
     self._early = float("-inf")  # when a y last answered nothing
     # the look the bases belong to, and the questions about the item in the footer: its base, the files it dropped
     self.looks, self.fork, self.files = 0, Rest(), Rest()
+    self.s.deck, self.s.late = self.deck.waiting, self.fork.late
     # the worktree under the cursor of the page that clears, and the read `y` waits for: [its line, is it still wanted]
     self.on, self.copying = None, None
     # the work after a yes: its job, its thread, what came of each, the words for what runs, and since when the box is there
@@ -271,6 +317,7 @@ class App:
     s = self.s
     self.run_id += 1
     s.busy, s.found, s.partial, s.scanned = True, [], {}, 0  # the total stays until there is a new one
+    s.sizing = set()
     s.asking = self.use_github
     threading.Thread(target=self._work, args=(self.run_id, fresh), daemon=True).start()
 
@@ -289,6 +336,7 @@ class App:
         post("scanned", r)
       both = Answers(rs, self._known(rs) if self.use_github else {}, landed.known(rs))
       asked = [r for r in rs if repos.asked(r)]
+      post("sizing", [r["path"] for r in rs])
       post("done", both.first(), [r["path"] for r in asked if r["path"] not in both.proofs])
       threading.Thread(target=self._prove, args=(run_id, post, both, asked), daemon=True).start()
       if self.use_github:
@@ -433,6 +481,8 @@ class App:
 
   def end(self):
     """For every way out: takes git with it, and gives the log a moment to say what was cut short."""
+    if self.job and not isinstance(self.job, sweep.Job) and self.job.running():  # git takes a moment to go
+      say("%s stopping what runs" % glyphs.spinner(0, "plain"))
     act.end()
     if isinstance(self.job, sweep.Job):
       self.job.stop.set()
@@ -447,8 +497,7 @@ class App:
     self.job.stop.set()
     self.worker.join(AT_ONCE)
     if self.worker.is_alive():
-      say("waiting until %s is done, ctrl-c ends the wait" % (", ".join(self.job.now) or "it"))
-      self.worker.join()
+      wait_out(self.worker, "waiting until %s is done, ctrl-c ends the wait" % (", ".join(self.job.now) or "it"), self.s.g.tier)
     error = ""
     while not self.inbox.empty():
       _, kind, *rest = self.inbox.get()
@@ -596,7 +645,7 @@ class App:
     s.seat = 2 if shutil.which(deck.command() or "") else 0  # only here, or names would move as agents come and go
     deck.assign(s.repos, self.agents, self.faces)
     self.deck.know([r["path"] for r in s.repos])
-    s.bases, self.looks = {}, self.looks + 1
+    s.bases, self.looks, self.fork.key = {}, self.looks + 1, None
     if s.view == "scan":
       s.view = "wall"
     if s.hot and not s.repo_at(s.hot[1]):
@@ -620,7 +669,11 @@ class App:
       s.list(*(views.ident(b) if b else ()))
     s.settle()
 
+  def _sizing(self, paths):
+    self.s.sizing = set(paths)
+
   def _sized(self, path, got):
+    self.s.sizing.discard(path)
     r = self.s.repo_at(path)
     if r:
       r["ignored"] = got
@@ -828,7 +881,7 @@ class App:
     if self.copying:
       s.message = LOOKING
     elif key not in s.page.files:
-      s.message = "still looking at the folder"
+      s.message = views.STILL
     elif not s.page.command(key):
       s.message = s.page.tick(key)
     else:  # what is there may be hours old: only what a new read allows is copied
@@ -1005,10 +1058,10 @@ class App:
     self.boxed = self.boxed or time.monotonic()
     if isinstance(box, popup.Ask):
       box.held = time.monotonic() - self._early < HELD
-      popup.draw_ask(self.frame, box, s.pointed, s.now, s.g.tier)
+      popup.draw_ask(self.frame, box, s.pointed, s.now, s.g.tier, s.sign)
     elif isinstance(box, popup.Busy):
       box.running = self.running()
-      popup.draw_busy(self.frame, box, s.now, s.g.tier)
+      popup.draw_busy(self.frame, box, s.now, s.g.tier, s.sign)
     else:
       popup.draw_done(self.frame, box.title, box.lines, s.pointed, box.more, box.bad, box.after)
 
@@ -1024,15 +1077,10 @@ class App:
       again = min(again, every)
     if isinstance(s.box, popup.Busy):
       return popup.FRAME_S if s.g.tier == "nerd" else 1  # the ring, or which repos it is at
-    if isinstance(s.box, popup.Ask) and not s.box.ready and s.g.tier == "nerd":
-      return popup.FRAME_S  # the spinner where the yes will be
     if isinstance(s.box, popup.Ask) and s.box.held:
       again = min(again, max(.01, self._early + HELD - time.monotonic()))
     again = min(again, self.fork.wait(s.bases), self.files.wait(s.page.files if s.page else ()))
-    if s.spin and s.g.tier == "nerd":
-      again = min(again, popup.FRAME_S)
-    # the loading sign turns on the wall as often as the scan view's eye, and only while it has something to say
-    return .1 if s.g.tier == "nerd" and (views.looking(s) or s.view == "wall" and views.proving(s.repos)) else again
+    return min(again, popup.FRAME_S) if s.spin and s.g.tier == "nerd" else again
 
 
 

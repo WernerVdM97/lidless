@@ -768,7 +768,8 @@ class Landed(unittest.TestCase):
     for at, (s, c) in self.every([branch("x", commit=1, proving=True), branch("main")]):
       s.now += .1
       turned = views.draw(s, at[1], 39)
-      self.assertEqual((turned.rows[1:], turned.hits), (c.rows[1:], c.hits), at)
+      still = lambda c: [[cell[1:] if cell[0] in glyphs.SPIN else cell for cell in row] for row in c.rows[1:]]  # signs turn
+      self.assertEqual((still(turned), turned.hits), (still(c), c.hits), at)
       self.assertEqual(turned.text()[0] != c.text()[0], at[0] == "nerd", at)
       done = views.draw(state([repo("app", [branch("x", commit=1), branch("main")])], at[0]), at[1], 39)
       self.assertEqual(done.hits, c.hits, at)

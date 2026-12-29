@@ -11,7 +11,7 @@ from unittest import mock
 
 from lidless import clean, github, landed, popup, repos, sweep, views
 from lidless.app import HELD, LOOKING, TWICE, UNREAD
-from lidless.glyphs import TIERS, spinner
+from lidless.glyphs import SPIN, TIERS, spinner
 from lidless.views import ago
 
 from . import ROOT, clone, test_app
@@ -734,7 +734,7 @@ class Working(Fake):
       self.app.finish()
     self.assertTrue(self.app.job.stop.is_set())
     self.assertEqual(self.app.worker.join.call_args, mock.call())  # without a limit
-    self.assertEqual(err.getvalue().splitlines()[0], "lidless: waiting until a: x is done, ctrl-c ends the wait")
+    self.assertRegex(err.getvalue().splitlines()[0], "^lidless: [%s] waiting until a: x is done, ctrl-c ends the wait$" % SPIN)
 
   def left(self):
     """What quitting says when the work has come to its end."""
@@ -1003,6 +1003,7 @@ class Worktrees(Fake):
       self.app.draw(100, 36)
       self.later.waiting.pop("_ask_files", lambda: None)()
       self.app.pump()
+      self.app.draw(100, 36)  # the sign goes with the frame that has the answer
       self.assertGreater(self.app.patience(), popup.FRAME_S)
       self.key("end")
       before = self.app.draw(100, 36).text()
@@ -2011,7 +2012,7 @@ class Live(test_app.Live):
   def test_quitting_while_a_hook_refuses(self):
     c, said = self.quits("sleep 1; echo 'not this one' >&2; exit 1")
     self.assertIn("refs/heads/topic", c.refs())
-    self.assertIn("lidless: waiting until app: topic is done, ctrl-c ends the wait", said)
+    self.assertRegex(said, "lidless: [%s] waiting until app: topic is done, ctrl-c ends the wait" % SPIN)
     self.assertRegex(said, "lidless: app: topic stays: .*not this one")
 
   def test_quitting_lets_it_finish(self):

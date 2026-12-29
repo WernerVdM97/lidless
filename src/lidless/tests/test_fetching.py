@@ -198,6 +198,7 @@ class Work(Case):
     self.begin()
     self.assertEqual(self.app.patience(), .1)
     self.run_it("_fetching")
+    self.app.draw(100, 36)  # the sign goes with the frame that has the answer
     self.assertGreater(self.app.patience(), 1)
 
   def test_what_runs_and_how_far(self):

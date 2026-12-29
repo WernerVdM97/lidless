@@ -91,6 +91,10 @@ Some phone clients send a <kbd>Tab</kbd> for a quick double tap. Within 0.4 seco
 
 In an old terminal that reports the mouse without SGR coordinates (mode 1006), clicks and the wheel work up to column and row 223, and hovering does nothing.
 
+## Waiting
+
+Whatever still waits for an answer has a spinner in front of it, and it is gone in the frame that has the answer, or the error. A line that says what it looks at has it from the first frame. Where a value comes later, as how far a branch is behind, or the size of what git ignores, a spinner stands where the value will be; behind and forked wait 0.3 s for it, so that moving through the lines flashes nothing. A footer too low for that line has the spinner at the right of its title. A scan, GitHub, the sizes, the proofs of what has landed, the look of the page that clears and the first answer of `swd` have it beside the `×`. With a Nerd Font it turns, in the plain set it is a `~` that stands still.
+
 ## Fetch all
 
 <kbd>Ctrl</kbd> <kbd>f</kbd> on the wall, on a repo's page and in the help, or the button `fetch all` beside the totals of the wall (above them on a narrow screen), asks whether to fetch every repo that is listed. The question says how many that are and what is left out: submodules, mirrors, repos without a remote and those that could not be read. Only <kbd>y</kbd> or a click on `(y)es` fetches. While lidless still looks at what to ask, a muted `(y)es` with a spinner stands in its place and does nothing; the box has its full size from the start, so that nothing moves when the question is there. The question before [clearing](#clear) is the same. lidless never fetches by itself, there is no setting for it, and `ls` and `check` never do.
@@ -123,7 +127,7 @@ What the remotes said then counts from there on, also for `ls` and `check` and w
 - The footer names the files that the branch added and dropped again and that no trunk ever had. No proof tells of those, and they go with the branch. The question names them again, and what rests on the weaker proof by the look right before it, whatever the line said. The box keeps its place while each item is looked at once more, and what it has to say comes into the rows kept for it; more than fits there is counted as `+2 more not shown`, but what goes for good is always named. Only <kbd>y</kbd> or a click on `(y)es` removes, and a <kbd>y</kbd> held down since before the question does not count: the box says `let go of y first`.
 - Each item is checked again right before it goes. One that has moved, is checked out or is needed by a rebase, a worktree or another branch stays, as does one whose proof has become weaker than the question said, and its line says why. In a repo where no fetch of the last 24 hours saw the trunk as it is here, nothing can go: its title says `fetch first`, and <kbd>Ctrl</kbd> <kbd>f</kbd> does that. After a push of your own the trunk you pushed needs a new fetch as well: what is only in there stays until then, and its line says so.
 - Never removed: worktrees (see below), branches with a checkout, trunks, new branches, anything with work that is not on the remote's trunk, and anything on the remote. Your files are not touched.
-- While it works, <kbd>Esc</kbd> stops after the item it is at. Quitting waits for that item too: when that takes a moment, a line on the normal screen says so, and <kbd>Ctrl</kbd> <kbd>c</kbd> ends the wait. After it lidless prints what stayed and why, and any command that is left to you.
+- While it works, <kbd>Esc</kbd> stops after the item it is at. Quitting waits for that item too: when that takes a moment, a line on the normal screen says so, behind the same spinner, and <kbd>Ctrl</kbd> <kbd>c</kbd> ends the wait. After it lidless prints what stayed and why, and any command that is left to you.
 - It works without `gh` and with `--no-github`, by what git can prove. `ls` and `check` never remove anything.
 
 ### Worktrees
