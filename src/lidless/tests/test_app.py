@@ -92,10 +92,12 @@ class Looking(Case):
     return [line[:] for line in self.app.draw(w, 36).text()]
 
   def signs(self, view):
-    """The sign, or " ". The rest of the frame is as it was, but for what the wall's bar says before the cross."""
+    """The sign, or " ". The rest of the frame is as it was, but for what the wall's bar says before the cross, and for
+    the key that starts a scan, whose place is blank while one runs."""
     self.at(view)
-    now = self.frame()
-    self.assertEqual(now[1:], self.was[view][1:])
+    now, hint = self.frame(), "^r reload"
+    self.assertIn(hint, self.was[view][-2])
+    self.assertEqual(now[1:], [line.replace(hint, " " * len(hint)) if self.s.busy else line for line in self.was[view][1:]])
     top, sign = now[0][:97], now[0][97]
     if view == "wall" and (self.s.busy or self.s.asking):
       self.assertEqual((sign, self.s.total), (" ", 2))  # the total of the last look, until this one has its own
@@ -839,6 +841,7 @@ class Live(World):
   def spawn(self, *args, rows=30, cols=100, under=(), **env):
     pid, fd = pty.fork()
     if not pid:
+      signal.signal(signal.SIGINT, signal.SIG_DFL)  # a suite that runs as a background job has it ignored
       os.execve(sys.executable, [sys.executable, *under, BIN] + list(args), dict(os.environ, TERM="xterm-256color", **env))
     fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
     os.kill(pid, signal.SIGWINCH)

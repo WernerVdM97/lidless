@@ -180,6 +180,10 @@ class Deck:
   def ask_now(self):
     return self._call(["ls", "--json"], parse, [])
 
+  def who(self):
+    """As `ask_now`, but None when there is an swd that does not answer, which is not the same as nobody."""
+    return self._call(["ls", "--json"], parse, None) if shutil.which(command() or "") else []
+
   def faces_now(self, paths):
     return self._call(["faces", "--json", *paths], lambda text: parse_faces(text, paths), None)
 

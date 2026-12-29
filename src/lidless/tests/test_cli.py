@@ -258,6 +258,14 @@ class Waiting(Case):
     p = subprocess.run([sys.executable, BIN, "check", "--no-github", self.at], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
     self.assertEqual(p.stderr, b"")
 
+  def test_no_line_is_even_begun_for_a_pipe(self):
+    r, w = os.pipe()
+    with os.fdopen(r), os.fdopen(w, "w") as pipe, mock.patch.object(sys, "stderr", pipe), mock.patch.dict(os.environ, TERM="xterm"), \
+         mock.patch.object(cli.threading, "Thread") as thread:
+      with cli.waiting("looking", "plain"):
+        pass
+    self.assertFalse(thread.called)
+
   def test_it_goes_with_an_error_too(self):
     code, out, err = self.on_a_terminal("check", "--no-github", self.at, slow=0)
     self.assertEqual((code, out, err), (2, "", "lidless: no git repos in %s\r\n" % self.at))

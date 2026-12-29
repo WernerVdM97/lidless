@@ -9,7 +9,7 @@ from unittest import mock
 from lidless import popup
 from lidless.glyphs import SPIN, TIERS
 
-from .fake import branch, repo
+from .fake import branch, repo, tree
 from .test_sweep import A, B, C, Fake, trees
 
 SIZES = ((148, 39), (50, 23))
@@ -258,6 +258,36 @@ class Values(Case):
     self.key("?")
     self.run_it("_ask_copy")
     self.answered("all")
+
+
+  def test_no_sign_before_words_that_wait_for_nothing(self):
+    self.open(trees(tree("other", main=False)))
+    self.key("end")
+    self.app.files.since -= 1
+    self.app.draw(100, 36)
+    self.run_it("_ask_files")
+    self.key("y")
+    self.s.message = "it is the main checkout"
+    for tier, w, h, lines in self.frames():
+      self.assertIn(" it is the main checkout ", lines[-1])
+      self.assertFalse(self.signed(lines[-1:], tier, "all", ""), lines[-1])
+    self.key("esc")  # off the page, where nobody waits for that look
+    self.assertEqual(self.s.view, "wall")
+    self.answered("foot")
+    self.assertNotIn("looking at the folder", self.said())
+
+  def test_a_scan_that_takes_the_page_away_ends_the_wait_on_it(self):
+    self.load(trees(), repo("b", path="/code/b"))
+    self.s.zoom("/code/a")
+    self.key("ctrl-x")
+    self.look()
+    self.settle()
+    self.s.page.at = next(k for k in self.s.page.keys if k[1] == "tree")
+    self.settle()
+    self.key("y")
+    self.assertTrue(self.s.reading)
+    self.load(repo("b", path="/code/b"))
+    self.assertEqual((self.s.view, self.s.reading), ("wall", ""))
 
 
 class Page(Case):

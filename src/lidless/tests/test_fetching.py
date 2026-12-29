@@ -60,6 +60,13 @@ class Case(test_app.Case):
     x, y = self.where(*act)
     return self.app.handle(("click", x, y))
 
+  def yes(self):
+    """A y once the question has been there long enough to be read."""
+    self.app.draw(100, 36)
+    self.app.boxed -= UNREAD
+    self.app.handle(("key", "y"))
+    self.app.draw(100, 36)
+
 
 class Question(Case):
   def test_from_every_view_and_by_the_button(self):
@@ -83,7 +90,7 @@ class Question(Case):
     for event in (("key", "x"), ("key", "ctrl-g"), ("wheel", 1), ("hover", 3, 6)):
       self.assertTrue(self.app.handle(event))
       self.assertIsInstance(self.s.box, popup.Ask, event)
-    self.key("y")
+    self.yes()
     self.assertEqual((list(self.later.waiting), self.asked), (["_fetching"], []))
 
   def test_no_yes_while_the_plan_is_made(self):
@@ -93,6 +100,15 @@ class Question(Case):
     self.app.handle(("key", "n"))
     self.run_it("_plan")
     self.assertIsNone(self.s.box)  # the answer to a question that is gone opens nothing
+
+  def test_no_yes_before_it_can_be_read(self):
+    for ev in (("key", "y"), None):
+      self.ask()
+      self.app.handle(ev or ("click",) + self.where("yes"))
+      self.assertIsInstance(self.s.box, popup.Ask)
+      self.assertEqual(self.later.waiting, {})
+      self.assertIn("too early: click again" if not ev else "let go of y first", self.said())
+      self.key("n")
 
   def test_a_yes_before_it_was_drawn_is_none(self):
     self.app.handle(("key", "ctrl-f"))
@@ -110,7 +126,7 @@ class Question(Case):
     self.assertIn("backup of e is set to be skipped", said)
     self.assertIn("Your branches and files stay as they are.", said)
     self.assertIn("--force-with-lease no longer protects", said)
-    self.app.handle(("key", "y"))
+    self.yes()
     self.run_it("_fetching")
     self.assertEqual(sorted(self.asked[0]), ["a", "e", "f"])
 
@@ -129,7 +145,7 @@ class Question(Case):
   def test_ctrl_c_quits_from_every_box(self):
     self.ask()
     self.assertFalse(self.app.handle(("key", "ctrl-c")))
-    self.key("y")
+    self.yes()
     self.assertFalse(self.app.handle(("key", "ctrl-c")))
     self.run_it("_fetching")
     self.assertFalse(self.app.handle(("key", "ctrl-c")))
@@ -171,6 +187,7 @@ class Question(Case):
   def test_nor_does_one_on_yes_stop_it(self):
     self.ask()
     x, y = self.where("yes")
+    self.app.boxed -= UNREAD
     self.app.handle(("click", x, y))
     self.said()
     with mock.patch.object(self.app.frame, "at", lambda *at: ("stop",)):
@@ -190,7 +207,7 @@ class Question(Case):
 class Work(Case):
   def begin(self):
     self.ask()
-    self.app.handle(("key", "y"))
+    self.yes()
     self.app.draw(100, 36)
 
   def test_the_ring_only_while_it_is_shown(self):
@@ -270,7 +287,7 @@ class Results(Case):
   def results(self, *answers):
     self.fetch = lambda rs, tell, job: [tell(a) for a in answers]
     self.ask()
-    self.app.handle(("key", "y"))
+    self.yes()
     self.run_it("_fetching")
     return self.said()
 
@@ -397,6 +414,7 @@ class Live(test_app.Live):
     self.read(r"Fetch 1 repo\?")
     self.read(r"\(y\)es")
     self.assertIn("feature/x", self.git("app", "branch", "-r"))
+    time.sleep(UNREAD + .1)
     os.write(self.fd, b"y")
     self.read("1 fetched")
     self.read("its last commit was")
@@ -424,6 +442,7 @@ class Live(test_app.Live):
     self.read("safe")
     os.write(self.fd, b"\x06")
     self.read(r"Fetch 1 repo\?[\s\S]*\(y\)es")  # "(y)es" stands there before the question does
+    time.sleep(UNREAD + .1)
     os.write(self.fd, b"y")
     until = time.time() + 20
     while time.time() < until and not (os.path.exists(pid) and os.path.getsize(pid)):
@@ -485,6 +504,7 @@ class Live(test_app.Live):
     seen = len(self.out)
     os.write(self.fd, b"\x06")
     self.read(r"(?s)0 fetched.*Fetch 1 repo\?.*\(y\)es")  # the question, not the box that waits for it
+    time.sleep(UNREAD + .1)
     os.write(self.fd, b"y")
     self.read("1 fetched")
     self.assertGreater(len(self.out), seen)

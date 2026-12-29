@@ -28,14 +28,16 @@ CLOSE = ("close", "ok", "fg", "surface_2", "surface_3")
 class Ask:
   """must: how many of the notes, the first ones, have to be read before a yes: without room for them there is none.
   grow: how many of the first name a loss, the box grows for them while the window has room.
-  rows: the lines of notes a box that is not ready keeps free for those of the question to come."""
-  def __init__(self, title, question, notes, action, ready=True, must=0, rows=0, grow=0):
+  shorter: the same with fewer names, [(notes, must, grow)], for a window that is too low for what has to be read.
+  rows: the lines of notes a box that is not ready keeps free for those of the question to come. more: how many may come
+  beyond these, for which it stands as much lower as the window allows."""
+  def __init__(self, title, question, notes, action, ready=True, must=0, rows=0, grow=0, more=0, shorter=()):
     self.title, self.question, self.notes, self.action = title, question, list(notes), action
     self.ready = ready  # else it is still being worked out what to ask, and there is no yes
-    self.rows, self.after = rows, None  # after: the waiting box this one takes the place of
+    self.rows, self.more, self.after = rows, more, None  # after: the waiting box this one takes the place of
     self.waiting = None  # (x0, y0, x1, y1) of the yes that is not one yet, as last drawn
-    self.must, self.held = must, False  # held: a y was swallowed just now
-    self.grow = max(grow, must)
+    self.must, self.held, self.hasty = must, False, False  # was a y, or a click on the yes, swallowed just now
+    self.grow, self.shorter = max(grow, must), list(shorter)
     self.box, self.tiles = None, {}  # (x0, y0, x1, y1) as last drawn
 
 
@@ -68,7 +70,8 @@ def _kept(c, box):
   asked = min(len(_wrap(box.question, n)), free)
   area = min(max(box.rows, sum(len(_wrap(t, n)) for t in box.notes)), free - asked)
   h = asked + area + (3 if area else 2) * tall + th + 2 + tall
-  return asked, area, max(0, c.h - min(h, c.h)) // 2, min(h, c.h)
+  above = max(0, c.h - h)
+  return asked, area, max(above // 2, min(box.more, above)), min(h, c.h)
 
 
 def _frame(c, w, h, edge, title="", y=None):
@@ -176,15 +179,20 @@ def draw_ask(c, ask, pointed=None, now=0, tier=None, sign=None):
   left = max(0, free - len(question))
   asked, area, top, kept = _kept(c, first) if steady else (0, 0, 0, 0)
   taken = lambda k: len(sum(notes[:k], [])) + (len(notes) > k)  # the lines that the first k take
-  warn = len(sum(notes[:ask.must], []))  # the lines in the warning colour
-  if taken(ask.must) > left and ask.must:
+  must, grow = ask.must, ask.grow
+  for fewer, *counts in ask.shorter if ask.ready else ():
+    if taken(must) <= left:
+      break
+    notes, (must, grow) = [_wrap(t, n) for t in fewer], counts
+  warn = len(sum(notes[:must], []))  # the lines in the warning colour
+  if taken(must) > left and must:
     seen, notes = False, [_wrap(t, n) for t in SMALL]
     while len(sum(notes, [])) > left:
       notes.pop()
     notes = sum(notes, [])
     warn = len(notes)
   else:
-    fit = min(left, max(area, taken(ask.grow) if ask.grow else 0)) if steady else left
+    fit = min(left, max(area, taken(grow) if grow else 0)) if steady else left
     notes = _fit(notes, fit) if seen else []
   # a line of the waiting question stays blank, unless what has to be read needs its room
   question += [""] * (min(asked, free - len(notes)) - len(question))
@@ -214,8 +222,8 @@ def draw_ask(c, ask, pointed=None, now=0, tier=None, sign=None):
           ask.tiles["yes"] = _tile(c, tx, ty, tw, th, tile, pointed)
         else:
           ask.waiting = _skeleton(c, tx, ty, tw, th, tile[1], sign())
-  if ask.held and ("yes" in ask.tiles or not ask.ready):  # on the frame, where it moves nothing
-    c.put(y + h - 1, x + 2, cut(" let go of y first ", w - 4), "orange", bold=True)
+  if (ask.held or ask.hasty) and ("yes" in ask.tiles or not ask.ready):  # on the frame, where it moves nothing
+    c.put(y + h - 1, x + 2, cut(" let go of y first " if ask.held else " too early: click again ", w - 4), "orange", bold=True)
 
 
 def _inside(rect, x, y):
@@ -235,6 +243,13 @@ def answer(ask, event):
   if _inside(ask.tiles.get("yes"), x, y):
     return True
   return False if _inside(ask.tiles.get("no"), x, y) or not _inside(ask.box, x, y) else None
+
+
+def means_yes(ask, event):
+  """"y" or "click" for what is a yes, or would be one if there were a yes by now, else ""."""
+  if event[0] == "key":
+    return "y" if event[1] in ("y", "Y") else ""
+  return "click" if event[0] == "click" and any(_inside(at, *event[1:3]) for at in (ask.tiles.get("yes"), ask.waiting)) else ""
 
 
 # at work -----------------------------------------------------------------

@@ -12,7 +12,7 @@ import unittest
 from unittest import mock
 
 from lidless import cli, config, deck, views
-from lidless.app import App
+from lidless.app import App, run
 from lidless.glyphs import TIERS
 
 from . import ROOT
@@ -133,6 +133,50 @@ class Ask(Folder):
       with mock.patch.dict(os.environ, LIDLESS_SWD=""), mock.patch("shutil.which", return_value=None):
         self.assertEqual(deck.Deck(None).ask_now(), [])
     self.assertEqual(err.getvalue(), "")
+
+  def test_no_answer_is_not_nobody(self):
+    good = agents(agent("/nowhere"))
+    silent = {"status": dict(said=good, code=1), "broken": dict(said="{"), "empty": dict(said=""), "list": dict(said="[]"),
+              "no version": dict(said={"agents": []}), "no agents": dict(said={"version": 1})}
+    for name, case in silent.items():
+      self.use(**case)
+      self.assertIsNone(deck.Deck(None).who(), name)
+    self.use("", then="exec sleep 60")
+    with mock.patch.object(deck, "LIMIT_S", .1):
+      self.assertIsNone(deck.Deck(None).who())
+    for said, want in ((agents(), []), (agents(agent("/nowhere"), version=2), []), (good, ["/nowhere"])):
+      self.use(said)
+      self.assertEqual([d for d, _ in deck.Deck(None).who()], want)
+    for command in ("/nowhere/swd", ""):
+      with mock.patch.dict(os.environ, LIDLESS_SWD=command, PATH="/nowhere"):
+        self.assertEqual(deck.Deck(None).who(), [], command)
+
+  def test_what_asks_beside_it_ends_with_lidless(self):
+    pids = os.path.join(self.top, "pids")
+    self.use("", then="echo $$ >>'%s'\nexec sleep 60" % pids)
+    app = App(["/nowhere"], config.Settings(), "nerd", False)
+    lines = lambda: self.calls(pids)
+    got = []
+    threads = [threading.Thread(target=lambda: got.append(app._who()), daemon=True) for _ in range(2)]
+    for t in threads:
+      t.start()
+    until(lambda: len(lines()) == 2)
+    app.hush()
+    for t in threads:
+      t.join(10)
+    self.assertEqual(got, [None, None])
+    for pid in lines():
+      until(lambda: gone(int(pid)))
+    self.assertIsNone(app._who())  # and none is started after that
+    self.assertEqual(len(lines()), 2)
+    self.assertEqual(app.askers, set())
+
+  def test_every_way_out_ends_what_asks(self):
+    for loop in (mock.Mock(return_value=0), mock.Mock(side_effect=KeyboardInterrupt)):
+      app = mock.Mock()
+      with mock.patch("lidless.app._loop", loop), contextlib.suppress(KeyboardInterrupt):
+        run(app)
+      app.hush.assert_called_once_with()
 
   def test_without_a_setting_it_is_swd_on_the_path(self):
     with mock.patch.dict(os.environ, LIDLESS_SWD=""), mock.patch("shutil.which", return_value="/bin/swd") as which:

@@ -17,32 +17,22 @@ import time
 
 from . import act, deck, github, glyphs, landed, palette, popup, remotes, report, repos, sweep, term, views
 from .glyphs import spinner
+from .views import LOOKING, checkout
 
 KEYS = "ABCDEFGHIJKLMNOPRSTUVWXYZ"  # without Q, which quits
 # seconds in which a Tab after a click is the other half of a double tap, as a phone sends it, and a click after one that
 # changed the view the other half of a double click
 TWICE = .4
-HELD = 1  # a y this soon after one that answered nothing is the same key still held down
+HELD = 1  # a y this soon after one that answered nothing is the same key still held down, and a click no more than a double one
 AT_ONCE = .3  # seconds that quitting may wait for an item without a word
-UNREAD = .5  # seconds in which results that have just come up close on nothing: the key was meant for what was there before
+# seconds in which results that have just come up close on nothing, and a question has no yes: the key was meant for what
+# was there before
+UNREAD = .5
 REST = .15  # seconds a selection has to hold still before git is asked about it
-LOOKING = "looking at the folder once more"
 
 
 def lazygit_command():
   return os.environ.get("LIDLESS_LAZYGIT") or shutil.which("lazygit")
-
-
-def checkout(r, b):
-  """The folder lazygit opens in: the item's own checkout, else the main one, "" without any."""
-  trees = [t["path"] for t in r["trees"] if t["path"]]
-  own = b and (b.get("tree") or b.get("path"))
-  if own in trees:
-    return own
-  # a repo that could not be read may list none, and is the one most worth a look
-  if r["path"] in trees or not trees and r["error"] and os.path.exists(os.path.join(r["path"], ".git")):
-    return r["path"]
-  return next((p for p in trees if os.path.basename(p) == "base"), trees[0] if trees else "")
 
 
 def web_page(r, b):
@@ -302,7 +292,8 @@ class App:
     self.frame, self.drawn = None, None  # the last one, and its (view, repo)
     self._tap = None  # the last click: (what it pinned or None, when), until a key follows
     self._turned = None  # the last click that changed the view or a box: (where, when), until a key follows
-    self._early = float("-inf")  # when a y last answered nothing
+    self._early = self._hasty = float("-inf")  # when a y last answered nothing, and when a click on the yes did
+    self.askers, self.over = set(), False  # what waits for an answer of swarmdeck beside `deck`; has lidless ended
     # the look the bases belong to, and the questions about the item in the footer: its base, the files it dropped
     self.looks, self.fork, self.files = 0, Rest(), Rest()
     self.s.deck, self.s.late = self.deck.waiting, self.fork.late
@@ -495,9 +486,15 @@ class App:
     if not isinstance(self.job, sweep.Job):
       return
     self.job.stop.set()
-    self.worker.join(AT_ONCE)
-    if self.worker.is_alive():
-      wait_out(self.worker, "waiting until %s is done, ctrl-c ends the wait" % (", ".join(self.job.now) or "it"), self.s.g.tier)
+    try:
+      self.worker.join(AT_ONCE)
+      if self.worker.is_alive():
+        wait_out(self.worker, "waiting until %s is done, ctrl-c ends the wait" % (", ".join(self.job.now) or "it"), self.s.g.tier)
+    except KeyboardInterrupt:
+      if self.worker.is_alive():
+        for line in sweep.left_alone(self.job):
+          say(line)
+      raise
     error = ""
     while not self.inbox.empty():
       _, kind, *rest = self.inbox.get()
@@ -540,9 +537,26 @@ class App:
     if looks == self.looks and self.s.page:
       self.s.page.read(key, files, self.s.repos)
 
-  def _used(self, folder):
-    """Who is in a folder by now. Asks swarmdeck, so never on the drawing thread."""
-    return sweep.in_use(folder, self.agents + deck.Deck(None).ask_now())
+  def _who(self):
+    """The agents swarmdeck names by now, None when it is there but does not answer. Never on the drawing thread."""
+    asker = deck.Deck(None)
+    self.askers.add(asker)  # before the look at `over`, so that `hush` or this one stops it
+    if self.over:
+      asker.stop()
+    try:
+      return asker.who()
+    finally:
+      self.askers.discard(asker)
+
+  def hush(self):
+    """lidless ends, and every swd that it has asked with it."""
+    self.over = True
+    for asker in [self.deck] + list(self.askers):
+      asker.stop()
+
+  def _used(self, folder, agents):
+    """Why a folder is in use. agents: what `_who` gave."""
+    return sweep.in_use(folder, self.agents + (agents or [])) or (sweep.MUTE if agents is None else "")
 
   def ask_clean(self):
     """The question about what is ticked. Each is looked at once more before it is named, and until then there is no yes."""
@@ -551,20 +565,29 @@ class App:
     if not lines:
       s.message = "nothing is ticked"
       return
-    box = popup.Ask("clear", sweep.ask(lines), ["looking once more whether it may go"], None, ready=False, rows=sweep.rows(lines, page.files, self._room()))
+    room = self._room()
+    box = popup.Ask("clear", sweep.ask(lines), ["looking once more whether it may go"], None, ready=False,
+                    rows=sweep.rows(lines, page.files, room), more=sweep.MORE * sweep.unread(lines, page.files))
     self._show(box)
-    args = box, page, lines, dict(page.files), sweep.near(s.repos), set(page.again)
+    args = box, page, lines, dict(page.files), room, sweep.near(s.repos), set(page.again)
     threading.Thread(target=self._judge, args=args, daemon=True).start()
 
-  def _judge(self, box, page, lines, files, near=(), again=()):
+  def _judge(self, box, page, lines, files, room, near=(), again=()):
+    off = lambda: self.s.box is not box  # a no: what is not begun yet nobody waits for
     try:
+      if off():
+        return
       olds = sweep.again([line for line in lines if "entry" in line])
       items = [line for line in lines if "item" in line]
+      agents = self._who() if any(line["item"]["kind"] == "tree" for line in items) else []  # one answer for all of them
+      used = lambda folder: self._used(folder, agents)
       until = time.monotonic() + sweep.LOOK_S  # one that stayed gets its time, or the same repo is missed again
-      judge = lambda line: sweep.judge(line, files.get(line["key"]), near, self._used, float("inf") if line["key"] in again else until)
+      judge = lambda line: off() or sweep.judge(line, files.get(line["key"]), near, used, float("inf") if line["key"] in again else until)
       done = dict(repos.each(lambda i: judge(items[i]), range(len(items)), 4))
+      if off():
+        return
       got = [(line, done[i]) for i, line in enumerate(items)]
-      self._post(None, "judged", box, page, got, sweep.question(got, olds, self._clean))
+      self._post(None, "judged", box, page, got, sweep.question(got, olds, self._clean, room))
     except Exception as e:
       self._post(None, "judged", box, page, [], popup.Done("nothing was removed", ["%s: %s" % (type(e).__name__, e)]))
 
@@ -580,7 +603,7 @@ class App:
   def _cleaning(self, job, todo, near=()):
     error, trash = "", {}
     try:
-      sweep.work(todo, job, lambda *one: self._post(None, "told", one, not one[2]["done"]), near, self._used)
+      sweep.work(todo, job, lambda *one: self._post(None, "told", one, not one[2]["done"]), near, lambda folder: self._used(folder, self._who()))
       for path, name in {line["key"][0]: line["at"] for _, line in todo}.items():
         try:
           trash[path] = sweep.removed(path, name)
@@ -662,7 +685,7 @@ class App:
       s.view = "wall" if s.view == "tree" else s.view
     if s.page:
       if not s.repos or s.page.only and not s.repo_at(s.page.only):
-        s.view, s.under, s.page = "wall" if s.view == "clean" else s.view, "wall", None
+        s.view, s.under, s.page, s.reading = "wall" if s.view == "clean" else s.view, "wall", None, ""
       else:
         s.page.scanned(s.repos)
     self._relist()
@@ -788,9 +811,12 @@ class App:
         return True  # the other half of a double tap
       self._turned = None
     if isinstance(box, popup.Ask):
-      said = popup.answer(box, ev)
-      if ev in (("key", "y"), ("key", "Y")) and (not said or time.monotonic() - self._early < HELD):
-        self._early, said = time.monotonic(), None  # held down since before there was a question
+      said, means = popup.answer(box, ev), popup.means_yes(box, ev)
+      early = means and (not said or not self.boxed or now - self.boxed < UNREAD)  # nobody can have read the question
+      if means == "y" and (early or now - self._early < HELD):
+        self._early, said = now, None  # held down since before there was a question
+      elif means == "click" and (early or now - self._hasty < HELD):
+        self._hasty, said = now, None
       if said:
         box.action()
       elif said is False:
@@ -859,6 +885,7 @@ class App:
     s = self.s
     s.view, s.page = s.page.under if s.view == "clean" and (s.page.under != "tree" or s.open) else "wall", None
     s.pin = s.hover = None
+    s.reading = ""  # what that look finds is of no use any more
 
   def _open(self, act):
     """What a second click does: from the wall the repo's page, there the web page of that very line."""
@@ -1067,7 +1094,8 @@ class App:
     s = self.s
     self.boxed = self.boxed or time.monotonic()
     if isinstance(box, popup.Ask):
-      box.held = time.monotonic() - self._early < HELD
+      hot = time.monotonic() - max(self._early, self._hasty) < HELD
+      box.held, box.hasty = hot and self._early >= self._hasty, hot and self._hasty > self._early
       popup.draw_ask(self.frame, box, s.pointed, s.now, s.g.tier, s.sign)
     elif isinstance(box, popup.Busy):
       box.running = self.running()
@@ -1087,8 +1115,8 @@ class App:
       again = min(again, every)
     if isinstance(s.box, popup.Busy):
       return popup.FRAME_S if s.g.tier == "nerd" else 1  # the ring, or which repos it is at
-    if isinstance(s.box, popup.Ask) and s.box.held:
-      again = min(again, max(.01, self._early + HELD - time.monotonic()))
+    if isinstance(s.box, popup.Ask):
+      again = min([again] + [max(.01, at + HELD - time.monotonic()) for at, on in ((self._early, s.box.held), (self._hasty, s.box.hasty)) if on])
     again = min(again, self.fork.wait(s.bases), self.files.wait(s.page.files if s.page else ()))
     return min(again, popup.FRAME_S) if s.spin and s.g.tier == "nerd" else again
 
@@ -1108,7 +1136,7 @@ def run(app):
     try:
       app.end()
     finally:
-      app.deck.stop()
+      app.hush()
 
 
 def _loop(app):

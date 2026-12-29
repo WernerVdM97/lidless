@@ -22,6 +22,7 @@ DAY = 86400
 HEAVY = 500 << 20
 PATH = 16  # as few cells of a path as are worth showing in the footer
 STILL = "still looking at the folder"  # said to a y, and gone with the answer
+LOOKING = "looking at the folder once more"  # for the command that a y copies
 # the words of github.py's digest: (word, glyph, colour). Checks worst first
 CHECKS = {"failed": ("failed", "bad", "red"), "needs": ("needs you", "needs", "orange"), "running": ("running", "running", "yellow"),
           "waiting": ("waiting", "waiting", "yellow"), "passed": ("passed", "ok", "green"), "skipped": ("skipped", "skipped", "fg_mute")}
@@ -376,10 +377,12 @@ def buttons(s, c, act):
     before = s.g["tree"] + " "
   at, left = home(at), c.w - 2 - x
   hints = _hints(s, act)
-  mine, used = _take([h for h in hints if h[3] is None], left, 0)
+  moment = [h for h in hints if h[3] is None]
+  mine, used = _take(moment, left, 0)
   path = cells(before) + min(PATH, cells(at))
   path = path if used + path <= left else 0
-  general, more = _take(sorted((h for h in hints if h[3] is not None), key=lambda h: h[3]), left - used, path)
+  general = [h for h in hints if h[3] is not None] if mine == moment else []  # the first to give way
+  general, more = _take(sorted(general, key=lambda h: h[3]), left - used, path)
   used += more
   if path:
     c.put(y, c.put(y, x, before, "fg_mute"), tail(at, left - used - cells(before)), "fg_mute", italic=True)
@@ -387,7 +390,10 @@ def buttons(s, c, act):
     return
   x = c.w - used
   for name, shown, word, _ in (h for h in hints if h in mine + general):
-    live = name != "y" or s.page.command(act[1:])  # else its place, while the folder is read
+    if name == "ctrl-r" and s.busy:  # a scan runs: its place alone, or the others would move
+      x += cells(shown) + cells(word) + 2
+      continue
+    live = name != "y" or s.page.command(act[1:]) and not s.reading  # else its place, while the folder is read
     on = s.pointed == ("key", name)
     k = dict(bg="surface_3" if on else None, act=("key", name) if live else None)
     x = c.put(y, x, shown, "fg" if live else "fg_mute", bold=bool(live), **k)
@@ -411,11 +417,11 @@ def footer(s, c, h, act, title, colour, lines):
       if x < c.w - 4 and text:
         gap = style.pop("gap", 2)
         x = c.put(y + r, x, cut(text, c.w - 2 - x), **style) + gap
-  hint = s.message or "? help"
   if s.message == STILL and s.view != "clean":  # its page is gone, and no answer will come
     s.message = ""
-  if s.reading or s.message == STILL:  # also once another key has cleared the message
-    hint = s.sign(s.message or s.reading)
+  hint = s.message or s.reading or "? help"  # the look goes on once another key has cleared its message
+  if hint in (STILL, LOOKING):  # no other message waits for anything
+    hint = s.sign(hint)
   quiet = not (s.message or s.reading)
   c.right(c.h - 1, c.w - 2, " %s " % cut(hint, c.w - 6), fg="fg_mute" if quiet else "fg", act=("help",) if quiet else None)
 
@@ -1158,6 +1164,23 @@ KEYMAP = (("a-z enter", "open that repo", "wall"),
           ("down up j k pgup pgdn home end g G wheel", "scroll; others close", "help"))
 
 
+def checkout(r, b):
+  """The folder lazygit opens in: the item's own checkout, else the main one, "" without any."""
+  trees = [t["path"] for t in r["trees"] if t["path"]]
+  own = b and (b.get("tree") or b.get("path"))
+  if own in trees:
+    return own
+  # a repo that could not be read may list none, and is the one most worth a look
+  if r["path"] in trees or not trees and r["error"] and os.path.exists(os.path.join(r["path"], ".git")):
+    return r["path"]
+  return next((p for p in trees if os.path.basename(p) == "base"), trees[0] if trees else "")
+
+
+def _lazygit_word(s, key):
+  found = s.view in ("wall", "tree") and s.lazygit and s.shows() and s.find(s.shows())
+  return " lazygit" if found and checkout(*found) else ""
+
+
 def _to_clear(s):
   """Is there anything for the page that ctrl-x opens here, to clear or in its trash?"""
   rs = [s.repo_at(s.open)] if s.view == "tree" else s.repos
@@ -1188,10 +1211,10 @@ def _fetch_word(s, key):
 HINTS = (("space", "space", None, _tick_word),
          ("a", "a", None, _all_word),
          ("enter", "enter", None, _remove_word),
-         ("u", "u", None, lambda s, key: " put back" if key and key[1] == "trash" else ""),
+         ("u", "u", None, lambda s, key: " put back" if key and key[1] == "trash" and not s.page.is_back(s, key) else ""),
          ("y", "y", None, lambda s, key: " copy command" if key and key[1] == "tree" and (s.page.command(key) or s.page.coming(key)) else ""),
          ("ctrl-x", "^x", 0, lambda s, key: " clear" if s.view in ("wall", "tree") and _to_clear(s) else ""),
-         ("ctrl-g", "^g", 3, lambda s, key: " lazygit" if s.view in ("wall", "tree") and s.lazygit else ""),
+         ("ctrl-g", "^g", 3, _lazygit_word),
          ("ctrl-f", "^f", 1, _fetch_word),
          ("ctrl-r", "^r", 2, lambda s, key: " reload" if s.view in ("wall", "tree", "clean") else ""))
 WHERE = {"wall": "on the wall", "repo": "in a repo", "": "on both", "clean": "on the page to clear", "help": "in the help"}

@@ -169,13 +169,14 @@ class Question(unittest.TestCase):
 
   def test_a_word_about_a_y_that_is_held_moves_nothing(self):
     for w, h in SIZES:
-      a, b = ask(), ask()
-      b.held = True
-      _, one = self.drawn(w, h, a)
-      _, two = self.drawn(w, h, b)
-      self.assertEqual((a.box, a.tiles), (b.box, b.tiles))
-      self.assertIn("let go of y first", text(two))
-      self.assertNotIn("let go of y first", text(one))
+      for mark, said in (("held", "let go of y first"), ("hasty", "too early: click again")):
+        a, b = ask(), ask()
+        setattr(b, mark, True)
+        _, one = self.drawn(w, h, a)
+        _, two = self.drawn(w, h, b)
+        self.assertEqual((a.box, a.tiles), (b.box, b.tiles))
+        self.assertIn(said, text(two))
+        self.assertNotIn(said, text(one))
 
   def test_the_pointer_lights_a_tile(self):
     for name in ("yes", "no"):
@@ -240,6 +241,30 @@ class Steady(unittest.TestCase):
     popup.draw_ask(c, two, None, NOW, "nerd")
     for line in MANY[:8]:
       self.assertIn(line, text(c))
+
+  def test_what_may_still_come_moves_no_tile(self):
+    for w, h in self.SIZES:
+      for tier in TIERS:
+        for rows in (3, 12):
+          for more in (0, 8, 32):
+            one = popup.Ask("clear", "Remove 4 worktrees in 1 repo?", ["looking"], None, ready=False, rows=rows, more=more)
+            popup.draw_ask(under(w, h), one, None, NOW, tier)
+            x0, y0, x1, y1 = one.box
+            self.assertLessEqual(y1, h)
+            self.assertGreaterEqual(y0, min(more, h - (y1 - y0)), (w, h, tier, rows, more))
+            if not more:
+              self.assertEqual(y0, (h - (y1 - y0)) // 2)
+            for n in (1, rows, rows + y0 // 2, rows + y0):
+              two = popup.Ask("clear", "Remove 4 worktrees in 1 repo?", MANY[:n], "go", must=n)
+              two.after = one
+              popup.draw_ask(under(w, h), two, None, NOW, tier)
+              at = (w, h, tier, rows, more, n)
+              self.assertEqual((two.tiles["no"], two.box[3]), (one.tiles["no"], y1), at)
+              if "yes" in two.tiles:
+                self.assertEqual(two.tiles["yes"], one.waiting, at)
+            c = under(w, h)
+            popup.draw_done(c, "nothing can go", ["one"], None, after=one)
+            self.assertEqual({y for y, *_, a in c.hits if a == ("close",)}, set(range(one.tiles["no"][1], one.tiles["no"][3])))
 
   def test_what_names_a_loss_grows_upwards_and_need_not_fit(self):
     one, two = self.pair(148, 39, "nerd", 2, MANY[:9], grow=8)

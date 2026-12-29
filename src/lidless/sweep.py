@@ -6,6 +6,7 @@ what is drawn beside it. Its key names the repo, the kind, the name and the comm
 and that is what `clean.remove` gets. A line of a worktree also has a command in its footer, to remove it by hand.
 Nothing here writes, but `work`, which runs after a yes, or for `u`, which only adds.
 """
+import itertools
 import os
 import shlex
 import threading
@@ -18,7 +19,11 @@ from .glyphs import clean as plain
 from .views import KINDS, STILL, about, ago, exit_button, footer, many, pack, proving, scrollbar, since, tell
 
 NAMES = 8  # as many dropped files as a question lists by name
-MOST = 6  # as many ignored names as a question lists of one worktree
+# as many ignored files and folders as a question lists of one worktree, and in windows that are too low for that
+NAMED = (12, 6), (6, 3), (3, 2), (1, 1)
+MOST = 6  # as many names on the list of `clean_ignored` as it lists of all of them
+MORE = 8  # the lines that a worktree which is not read may still need, beyond those kept free
+MUTE = "swd does not answer: an agent may be at work in it"
 LOOK_S, REST_S = 10, 2  # how long a question, for all its worktrees, and a footer look for sizes and repos
 MAIN = "it is the main checkout: switch it to another branch"
 UNTOLD = "whether it can go cannot be told"
@@ -314,6 +319,10 @@ class Page:
     return key in self.lines and key not in self.files and not self.why_not(key)
 
   # drawing
+  def is_back(self, s, key):
+    """Is there nothing for `u` to put back?"""
+    return key in self.lines and back(s, self.lines[key])
+
   def buttons(self, key):
     """[(name, words)] of the footer for what is the line's own action, name None for a place that is only kept."""
     if key[1] == "tree":
@@ -538,19 +547,29 @@ def _total(names, sizes):
   return sum(n for n, _ in each), all(whole for _, whole in each)
 
 
-def _by_size(names, sizes):
-  """The largest first, and before them what was not counted at all."""
-  return sorted(names, key=lambda n: (sizes.get(n, (0, False)) != (0, False), -sizes.get(n, (0, False))[0]))
+def _in_order(names, sizes):
+  """Files first, by depth and name: a `.env` is small, and nothing makes it again. Then the folders, those that were not
+  counted at all before the largest."""
+  def rank(n):
+    size = sizes.get(n, (0, False))
+    return (1, size != (0, False), -size[0], n) if n.endswith("/") else (0, n.count("/"), 0, n)
+  return sorted(names, key=rank)
+
+
+def _seen(name):
+  """An ignored name as it can be shown: one that is blank, or has something in it that a screen does not show, in quotes."""
+  name = name.rstrip("/")
+  return name if plain(name) == name and name.strip() else ascii(name)
 
 
 def _sized(names, sizes):
   """[(a name with its size, the name as git has it, bytes)]"""
-  return [("%s %s" % (plain(n.rstrip("/")), _size(*sizes.get(n, (0, False)))), n, sizes.get(n, (0, False))[0]) for n in _by_size(names, sizes)]
+  return [("%s %s" % (_seen(n), _size(*sizes.get(n, (0, False)))), n, sizes.get(n, (0, False))[0]) for n in _in_order(names, sizes)]
 
 
 def _plain_names(names, sizes):
-  """[(a name, the name as git has it)], the largest first."""
-  return [(plain(n.rstrip("/")), n) for n in _by_size(names, sizes)]
+  """[(a name, the name as git has it)], in the same order."""
+  return [(_seen(n), n) for n in _in_order(names, sizes)]
 
 
 def _repo_line(p):
@@ -650,9 +669,24 @@ def ask(lines):
   return words + " in %s?" % many(len({line["key"][0] for line in lines}), "repo")
 
 
-def named(line):
+def _bare(line, n=60):
+  """A line's kind, where it is no branch, and at most n cells of its name."""
   kind = line["entry"]["kind"] if "entry" in line else line["key"][1]
-  return "%s: %s%s" % (line["at"], {"stash": "stash ", "tree": "worktree "}.get(kind, ""), cut(line["name"], 60))
+  return {"stash": "stash ", "tree": "worktree "}.get(kind, "") + cut(line["name"], n)
+
+
+def named(line):
+  return "%s: %s" % (line["at"], _bare(line))
+
+
+def _names(items, room):
+  """What goes, by repo, as many as fit in two lines of a question, and how many more."""
+  def said(k, n):
+    repos_ = [list(lines) for _, lines in itertools.groupby(items[:k], key=lambda line: line["key"][0])]
+    more = " and %d more" % (len(items) - k) if k < len(items) else ""
+    return "; ".join("%s: %s" % (cut(lines[0]["at"], n), ", ".join(_bare(line, n) for line in lines)) for lines in repos_) + more
+  tries = (said(k, n) for n in (60, room // 2, room // 4) for k in range(min(len(items), room), 0, -1))  # cut where not even one fits
+  return next((text for text in tries if len(popup._wrap(text, room)) <= 2), many(len(items), "item"))
 
 
 def loose(line):
@@ -672,14 +706,16 @@ def again(olds):
 _KEPT = "Backups stay until you remove them, u puts one back."
 
 
-def _takes(line, got):
-  """What goes for good with a worktree and is not on the list, the largest first."""
+def _takes(line, got, most):
+  """What goes for good with a worktree and is not on the list, the files first. most: how many files and folders by name."""
   off = _sized(got.get("rest", []), got.get("sizes", {}))
   if not off:
     return ""
-  more = off[MOST:]
-  tail = " and %d more, %s" % (len(more), _size(*_total([n for _, n, _ in more], got["sizes"]))) if more else ""
-  return "%s: %s takes along for good: %s%s" % (line["at"], plain(line["name"]), ", ".join(w for w, _, _ in off[:MOST]), tail)
+  files, folders = ([one for one in off if one[1].endswith("/") == is_folder] for is_folder in (False, True))
+  left = [n for _, n, _ in files[most[0]:] + folders[most[1]:]]
+  kinds = (len(files[most[0]:]), "more file"), (len(folders[most[1]:]), "more folder")
+  tail = " and %s, %s" % (" and ".join(many(*kind) for kind in kinds if kind[0]), _size(*_total(left, got["sizes"]))) if left else ""
+  return "%s: %s takes along for good: %s%s" % (line["at"], plain(line["name"]), ", ".join(w for w, _, _ in files[:most[0]] + folders[:most[1]]), tail)
 
 
 def _inner(line, p):
@@ -722,12 +758,13 @@ def _lost(line, files):
   return "%s dropped files that no trunk ever had: %s%s" % (named(line), ", ".join(files[:NAMES]), more) if files else ""
 
 
-def _notes(items, olds, files, stay=()):
+def _notes(items, olds, files, room, stay=(), most=NAMED[0]):
   """(the notes of a question, how many of the first have to be read, how many say what is lost). files: {key: what goes
-  with a branch or a worktree}, without the key of a worktree that is not read."""
+  with a branch or a worktree}, without the key of a worktree that is not read. room: the cells of a line. most: as of `_takes`."""
   trees = [(line, files[line["key"]]) for line in items if line["item"]["kind"] == "tree" and files.get(line["key"])]
-  must = list(filter(None, (_takes(line, got) for line, got in trees)))
-  must += [_inner(line, p) for line, got in trees for p in got.get("repos", [])] + _olds(olds)
+  must = list(filter(None, (_takes(line, got, most) for line, got in trees)))
+  gone = _olds(olds)
+  must += [_inner(line, p) for line, got in trees for p in got.get("repos", [])] + gone
   lost = []
   for line in items:
     if line["item"]["kind"] == "branch":
@@ -736,9 +773,21 @@ def _notes(items, olds, files, stay=()):
       lost.append(_lost(line, files[line["key"]]["dropped"]))
   said = must + _weak(items) + list(filter(None, lost))
   grow = len(said)
+  if len(items) > 1 or items and grow == len(gone):  # a single one that has a note is named by it
+    said.append(_names(items, room))
   said += list(filter(None, [_listed(got for _, got in trees)])) + list(stay) + [_KEPT] * bool(items)
   said += [GONE] * any(line["item"]["kind"] == "tree" for line in items)
   return said, len(must), grow
+
+
+def _known(files):
+  return {k: v for k, v in files.items() if k[1] != "tree" or v and not v["why"]}
+
+
+def unread(lines, files):
+  """How many of the ticked worktrees nobody has read yet, so that what they take along is not known."""
+  known = _known(files)
+  return sum(line["key"][1] == "tree" and line["key"] not in known for line in lines)
 
 
 def rows(lines, files, room):
@@ -746,14 +795,13 @@ def rows(lines, files, room):
   yet, room is kept to say that they cannot be told, of a worktree that is not read, to say what it takes along; that an
   item stays only the look can say."""
   items, olds = [line for line in lines if "item" in line], [line for line in lines if "entry" in line]
-  known = {k: v for k, v in files.items() if k[1] != "tree" or v and not v["why"]}
-  unread = sum(line["key"][1] == "tree" and line["key"] not in known for line in items)
-  return sum(len(popup._wrap(note, room)) for note in _notes(items, olds, known)[0]) + 3 * unread
+  return sum(len(popup._wrap(note, room)) for note in _notes(items, olds, _known(files), room)[0]) + 3 * unread(lines, files)
 
 
-def question(got, olds, action):
+def question(got, olds, action, room=popup.room(popup.MAX_W + 2)):
   """The box for what `judge` gave, [(line, (why, what goes, exact))], and the old backups. action: what a yes calls, with
-  [("remove" or "empty", line)], each with the proof that is named here, and of a worktree the names and repos."""
+  [("remove" or "empty", line)], each with the proof that is named here, and of a worktree the names and repos. room: the
+  cells of a line in it."""
   go, files = [], {}
   for line, (why, gone, exact) in got:
     if why:
@@ -768,21 +816,42 @@ def question(got, olds, action):
   stay = ["%s stays: %s" % (named(line), why) for line, (why, *_) in got if why]
   if not go + olds:
     return popup.Done("nothing can go", stay, bad=False)
-  notes, must, grow = _notes(go, olds, files, stay)
+  (notes, must, grow), *shorter = (_notes(go, olds, files, room, stay, most) for most in NAMED)
   todo = [("remove", line) for line in go] + [("empty", line) for line in olds]
-  return popup.Ask("clear", ask(go + olds), notes, lambda: action(todo), must=must, grow=grow)
+  return popup.Ask("clear", ask(go + olds), notes, lambda: action(todo), must=must, grow=grow, shorter=shorter)
 
 
 # working ----------------------------------------------------------------
 class Job:
-  """As that of `act.py`. What has begun is never cut short, so there is nothing to end."""
+  """As that of `act.py`. What has begun is never cut short, so there is nothing to end. locks: of the worktree that is being
+  removed, () for anything else."""
   def __init__(self):
-    self.stop, self.now = threading.Event(), []
+    self.stop, self.now, self.folder, self.locks = threading.Event(), [], "", ()
 
   end = None
 
   def running(self):
     return self.now
+
+
+def _locks(folder):
+  """The files that hold a worktree while it is removed. Asked before that, as its git dir is told by a file in there."""
+  try:
+    gitdir = repos._gitdir(folder)
+  except repos.GitError:
+    gitdir = folder
+  return () if gitdir == folder else tuple(os.path.join(os.path.realpath(gitdir), name) for name in ("index.lock", "HEAD.lock"))
+
+
+def left_alone(job):
+  """What to say when nobody waits for the end of what runs."""
+  now = ", ".join(job.now) or "it"
+  if not job.locks:
+    return ["git may not be done with %s: start lidless again to see" % now]
+  if not any(os.path.lexists(path) for path in job.locks):  # not begun, or just gone
+    return ["whether %s goes is not known: start lidless again to see" % now]
+  return ["git may still be removing %s; its backup is in the trash (ctrl-x)" % clean.quoted(job.folder),
+          "if git stops before it is done and the folder is still there, delete these two, or no git can work in it: %s" % " and ".join(map(clean.quoted, job.locks))]
 
 
 def work(todo, job, tell, near=(), used=None):
@@ -793,14 +862,15 @@ def work(todo, job, tell, near=(), used=None):
   for what, line in todo:
     if job.stop.is_set():
       return
-    path, job.now = line["key"][0], [named(line)]
+    path, job.now, job.locks = line["key"][0], [named(line)], ()
     try:
       if what == "restore":
         got = clean.restore(path, line["entry"])
       elif what == "empty":
         got, = clean.empty(path, [line["entry"]], time.time())
       elif line["item"]["kind"] == "tree":
-        why = used(line["item"]["name"]) if used else ""
+        job.folder = line["item"]["name"]
+        why, job.locks = used(job.folder) if used else "", _locks(job.folder)
         got = clean._result(line["item"], why) if why else clean.remove(path, [line["item"]], time.time(), near)[0]
       elif line["item"]["kind"] == "stash" and path in halted:
         got = clean._result(line["item"], halted[path])

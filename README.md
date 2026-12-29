@@ -54,7 +54,7 @@ Press a letter or click a tile twice: branches, worktrees, stashes and the files
 
 ### 🧹 What can go
 
-Squash-merged branches, and worktrees left over from a review, turn green once git finds all of their work on a trunk of the remote, or GitHub says the very commit you hold was merged into one. Tick the branches, stashes and worktrees among them, say yes, and they go, with a way back. What a worktree takes along for good is named first, with its size.
+Squash-merged branches, and worktrees left over from a review, turn green once git finds all of their work on a trunk of the remote, or GitHub says the very commit you hold was merged into one. Tick the branches, stashes and worktrees among them, say yes, and they go, with a way back. What a worktree takes along for good is said first, small files such as a `.env` before large folders.
 
 </td>
 <td valign="top">
@@ -68,7 +68,7 @@ Open pull requests and their checks, on the branch they belong to. Every link cl
 
 ### 🙈 Hands off
 
-It writes only when you tell it to. A fetch asks first, and so does removing branches, stashes and worktrees that have landed, each with a backup; putting one back only adds. It never touches a file you have not committed: a worktree with edits stays, and what git ignores in one is named with its size before you say yes. If it cannot read a repo, it will not call you safe.
+It writes only when you tell it to. A fetch asks first, and so does removing branches, stashes and worktrees that have landed, each with a backup; putting one back only adds. It never touches a file you have not committed: a worktree with edits stays, and before you say yes you see what git ignores in one: files first and by name, what does not fit as a number with its size. If it cannot read a repo, it will not call you safe.
 
 </td>
 </tr>
