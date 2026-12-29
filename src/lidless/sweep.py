@@ -22,7 +22,6 @@ NAMES = 8  # as many dropped files as a question lists by name
 # as many ignored files and folders as a question lists of one worktree, and in windows that are too low for that
 NAMED = (12, 6), (6, 3), (3, 2), (1, 1)
 MOST = 6  # as many names on the list of `clean_ignored` as it lists of all of them
-MORE = 16  # the lines that a worktree which is not read may still need, beyond those kept free
 MUTE = "swd does not answer: an agent may be at work in it"
 LOOK_S, REST_S = 10, 2  # how long a question, for all its worktrees, and a footer look for sizes and repos
 MAIN = "it is the main checkout: switch it to another branch"
@@ -406,7 +405,7 @@ class Page:
     if on:
       size = "  " + _size(*_total(on, sizes))
       head = _named("", [words for words, _ in _plain_names(on, sizes)], room - cells(size), ("name on the list", "names on the list"))
-      rest.append((4, False, [[(head + size, {"fg": "fg_mute"})]]))
+      rest.append((4, False, [[(head + size, {"fg": "fg_mute", "sizes": True})]]))
     alone = got["alone"] or not (t["upon"] or t["local"] or t["tag"] or t["landed"] and t["landed"]["kind"] == "ancestor")
     if line["branch"]:
       end = " stays: ctrl-r, then tick it here"
@@ -420,7 +419,7 @@ class Page:
     if len(parts) + len(said) + len(rest) > n:  # beside each other where they fit, and what is not lost needs no words
       said = _beside(said[1:] if got["goes"] == [] and lost else said, room)
     for x in said:
-      style = {"fg": "fg_mute" if x == "nothing ignored goes along" else "orange"}
+      style = {"fg": "fg_mute" if x == "nothing ignored goes along" else "orange", "sizes": True}
       lines = fold(x, 2, **style) if n > 3 else [[(x, style)]]  # a low footer has a line for it, cut
       parts.append((2, x != "nothing ignored goes along", lines))
     return _fit(parts + rest, n)
@@ -666,7 +665,8 @@ def ask(lines):
   words = "Remove " + _count(items) if items else ""
   if olds:
     words += (", and " if items else "Remove ") + many(len(olds), "old backup") + " for good"
-  return words + " in %s?" % many(len({line["key"][0] for line in lines}), "repo")
+  repos_ = {line["key"][0]: line["at"] for line in lines}
+  return words + " in %s?" % (cut(*repos_.values(), 40) if len(repos_) == 1 else many(len(repos_), "repo"))
 
 
 def _bare(line, n=60):
@@ -679,12 +679,22 @@ def named(line):
   return "%s: %s" % (line["at"], _bare(line))
 
 
-def _names(items, room):
-  """What goes, by repo, as many as fit in two lines of a question, and how many more."""
+def _namer(lines):
+  """What to call each line in the question about these: with its repo and kind only where they are not all the same."""
+  kind = lambda line: line["entry"]["kind"] if "entry" in line else line["key"][1]
+  repos_, kinds = len({line["key"][0] for line in lines}) > 1, len({kind(line) for line in lines}) > 1
+  said = {"stash": "stash ", "tree": "worktree "}
+  return lambda line, repo=True: ("%s: " % line["at"] if repo and repos_ else "") + (said.get(kind(line), "") if kinds else "") + (
+    plain(line["name"]) if plain(line["name"]).strip() else ascii(line["name"]))
+
+
+def _names(items, name, room):
+  """What goes, by repo where there are more, as many as fit in two lines of a question, and how many more."""
+  several = len({line["key"][0] for line in items}) > 1
   def said(k, n):
     repos_ = [list(lines) for _, lines in itertools.groupby(items[:k], key=lambda line: line["key"][0])]
     more = " and %d more" % (len(items) - k) if k < len(items) else ""
-    return "; ".join("%s: %s" % (cut(lines[0]["at"], n), ", ".join(_bare(line, n) for line in lines)) for lines in repos_) + more
+    return "; ".join(("%s: " % cut(lines[0]["at"], n) if several else "") + ", ".join(cut(name(line, False), n) for line in lines) for lines in repos_) + more
   tries = (said(k, n) for n in (60, room // 2, room // 4) for k in range(min(len(items), room), 0, -1))  # cut where not even one fits
   return next((text for text in tries if len(popup._wrap(text, room)) <= 2), many(len(items), "item"))
 
@@ -703,7 +713,11 @@ def again(olds):
   return [now.get(line["key"], line) for line in olds]
 
 
-_KEPT = "Backups stay until you remove them, u puts one back."
+# (the heading of a group of rows, what it says of all of them, its colour)
+_GOOD = "GOES FOR GOOD", "ignored files, in no backup", "orange"
+_OLD = "NO WAY BACK", "old backups, gone for good", "orange"
+_DROPPED = "DROPPED", "files that no trunk ever had", "yellow"
+_STAYS = "STAYS", "", "fg_dim"
 
 
 def _off(names, sizes, most, times=None):
@@ -718,33 +732,24 @@ def _off(names, sizes, most, times=None):
   return ", ".join(words for words, _ in files[:most[0]] + folders[:most[1]]) + tail
 
 
-def _takes(line, got, most):
-  """What goes for good with a worktree and is not on the list."""
-  off = _off(got.get("rest", []), got.get("sizes", {}), most)
-  return "%s: %s takes along for good: %s" % (line["at"], plain(line["name"]), off) if off else ""
-
-
 def _together(trees, most):
-  """That of several worktrees in one note, each name once."""
+  """What several worktrees take along that is not on the list, each name once."""
   trees = [got for _, got in trees if got.get("rest")]
   times, sizes = {}, {}
   for got in trees:
     for name in got["rest"]:
       (n, whole), (had, all_) = got["sizes"].get(name, (0, False)), sizes.get(name, (0, True))
       times[name], sizes[name] = times.get(name, 0) + 1, (had + n, all_ and whole)
-  return "%s take along for good: %s" % (many(len(trees), "worktree"), _off(times, sizes, most, times)) if trees else ""
+  return [popup.Row(_GOOD[0], "%s: %s" % (many(len(trees), "worktree"), _off(times, sizes, most, times)), "orange", tint="orange")] if trees else []
 
 
-def _inner(line, p):
+def _inner(p):
   """A repo in the folder of a worktree, on the list or not. What was not read is never "no repo"."""
-  name = plain(line["name"])
-  if p["read"]:
-    return "%s: a git repo in %s goes too: %s, %s" % (line["at"], name, p["path"], p["what"])
-  return "%s: whether a git repo goes with %s is not known: %s, %s" % (line["at"], name, p["path"], p["what"])
+  return ("a git repo in %s: %s" if p["read"] else "whether a git repo goes is not known: %s, %s") % (p["path"], p["what"])
 
 
 def _listed(gots):
-  """The one line for all that is on the list."""
+  """All that is on the list, "" for nothing."""
   names, total, whole = {}, 0, True
   for got in gots:
     on, sizes = got.get("listed", []), got.get("sizes", {})
@@ -755,48 +760,42 @@ def _listed(gots):
   if not names:
     return ""
   more = " and %d more" % (len(names) - MOST) if len(names) > MOST else ""
-  return "and %s%s: %s" % (", ".join(list(names)[:MOST]), more, _size(total, whole))
+  return "%s%s, %s" % (", ".join(list(names)[:MOST]), more, _size(total, whole))
 
 
-def _olds(olds):
-  return ["For good, with no way back:"] * bool(olds) + [named(line) + loose(line) for line in olds]
-
-
-def _weak(lines):
-  weak = [named(line) for line in lines if not line["item"]["exact"]]
-  return ["%s on the weaker proof: %s" % ("1 rests" if len(weak) == 1 else "%d rest" % len(weak), ", ".join(weak))] if weak else []
-
-
-def _lost(line, files):
-  """The note on the files an item dropped, "" for none."""
+def _lost(files, most):
+  """The files an item dropped, "" for none. most: how many by name."""
   if files is None:
-    return "Whether %s dropped files that no trunk ever had cannot be told" % named(line)
-  more = " and %d more" % (len(files) - NAMES) if len(files) > NAMES else ""
-  return "%s dropped files that no trunk ever had: %s%s" % (named(line), ", ".join(files[:NAMES]), more) if files else ""
+    return "cannot be told"
+  return ", ".join(files[:most]) + (" and %d more" % (len(files) - most) if len(files) > most else "")
 
 
 def _notes(items, olds, files, room, stay=(), most=NAMED[0], together=False, mute=False):
   """(the notes of a question, how many of the first have to be read, how many say what is lost). files: {key: what goes
-  with a branch or a worktree}, without the key of a worktree that is not read. room: the cells of a line. most: as of `_off`.
-  together: one note for all worktrees on what they take along. mute: does swarmdeck not answer."""
+  with a branch or a worktree}, without the key of a worktree that is not read. room: the cells of a line. stay: [(line, why)].
+  most: as of `_off`. together: one row for all worktrees on what they take along. mute: does swarmdeck not answer."""
+  Row, name = popup.Row, _namer(items + olds + [line for line, _ in stay])
   trees = [(line, files[line["key"]]) for line in items if line["item"]["kind"] == "tree" and files.get(line["key"])]
-  must = ["swd does not answer: whether an agent is at work in %s cannot be told" % (
-    plain(trees[0][0]["name"]) if len(trees) == 1 else "one of these %d worktrees" % len(trees))] if mute and trees else []
-  must += filter(None, [_together(trees, most)] if together else (_takes(line, got, most) for line, got in trees))
-  gone = _olds(olds)
-  must += [_inner(line, p) for line, got in trees for p in got.get("repos", [])] + gone
-  lost = []
+  must = [Row("NOT KNOWN", "whether an agent is at work in %s: swd does not answer" % (
+    plain(trees[0][0]["name"]) if len(trees) == 1 else "one of these %d worktrees" % len(trees)), "orange", tint="orange")] if mute and trees else []
+  together = together and any(got.get("rest") for _, got in trees)
+  must += _together(trees, most) if together else []
+  for line, got in trees:
+    off = "" if together else _off(got.get("rest", []), got.get("sizes", {}), most)
+    texts = [off] * bool(off) + [_inner(p) for p in got.get("repos", [])]
+    must += [Row(name(line), text, "orange", None if together else _GOOD, "orange", again=i > 0) for i, text in enumerate(texts)]
+  must += [Row(name(line), loose(line).lstrip(",; "), "orange", _OLD) for line in olds]
+  weak = [name(line) for line in items if not line["item"]["exact"]]
+  said = must + [Row("WEAKER PROOF", ", ".join(weak), tint="yellow")] * bool(weak)
   for line in items:
-    if line["item"]["kind"] == "branch":
-      lost.append(_lost(line, files.get(line["key"])))
-    elif line["item"]["kind"] == "tree" and files.get(line["key"]):
-      lost.append(_lost(line, files[line["key"]]["dropped"]))
-  said = must + _weak(items) + list(filter(None, lost))
-  alone = len(items) == 1 and len(said) > len(gone)  # a single one that has a note is named by it
-  said += filter(None, [_listed(got for _, got in trees)])
+    kind, known = line["item"]["kind"], files.get(line["key"])
+    lost = _lost(known if kind == "branch" else known["dropped"], min(NAMES, most[0])) if kind == "branch" or kind == "tree" and known else ""
+    said += [Row(name(line), lost, head=_DROPPED)] * bool(lost)
+  listed = _listed(got for _, got in trees)
+  said += [Row("ALSO GOES", listed + ", on the clean_ignored list, in no backup")] * bool(listed)
   grow = len(said)
-  said += [_names(items, room)] * bool(items and not alone) + list(stay) + [_KEPT] * bool(items)
-  said += [GONE] * any(line["item"]["kind"] == "tree" for line in items)
+  said += [Row("u PUTS BACK", _names(items, name, room * 3 // 4))] * bool(items)
+  said += [Row(name(line), why, head=_STAYS) for line, why in stay]
   return said, len(must), grow
 
 
@@ -815,10 +814,11 @@ def rows(lines, files, room):
   yet, room is kept to say that they cannot be told, of a worktree that is not read, to say what it takes along; that an
   item stays only the look can say."""
   items, olds = [line for line in lines if "item" in line], [line for line in lines if "entry" in line]
-  return sum(len(popup._wrap(note, room)) for note in _notes(items, olds, _known(files), room)[0]) + 3 * unread(lines, files)
+  usual = dict.fromkeys((line["key"] for line in items if line["key"][1] == "tree"), {"rest": ["a-usual-name", "b-usual-name"], "listed": ["log/"], "dropped": []})
+  return popup.high(_notes(items, olds, {**usual, **_known(files)}, room)[0], room) + 2 * (unread(lines, files) > 0)
 
 
-def question(got, olds, action, room=popup.room(popup.MAX_W + 2), mute=False):
+def question(got, olds, action, room=popup.room(80), mute=False):
   """The box for what `judge` gave, [(line, (why, what goes, exact))], and the old backups. action: what a yes calls, with
   [("remove" or "empty", line)], each with the proof that is named here, and of a worktree the names and repos. room: the
   cells of a line in it. mute: does swarmdeck not answer."""
@@ -833,9 +833,9 @@ def question(got, olds, action, room=popup.room(popup.MAX_W + 2), mute=False):
       line = dict(line, freed=_size(*_total(names, gone["sizes"])) if names else "")
     go.append(dict(line, item=item))
     files[line["key"]] = gone
-  stay = ["%s stays: %s" % (named(line), why) for line, (why, *_) in got if why]
+  stay = [(line, why) for line, (why, *_) in got if why]
   if not go + olds:
-    return popup.Done("nothing can go", stay, bad=False)
+    return popup.Done("nothing can go", ["%s stays: %s" % (named(line), why) for line, why in stay], bad=False)
   (notes, must, grow), *shorter = (_notes(go, olds, files, room, stay, most, together, mute) for together in (False, True) for most in NAMED)
   todo = [("remove", line) for line in go] + [("empty", line) for line in olds]
   return popup.Ask("clear", ask(go + olds), notes, lambda: action(todo), must=must, grow=grow, shorter=shorter)

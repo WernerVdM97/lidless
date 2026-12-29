@@ -10,12 +10,12 @@ BUILTIN = {
   "red": "#f38ba8", "orange": "#fab387", "yellow": "#f9e2af", "green": "#a6e3a1", "teal": "#94e2d5",
   "sky": "#74c7ec", "blue": "#89b4fa", "purple": "#cba6f7",
   "surface_1": "#313244", "surface_2": "#45475a", "surface_3": "#585b70",
-  "fg": "#cdd6f4", "fg_mute": "#7f849c", "on_accent": "#11111b",
+  "fg": "#cdd6f4", "fg_dim": "#a6adc8", "fg_mute": "#7f849c", "on_accent": "#11111b",
 }
 DERIVED = ("red_mute", "red_soft")  # worked out from the others, so that no theme has to know them
 # Shared names lidless has no use for, so that only the others count as unknown
 UNUSED = frozenset((
-  "coral", "amber", "lime", "cyan", "indigo", "magenta", "pink", "rose", "bg_sunk", "bg", "border", "fg_dim",
+  "coral", "amber", "lime", "cyan", "indigo", "magenta", "pink", "rose", "bg_sunk", "bg", "border",
   "fg_faint", "accent", "ok", "warn", "error", "info", "muted"))
 HUEMAX_DOCS = "https://github.com/WernerVdM97/hue-maxxing/blob/main/docs/themes.md#palettes-from-elsewhere"
 _LINE = re.compile(r"^\s*([a-z0-9_]+)\s*=\s*[\"']?(#[0-9a-fA-F]{6})\b", re.M)

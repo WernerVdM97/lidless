@@ -103,6 +103,60 @@ class Shorter(unittest.TestCase):
       self.assertIn(also, (0, 10) if names == 1 else (0,) if not yes else (10,), names)
 
 
+class Columns(unittest.TestCase):
+  """Rows: what they are about on the left, the rest beside it."""
+  GOOD, OLD = ("GOES FOR GOOD", "in no backup", "orange"), ("NO WAY BACK", "", "orange")
+
+  def lines(self, notes, n, **k):
+    """The text of each line, as wide as it is drawn."""
+    out = []
+    for parts in sum(popup._lay(notes, n, **k), []):
+      line = ""
+      for x, text, *_ in parts:
+        self.assertGreaterEqual(x, cells(line) + 2 * bool(line), (n, parts))  # no part runs into the one before it
+        line += " " * (x - cells(line)) + text
+      self.assertLessEqual(cells(line), n, line)
+      out.append(line)
+    return out
+
+  def test_two_columns_and_a_heading_for_each_group(self):
+    notes = [popup.Row("one", "a.env 5 B, " * 8 + "b 1 B", head=self.GOOD), popup.Row("one", "a git repo", head=self.GOOD, again=True), popup.Row("two", "c 2 B", head=self.GOOD),
+             popup.Row("ALSO GOES", "log")]
+    self.assertEqual(self.lines(notes, 70, airy=True), [
+      "GOES FOR GOOD   in no backup",
+      "one             a.env 5 B, a.env 5 B, a.env 5 B, a.env 5 B, a.env 5 B,",
+      "                a.env 5 B, a.env 5 B, a.env 5 B, b 1 B",
+      "                a git repo",
+      "two             c 2 B",
+      "",
+      "ALSO GOES       log"])
+    self.assertEqual(self.lines(notes, 40), [
+      "GOES FOR GOOD  in no backup",
+      "one  a.env 5 B, a.env 5 B, a.env 5 B,",
+      "  a.env 5 B, a.env 5 B, a.env 5 B,",
+      "  a.env 5 B, a.env 5 B, b 1 B",
+      "  a git repo",
+      "two  c 2 B",
+      "ALSO GOES  log"])
+
+  def test_the_same_label_in_another_group_is_said_again(self):
+    self.assertEqual(self.lines([popup.Row("x", "a", head=self.GOOD), popup.Row("x", "b", head=self.OLD)], 30), ["GOES FOR GOOD  in no backup", "x  a", "NO WAY BACK", "x  b"])
+
+  def test_nothing_is_lost_or_too_long_at_any_width(self):
+    labels, texts = ("x", "a-long/name-of-a-branch-" * 3, "\u6f22\u5b57" * 9), ("", "b", "word " * 30, "w" * 90, "\u6f22" * 50, "f%s 12 KB, " % ("n" * 60) * 3)
+    squash = lambda text: "".join(text.split())
+    for n in list(range(4, 60)) + [90, 104]:
+      for label in labels:
+        for text in texts:
+          said = squash("".join(self.lines([popup.Row(label, text, head=self.OLD)], n)[1:]))
+          self.assertEqual(said, squash(label + text), n)
+
+  def test_a_name_and_its_size_stay_on_one_line(self):
+    for n in range(40, 90):
+      for line in self.lines([popup.Row("wt", "a.env 5 B, config/local.yml over 1.2 GB, 12 x vendor 900 KB and 3 more files, 4 KB")], n):
+        self.assertNotRegex(line, r"(a\.env|local\.yml|over|12|x|vendor)$|^\s*(over|\d+ [KG]?B)")
+
+
 class Question(unittest.TestCase):
   def drawn(self, w, h, a=None, pointed=None):
     a, c = a or ask(), under(w, h)
@@ -238,11 +292,37 @@ class Steady(unittest.TestCase):
             self.assertEqual(one.waiting, two.tiles.get("yes"), at)
             self.assertIsNone(two.waiting, at)
 
+  def test_a_question_that_gets_longer_moves_no_tile(self):
+    for w, h in self.SIZES[3:]:
+      for vague in (False, True):
+        one = popup.Ask("clear", "Remove it?", ["looking"], None, ready=False, rows=6, vague=vague)
+        popup.draw_ask(under(w, h), one, None, NOW, "nerd")
+        two = popup.Ask("clear", "Remove 2 branches in " + "long-name " * 12 + "?", ["one"], "go", must=1)
+        two.after = one
+        popup.draw_ask(under(w, h), two, None, NOW, "nerd")
+        self.assertEqual((two.tiles.get("no"), two.tiles.get("yes")), (one.tiles["no"], one.waiting), (w, h, vague))
+
+  def test_a_question_that_gets_shorter_moves_no_tile(self):
+    for w, h in self.SIZES[3:]:
+      one = popup.Ask("clear", "Remove 2 branches in " + "long-name " * 12 + "?", ["looking"], None, ready=False, rows=3)
+      popup.draw_ask(under(w, h), one, None, NOW, "nerd")
+      x0, y0, x1, y1 = one.box
+      for n in range(1, y1):
+        two = popup.Ask("clear", "Remove it?", ["n%d" % i for i in range(n)], "go", must=n)
+        two.after = one
+        popup.draw_ask(under(w, h), two, None, NOW, "nerd")
+        if two.box[1] > 0:  # there was room above
+          self.assertEqual((two.tiles.get("no"), two.tiles.get("yes")), (one.tiles["no"], one.waiting), (w, h, n))
+        if two.box[3] > y1:
+          break
+      self.assertGreaterEqual(n, one.tiles["no"][1] - 2 - 2 * (h >= popup.TALL), (w, h))  # each row above the tiles is used first
+
   def test_the_waiting_box_is_as_wide_and_as_high_as_asked(self):
-    for w, h in ((100, 30), (148, 39), (50, 39)):
+    for w, h, wide in ((50, 39, 48), (80, 24, 72), (100, 30, 72), (148, 39, 98), (240, 60, popup.MAX_W)):
       one, _ = self.pair(w, h, "nerd", 5, ["one"])
       x0, y0, x1, y1 = one.box
-      self.assertEqual(x1 - x0, min(popup.MAX_W, w - 2))
+      self.assertEqual((x1 - x0, x0), (wide, (w - wide) // 2))
+      self.assertEqual(y0, (h - (y1 - y0)) // 2)
       other, _ = self.pair(w, h, "nerd", 8, ["one"])
       self.assertEqual(other.box[3] - other.box[1], y1 - y0 + 3, (w, h))
 
@@ -262,23 +342,31 @@ class Steady(unittest.TestCase):
     for line in MANY[:8]:
       self.assertIn(line, text(c))
 
+  def test_of_unknown_length_it_has_the_shape_of_the_screen(self):
+    for w, h in self.SIZES:
+      for tier in TIERS:
+        for rows in (3, 12):
+          one = popup.Ask("clear", "Remove 4 worktrees in app?", ["looking"], None, ready=False, rows=rows, vague=True)
+          popup.draw_ask(under(w, h), one, None, NOW, tier)
+          x0, y0, x1, y1 = one.box
+          at = (w, h, tier, rows)
+          self.assertGreaterEqual(y1 - y0, min(h, max(popup.LEAST_H, round(h * (x1 - x0) / w))), at)
+          self.assertEqual(y0, (h - (y1 - y0)) // 2, at)
+
   def test_what_may_still_come_moves_no_tile(self):
     for w, h in self.SIZES:
       for tier in TIERS:
         for rows in (3, 12):
-          for more in (0, 8, 32):
-            one = popup.Ask("clear", "Remove 4 worktrees in 1 repo?", ["looking"], None, ready=False, rows=rows, more=more)
+          for vague in (False, True):
+            one = popup.Ask("clear", "Remove 4 worktrees in 1 repo?", ["looking"], None, ready=False, rows=rows, vague=vague)
             popup.draw_ask(under(w, h), one, None, NOW, tier)
             x0, y0, x1, y1 = one.box
             self.assertLessEqual(y1, h)
-            self.assertGreaterEqual(y0, min(more, h - (y1 - y0)), (w, h, tier, rows, more))
-            if not more:
-              self.assertEqual(y0, (h - (y1 - y0)) // 2)
             for n in (1, rows, rows + y0 // 2, rows + y0):
               two = popup.Ask("clear", "Remove 4 worktrees in 1 repo?", MANY[:n], "go", must=n)
               two.after = one
               popup.draw_ask(under(w, h), two, None, NOW, tier)
-              at = (w, h, tier, rows, more, n)
+              at = (w, h, tier, rows, vague, n)
               self.assertEqual((two.tiles["no"], two.box[3]), (one.tiles["no"], y1), at)
               if "yes" in two.tiles:
                 self.assertEqual(two.tiles["yes"], one.waiting, at)

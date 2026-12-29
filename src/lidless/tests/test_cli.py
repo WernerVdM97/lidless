@@ -6,6 +6,7 @@ import pty
 import shutil
 import subprocess
 import sys
+import threading
 import unittest
 from unittest import mock
 
@@ -226,14 +227,21 @@ class Waiting(Case):
     os.chmod(git, 0o755)
     if os.path.exists(git + ".done"):
       os.remove(git + ".done")
-    p = subprocess.run([sys.executable, BIN] + list(args), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=there, timeout=60,
-                       env={**os.environ, "TERM": "xterm", "PATH": os.path.dirname(git) + os.pathsep + os.environ["PATH"], **env})
-    os.write(there, b"END")
-    said = b""
-    while not said.endswith(b"END"):  # before the far end is closed, which throws away what was not read on macOS
-      said += os.read(here, 65536)
-    os.close(there)
-    return p.returncode, p.stdout.decode(), said[:-3].decode()
+    said = []
+
+    def read():  # all the while, or a slow machine fills the terminal with signs and lidless waits for it for ever
+      while not b"".join(said).endswith(b"END"):
+        said.append(os.read(here, 65536))
+    reader = threading.Thread(target=read, daemon=True)
+    reader.start()
+    try:
+      p = subprocess.run([sys.executable, BIN] + list(args), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=there, timeout=60,
+                         env={**os.environ, "TERM": "xterm", "PATH": os.path.dirname(git) + os.pathsep + os.environ["PATH"], **env})
+    finally:
+      os.write(there, b"END")
+      reader.join(10)  # before the far end is closed, which throws away what was not read on macOS
+      os.close(there)
+    return p.returncode, p.stdout.decode(), b"".join(said)[:-3].decode()
 
   def test_a_line_that_goes_before_the_answer(self):
     self.clone("app")

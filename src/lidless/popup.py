@@ -8,11 +8,13 @@ import math
 import re
 
 from .glyphs import cells, clean, cut, spinner, tier as pick
-from .views import eye, pixels
+from .views import SIZE, eye, pixels, put_sized
 
 FRAME_S = .1  # the ring changes no more often than this
-MAX_W = 52
+LEAST_W, MAX_W = 72, 110  # of a question, where the screen has them: under the first it wraps too much, over the second no eye finds the next line
 DONE_W = 72  # git's errors are long
+LEAST_H = 24  # of a question of which nobody knows yet how long it gets
+COLUMN_W = 56  # a question with lines this long has room for two columns
 PAD = 2
 TILE_W = 11
 TALL = 14  # a screen this high has room for tiles that are easy to tap
@@ -25,16 +27,28 @@ SMALL = "The window is too small to name what goes for good.", "Make it larger, 
 CLOSE = ("close", "ok", "fg", "surface_2", "surface_3")
 
 
+class Row:
+  """A note in two columns, on the left what it is about. hue: of the text. head: (words, hint, hue) of the group it is in,
+  said above the first of them. Without one its own label is the heading, in the colour `tint`. again: it is about the
+  same as the row above it, so that the label is not drawn."""
+  def __init__(self, label, text, hue="fg_mute", head=None, tint="fg_mute", again=False):
+    self.label, self.text, self.hue, self.head, self.tint, self.again = clean(label), clean(text), hue, head, tint, again
+
+  def __str__(self):
+    return "%s: %s" % (self.label, self.text)
+
+
 class Ask:
-  """must: how many of the notes, the first ones, have to be read before a yes: without room for them there is none.
+  """notes: each a text or a `Row`. must: how many of them, the first ones, have to be read before a yes: without room for
+  them there is none.
   grow: how many of the first name a loss, the box grows for them while the window has room.
   shorter: the same with fewer names, [(notes, must, grow)], for a window that is too low.
-  rows: the lines of notes a box that is not ready keeps free for those of the question to come. more: how many may come
-  beyond these, for which it stands as much lower as the window allows."""
-  def __init__(self, title, question, notes, action, ready=True, must=0, rows=0, grow=0, more=0, shorter=()):
+  rows: the lines of notes a box that is not ready keeps free for those of the question to come. vague: more of them may
+  come, so that it is at least as large a part of the screen in height as it is in width."""
+  def __init__(self, title, question, notes, action, ready=True, must=0, rows=0, grow=0, vague=False, shorter=()):
     self.title, self.question, self.notes, self.action = title, question, list(notes), action
     self.ready = ready  # else it is still being worked out what to ask, and there is no yes
-    self.rows, self.more, self.after = rows, more, None  # after: the waiting box this one takes the place of
+    self.rows, self.vague, self.after = rows, vague, None  # after: the waiting box this one takes the place of
     self.waiting = None  # (x0, y0, x1, y1) of the yes that is not one yet, as last drawn
     self.must, self.held, self.hasty = must, False, False  # was a y, or a click on the yes, swallowed just now
     self.grow, self.shorter = max(grow, must), list(shorter)
@@ -50,9 +64,14 @@ class Busy:
 
 
 # the frame ---------------------------------------------------------------
+def _width(w):
+  """Of a question on a screen w wide: two thirds of it, so that it has about the shape of the screen, and all of a small one."""
+  return min(w - 2, max(LEAST_W, min(MAX_W, w * 2 // 3)))
+
+
 def room(w):
   """The cells of a line in a question, on a screen w wide."""
-  return max(1, min(MAX_W, w - 2) - 2 - 2 * PAD)
+  return max(1, _width(w) - 2 - 2 * PAD)
 
 
 def _sizes(c):
@@ -68,10 +87,11 @@ def _kept(c, box):
   free = max(0, c.h - 2 - pads - th)
   n = room(c.w)
   asked = min(len(_wrap(box.question, n)), free)
-  area = min(max(box.rows, sum(len(_wrap(t, n)) for t in box.notes)), free - asked)
-  h = asked + area + (3 if area else 2) * tall + th + 2 + tall
-  above = max(0, c.h - h)
-  return asked, area, max(above // 2, min(box.more, above)), min(h, c.h)
+  rest = asked + 3 * tall + th + 2 + tall
+  least = max(LEAST_H, round(c.h * _width(c.w) / c.w)) if box.vague else 0
+  area = min(max(box.rows, sum(len(_wrap(t, n)) for t in box.notes), least - rest), free - asked)
+  h = rest + area - (not area) * tall
+  return asked, area, max(0, c.h - h) // 2, min(h, c.h)
 
 
 def _frame(c, w, h, edge, title="", y=None):
@@ -118,17 +138,22 @@ def _skeleton(c, x, y, w, h, label, sign):
   return x, y, x + w, y + h
 
 
-def _wrap(text, n):
-  """Lines of at most n cells, broken at spaces where there are any."""
+_NAMED = re.compile(r"(?:\b\d+ x )?\S+ " + SIZE.pattern)  # a name, or its last word, how often, and its size
+
+
+def _wrap(text, n, first=None):
+  """Lines of at most n cells, broken at spaces where there are any. first: the cells of the first line, which is empty
+  where they are too few for a word."""
   lines, line = [], ""
-  # a size keeps its unit: \0 holds them together, as split() would not part them there
-  for word in re.sub(r"(\d) (?=[KMGT]?B\b)", "\\1\0", clean(str(text))).split():
+  # \0 holds together what stays on one line, as split() would not part it there: a name and its size, or the size alone
+  hold = lambda part: part[0].replace(" ", "\0") if cells(part[0]) <= n else part[0]
+  for word in SIZE.sub(hold, _NAMED.sub(hold, clean(str(text)))).split():
     word = word.replace("\0", " ")
     joined = line + " " + word if line else word
-    if cells(joined) <= n:
+    if cells(joined) <= (n if lines or first is None else first):
       line = joined
       continue
-    if line:
+    if line or first is not None and not lines:
       lines.append(line)
     while cells(word) > n:
       head = cut(word, n + 1)[:-1] or word[:1]
@@ -146,8 +171,8 @@ class Done:
     self.after = None  # the waiting box whose frame it takes
 
 
-def _fit(items, n, more="not shown"):
-  """The lines of as many whole items as fit in n, the last saying how many do not."""
+def _fit(items, n, more="not shown", say=str):
+  """The lines of as many whole items as fit in n, the last saying how many do not. say: makes a line of these words."""
   whole = [line for item in items for line in item]
   if len(whole) <= n:
     return whole
@@ -155,7 +180,7 @@ def _fit(items, n, more="not shown"):
   while shown < len(items) and len(out) + len(items[shown]) < n:
     out += items[shown]
     shown += 1
-  return out + ["+%d more %s" % (len(items) - shown, more)]
+  return out + [say("+%d more %s" % (len(items) - shown, more))]
 
 
 # the question ------------------------------------------------------------
@@ -164,59 +189,106 @@ def _sign(now, tier):
   return lambda words="": (spinner(now, tier) + " " + words).rstrip()
 
 
+def _plain(text, hue="fg_mute", bold=False, italic=False, x=0):
+  """A part of a line: (where it begins, text, colour, bold, italic)"""
+  return x, text, hue, bold, italic
+
+
+def _column(notes, n):
+  """Where the right column of the rows begins, 0 where lines of n cells are too short for two."""
+  labels = [cells(words) for note in notes if isinstance(note, Row) for words in (note.label, (note.head or [""])[0])]
+  return min(max(labels, default=0) + 3, n // 3) if n >= COLUMN_W else 0
+
+
+def _lay(notes, n, must=0, airy=False):
+  """For each note its lines of at most n cells, each a list of parts as of `_plain`. must: the first ones that are texts
+  are warnings. airy: with a blank line between the groups of rows."""
+  at, out, above = _column(notes, n), [], None
+  left = at or min(2, n - 1)  # in one column the text follows its label, and goes on two cells in
+  for i, note in enumerate(notes):
+    lines, row = [], isinstance(note, Row)
+    same = row and isinstance(above, Row) and above.head == note.head
+    if airy and row and above is not None and not same:
+      lines.append([])
+    if not row:
+      lines = [[_plain(t, "orange" if i < must else "fg_mute")] for t in _wrap(note, n)]
+    else:
+      if note.head and not same:
+        words, hint, hue = note.head
+        x = max(at, cells(words) + 2)
+        lines.append([_plain(cut(words, n), hue, True)] + [_plain(hint, italic=True, x=x)] * (0 < cells(hint) <= n - x))
+      label = "" if note.again else note.label
+      style = ("fg",) if note.head else (note.tint, True)
+      if cells(label) + 2 > (at or n // 2):  # it has no room beside the text
+        lines += [[_plain(t, *style)] for t in _wrap(label, n)]
+        label = ""
+      begins = left if at or not label else cells(label) + 2
+      first, *more = _wrap(note.text, n - left, n - begins) or [""]
+      lines.append([_plain(label, *style)] * bool(label) + [_plain(first, note.hue, x=begins)])
+      lines += [[_plain(t, note.hue, x=left)] for t in more]
+    out.append(lines)
+    above = note
+  return out
+
+
+def high(notes, n):
+  """The lines of n cells that these notes take with room to spare."""
+  return sum(map(len, _lay(notes, n, airy=True)))
+
+
 def _words(ask, n, free):
   """(the notes, how many have to be read, how many name a loss), with as many names as leave room for all that names a
   loss, else for all that has to be read, else with the fewest. free: the lines there are, of n cells."""
   tries = [(ask.notes, ask.must, ask.grow)] + ask.shorter
-  lines = lambda notes, k: sum(len(_wrap(t, n)) for t in notes[:k]) + (len(notes) > k)
+  lines = lambda notes, k: sum(map(len, _lay(notes, n)[:k])) + (len(notes) > k)
   return next((t for least in (2, 1) for t in tries if lines(t[0], t[least]) <= free), tries[-1])
 
 
 def draw_ask(c, ask, pointed=None, now=0, tier=None, sign=None):
   first = ask.after or ask
   steady = ask.after or not ask.ready  # in the place the waiting box has, else as large as its words
-  widest = min(MAX_W, c.w - 2)
-  n = room(c.w)
+  widest, n = _width(c.w), room(c.w)
   tall, th, pads = _sizes(c)
   sign = sign or _sign(now, tier or pick("auto", c.w))
   loading = [] if ask.ready else [sign(ask.notes[0])] + ask.notes[1:] if ask.notes else []
-  question, notes = _wrap(ask.question, n), [_wrap(t, n) for t in (loading or ask.notes)]
+  question, words = _wrap(ask.question, n), loading or ask.notes
   free = c.h - 2 - pads - th
-  seen = len(question) + bool(notes) <= free  # the question, and the notes or how many there are
+  seen = len(question) + bool(words) <= free  # the question, and the notes or how many there are
   question = question[:max(0, free)]
   left = max(0, free - len(question))
   asked, area, top, kept = _kept(c, first) if steady else (0, 0, 0, 0)
-  taken = lambda k: len(sum(notes[:k], [])) + (len(notes) > k)  # the lines that the first k take
+  over = max(0, left - (c.h - top - kept if steady else 0))  # the lines there are when the box grows upwards alone
+  area = min(area, over)  # a question that got longer takes its lines from the notes
   must, grow = ask.must, ask.grow
   if ask.shorter and ask.ready:
-    words, must, grow = _words(ask, n, left)
-    notes = [_wrap(t, n) for t in words]
-  warn = len(sum(notes[:must], []))  # the lines in the warning colour
+    words, must, grow = _words(ask, n, over)
+  notes = _lay(words, n, must)
+  taken = lambda k: len(sum(notes[:k], [])) + (len(notes) > k)  # the lines that the first k take
   if taken(must) > left and must:
-    seen, notes = False, [_wrap(t, n) for t in SMALL]
+    seen, notes = False, _lay(SMALL, n, len(SMALL))
     while len(sum(notes, [])) > left:
       notes.pop()
     notes = sum(notes, [])
-    warn = len(notes)
   else:
-    fit = min(left, max(area, taken(grow) if grow else 0)) if steady else left
-    notes = _fit(notes, fit) if seen else []
+    # only what has to be read may move the tiles, where even the fewest names have no room above them
+    fit = min(left, max(area, min(over, taken(grow)) if grow else 0, taken(must) if must else 0)) if steady else left
+    wide = _lay(words, n, must, True)
+    notes = _fit(wide if len(sum(wide, [])) <= fit else notes, fit, say=lambda text: [_plain(text)]) if seen else []
   # a line of the waiting question stays blank, unless what has to be read needs its room
-  question += [""] * (min(asked, free - len(notes)) - len(question))
-  notes += [""] * (area - len(notes))
-  gap = [""] if tall else []
-  said = [(t, "orange" if i < warn else "fg_mute", False) for i, t in enumerate(notes)]
-  lines = gap + [(t, "fg", True) for t in question] + (gap if notes else []) + said + gap
+  question += [""] * min(asked - len(question), over - len(notes))
+  notes += [[]] * (area - len(notes))
+  gap = [[]] if tall else []
+  lines = gap + [[_plain(t, "fg", True)] for t in question] + (gap if notes else []) + notes + gap
   tw = min(TILE_W, max(1, (n - PAD) // 2))
-  inner = max([2 * tw + PAD, cells(clean(ask.title)) + 2] + [cells(line[0]) for line in lines if line])
+  inner = max([2 * tw + PAD, cells(clean(ask.title)) + 2] + [x + cells(text) for line in lines for x, text, *_ in line])
   h = len(lines) + th + 2 + tall
   if steady:  # what is more than was kept goes up, away from the tiles
     x, y, w, h = _frame(c, widest, h, "red", ask.title, max(0, top - max(0, h - kept)))
   else:
     x, y, w, h = _frame(c, min(inner + 2 * PAD + 2, widest), h, "red", ask.title)
   for r, line in enumerate(lines[:max(0, h - 2)], y + 1):
-    if line:
-      c.put(r, x + 1 + PAD, cut(line[0], w - 2 - PAD), line[1], bold=line[2])
+    for at, text, hue, bold, italic in line:
+      put_sized(c, r, x + 1 + PAD + at, cut(text, w - 2 - PAD - at), hue, bold=bold, italic=italic)
   ty = y + 1 + len(lines)
   ask.box, ask.tiles, ask.waiting = (x, y, x + w, y + h), {}, None
   if ty + th <= y + h - 1 and 2 * tw + PAD <= w - 2:
@@ -330,7 +402,7 @@ def draw_busy(c, state, now, tier=None, sign=None):
 # what came of it ---------------------------------------------------------
 def draw_done(c, title, lines, pointed=None, more="not shown", bad=None, after=None):
   """after: the waiting box whose frame it takes, growing upwards where the lines need more."""
-  widest = min(MAX_W if after else DONE_W, c.w - 2)
+  widest = _width(c.w) if after else min(DONE_W, c.w - 2)
   n = max(1, widest - 2 - 2 * PAD)
   tall, th, pads = _sizes(c)
   gap = [""] if tall else []

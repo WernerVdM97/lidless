@@ -116,6 +116,11 @@ class Question(Case):
     self.app.handle(("key", "y"))
     self.assertIsInstance(self.s.box, popup.Ask)
 
+  def inside(self):
+    """What the box says, without the wall behind it."""
+    x0, y0, x1, y1 = self.s.box.box
+    return " ".join(" ".join("".join(cell[0] for cell in row[x0 + 1:x1 - 1]) for row in self.app.draw(100, 36).rows[y0 + 1:y1 - 1]).split())
+
   def test_the_number_and_what_is_left_out(self):
     self.load(*[repo(n) for n in "abcdef"])
     self.plans = {"b": plan("it is a submodule", "submodule"), "c": plan("it is a submodule", "submodule"), "d": plan("no", "mirror"),
@@ -124,7 +129,7 @@ class Question(Case):
     self.assertIn("Fetch all 3 repos?", said)
     self.assertIn("3 left out: 2 submodules, 1 mirror", said)
     self.assertIn("backup of e is set to be skipped", said)
-    self.assertIn("Your branches and files stay as they are.", said)
+    self.assertIn("Your branches and files stay as they are.", self.inside())
     self.assertIn("--force-with-lease no longer protects", said)
     self.yes()
     self.run_it("_fetching")

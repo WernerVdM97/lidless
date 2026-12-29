@@ -9,6 +9,7 @@ Orange words and the mark `half` say that something was started and not finished
 import functools
 import math
 import os
+import re
 import shlex
 import textwrap
 import time
@@ -400,6 +401,16 @@ def buttons(s, c, act):
     x = c.put(y, x, word, "fg_mute", **k) + 2
 
 
+SIZE = re.compile(r"((?:\bover )?(?<![\w.])\d+(?:\.\d)? [KMGT]?B\b|\bnot counted\b)")
+
+
+def put_sized(c, y, x, text, fg, **style):
+  """As Canvas.put, with the sizes in it in a quiet colour of their own, so that they and the names can be told apart."""
+  for i, part in enumerate(SIZE.split(text)):
+    x = c.put(y, x, part, "fg_dim" if i % 2 else fg, **style)
+  return x
+
+
 def footer(s, c, h, act, title, colour, lines):
   """In h rows, of which the last inner one is kept free for buttons."""
   y = c.h - h
@@ -415,8 +426,8 @@ def footer(s, c, h, act, title, colour, lines):
       style.pop("apart", None)
       style.pop("wait", None)
       if x < c.w - 4 and text:
-        gap = style.pop("gap", 2)
-        x = c.put(y + r, x, cut(text, c.w - 2 - x), **style) + gap
+        gap, put = style.pop("gap", 2), functools.partial(put_sized, c) if style.pop("sizes", False) else c.put
+        x = put(y + r, x, cut(text, c.w - 2 - x), **style) + gap
   if s.message == STILL and s.view != "clean":  # its page is gone, and no answer will come
     s.message = ""
   hint = s.message or s.reading or "? help"  # the look goes on once another key has cleared its message

@@ -568,7 +568,7 @@ class App:
       return
     room = self._room()
     box = popup.Ask("clear", sweep.ask(lines), ["looking once more whether it may go"], None, ready=False,
-                    rows=sweep.rows(lines, page.files, room), more=sweep.MORE * sweep.unread(lines, page.files))
+                    rows=sweep.rows(lines, page.files, room), vague=sweep.unread(lines, page.files) > 0)
     self._show(box)
     args = box, page, lines, dict(page.files), room, sweep.near(s.repos), set(page.again)
     threading.Thread(target=self._judge, args=args, daemon=True).start()
