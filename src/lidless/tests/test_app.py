@@ -871,6 +871,13 @@ class Live(World):
         self.out += got.decode("utf-8", "replace")
     self.fail("waited for %s in %r" % (until, self.out[-2000:]))
 
+  def rest(self, seconds):
+    """Wait, and go on reading as a terminal does: a frame that it has not taken yet cannot have been read."""
+    end = time.time() + seconds
+    while time.time() < end:
+      if select.select([self.fd], [], [], max(0, end - time.time()))[0]:
+        self.out += os.read(self.fd, 65536).decode("utf-8", "replace")
+
   def status(self):
     self.read()
     _, st = os.waitpid(self.pid, 0)

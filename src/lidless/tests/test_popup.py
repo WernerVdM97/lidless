@@ -83,6 +83,26 @@ class Every(unittest.TestCase):
           self.assertEqual(a.rows, b.rows, (w, h, tier, name))
 
 
+class Shorter(unittest.TestCase):
+  """A question that has fewer names for a low window."""
+  def words(self, h):
+    ask = popup.Ask("clear", "Remove it?", ["loss " * 40, "also " * 10, "backups stay"], None, must=1, grow=2,
+                    shorter=[(["loss " * 20, "also " * 10, "backups stay"], 1, 2), (["loss", "also " * 10, "backups stay"], 1, 2)])
+    c = Canvas(60, h)
+    popup.draw_ask(c, ask)
+    said = "\n".join(c.text())
+    return said.count("loss"), said.count("also"), "yes" in ask.tiles
+
+  def test_fewer_names_before_a_note_is_left_out(self):
+    self.assertEqual(self.words(40), (40, 10, True))
+    seen = [self.words(h) for h in range(5, 41)]
+    tall = [names for names, *_ in seen[popup.TALL - 5:]]
+    self.assertEqual(tall, sorted(tall))
+    self.assertEqual({names for names, *_ in seen}, {0, 1, 20, 40})
+    for names, also, yes in seen:
+      self.assertIn(also, (0, 10) if names == 1 else (0,) if not yes else (10,), names)
+
+
 class Question(unittest.TestCase):
   def drawn(self, w, h, a=None, pointed=None):
     a, c = a or ask(), under(w, h)

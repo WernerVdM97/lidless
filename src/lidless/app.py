@@ -292,6 +292,7 @@ class App:
     self.frame, self.drawn = None, None  # the last one, and its (view, repo)
     self._tap = None  # the last click: (what it pinned or None, when), until a key follows
     self._turned = None  # the last click that changed the view or a box: (where, when), until a key follows
+    self.size, self.unwritten = None, False  # of the window whose question can be read, and is a box not on the terminal yet
     self._early = self._hasty = float("-inf")  # when a y last answered nothing, and when a click on the yes did
     self.askers, self.over = set(), False  # what waits for an answer of swarmdeck beside `deck`; has lidless ended
     # the look the bases belong to, and the questions about the item in the footer: its base, the files it dropped
@@ -491,7 +492,7 @@ class App:
       if self.worker.is_alive():
         wait_out(self.worker, "waiting until %s is done, ctrl-c ends the wait" % (", ".join(self.job.now) or "it"), self.s.g.tier)
     except KeyboardInterrupt:
-      if self.worker.is_alive():
+      if not self.job.ended:  # Python up to 3.12 may say that a thread is done once its join was interrupted
         for line in sweep.left_alone(self.job):
           say(line)
       raise
@@ -554,9 +555,9 @@ class App:
     for asker in [self.deck] + list(self.askers):
       asker.stop()
 
-  def _used(self, folder, agents):
-    """Why a folder is in use. agents: what `_who` gave."""
-    return sweep.in_use(folder, self.agents + (agents or [])) or (sweep.MUTE if agents is None else "")
+  def _used(self, folder, agents, said=False):
+    """Why a folder is in use. agents: what `_who` gave. said: does the question say that swarmdeck gave no answer."""
+    return sweep.in_use(folder, self.agents + (agents or [])) or (sweep.MUTE if agents is None and not said else "")
 
   def ask_clean(self):
     """The question about what is ticked. Each is looked at once more before it is named, and until then there is no yes."""
@@ -580,14 +581,14 @@ class App:
       olds = sweep.again([line for line in lines if "entry" in line])
       items = [line for line in lines if "item" in line]
       agents = self._who() if any(line["item"]["kind"] == "tree" for line in items) else []  # one answer for all of them
-      used = lambda folder: self._used(folder, agents)
+      used = lambda folder: self._used(folder, agents, True)
       until = time.monotonic() + sweep.LOOK_S  # one that stayed gets its time, or the same repo is missed again
       judge = lambda line: off() or sweep.judge(line, files.get(line["key"]), near, used, float("inf") if line["key"] in again else until)
       done = dict(repos.each(lambda i: judge(items[i]), range(len(items)), 4))
       if off():
         return
       got = [(line, done[i]) for i, line in enumerate(items)]
-      self._post(None, "judged", box, page, got, sweep.question(got, olds, self._clean, room))
+      self._post(None, "judged", box, page, got, sweep.question(got, olds, lambda todo: self._clean(todo, mute=agents is None), room, agents is None))
     except Exception as e:
       self._post(None, "judged", box, page, [], popup.Done("nothing was removed", ["%s: %s" % (type(e).__name__, e)]))
 
@@ -595,15 +596,16 @@ class App:
     page.judged(got, self.s.repos)
     self._planned(box, question)
 
-  def _clean(self, todo, title="removing"):
-    """After a yes, and only then, but for what is put back. todo: see `sweep.work`."""
+  def _clean(self, todo, title="removing", mute=False):
+    """After a yes, and only then, but for what is put back. todo: see `sweep.work`. mute: did the question say that
+    swarmdeck does not answer."""
     job = sweep.Job()
-    self._begin(job, job.running, popup.Busy(title, len(todo), bad="not", hints=sweep.HINTS), self._cleaning, todo, sweep.near(self.s.repos))
+    self._begin(job, job.running, popup.Busy(title, len(todo), bad="not", hints=sweep.HINTS), self._cleaning, todo, sweep.near(self.s.repos), mute)
 
-  def _cleaning(self, job, todo, near=()):
+  def _cleaning(self, job, todo, near=(), mute=False):
     error, trash = "", {}
     try:
-      sweep.work(todo, job, lambda *one: self._post(None, "told", one, not one[2]["done"]), near, lambda folder: self._used(folder, self._who()))
+      sweep.work(todo, job, lambda *one: self._post(None, "told", one, not one[2]["done"]), near, lambda folder: self._used(folder, self._who(), mute))
       for path, name in {line["key"][0]: line["at"] for _, line in todo}.items():
         try:
           trash[path] = sweep.removed(path, name)
@@ -612,6 +614,7 @@ class App:
     except Exception as e:
       error = "%s: %s" % (type(e).__name__, e)
     finally:
+      job.ended = True
       self._post(None, "cleaned", len(todo), trash, error)
 
   def _cleaned(self, total, trash, error):
@@ -1090,13 +1093,23 @@ class App:
     self._look()
     return self.frame
 
+  def written(self):
+    """The terminal has the frame, which may take it a while: only from here on can a box be read."""
+    if self.unwritten and self.boxed:
+      self.boxed = time.monotonic()
+    self.unwritten = False
+
   def _draw_box(self, box):
     s = self.s
-    self.boxed = self.boxed or time.monotonic()
+    if not self.boxed:
+      self.boxed, self.unwritten = time.monotonic(), True
     if isinstance(box, popup.Ask):
       hot = time.monotonic() - max(self._early, self._hasty) < HELD
       box.held, box.hasty = hot and self._early >= self._hasty, hot and self._hasty > self._early
       popup.draw_ask(self.frame, box, s.pointed, s.now, s.g.tier, s.sign)
+      size = (self.frame.w, self.frame.h) if "yes" in box.tiles else None
+      if size != self.size:  # there is a yes now, or it has other words above it
+        self.size, self.boxed, self.unwritten = size, time.monotonic(), True
     elif isinstance(box, popup.Busy):
       box.running = self.running()
       popup.draw_busy(self.frame, box, s.now, s.g.tier, s.sign)
@@ -1167,6 +1180,7 @@ def _loop(app):
       app.raw = []
       if out:
         t.write(out)
+      app.written()
       for ev in t.wait(app.patience()):
         if not app.handle(ev):
           return 0

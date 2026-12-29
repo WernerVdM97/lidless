@@ -22,7 +22,7 @@ NAMES = 8  # as many dropped files as a question lists by name
 # as many ignored files and folders as a question lists of one worktree, and in windows that are too low for that
 NAMED = (12, 6), (6, 3), (3, 2), (1, 1)
 MOST = 6  # as many names on the list of `clean_ignored` as it lists of all of them
-MORE = 8  # the lines that a worktree which is not read may still need, beyond those kept free
+MORE = 16  # the lines that a worktree which is not read may still need, beyond those kept free
 MUTE = "swd does not answer: an agent may be at work in it"
 LOOK_S, REST_S = 10, 2  # how long a question, for all its worktrees, and a footer look for sizes and repos
 MAIN = "it is the main checkout: switch it to another branch"
@@ -706,16 +706,33 @@ def again(olds):
 _KEPT = "Backups stay until you remove them, u puts one back."
 
 
+def _off(names, sizes, most, times=None):
+  """What is not on the list, the files first, "" for nothing. most: how many files and folders by name, the rest is
+  counted. times: {name: how many worktrees have it}, what most have comes first then."""
+  often = lambda n: times[n] if times else 1
+  said = [((("%d x " % often(n)) if often(n) > 1 else "") + words, n) for words, n, _ in sorted(_sized(names, sizes), key=lambda one: -often(one[1]))]
+  files, folders = ([one for one in said if one[1].endswith("/") == is_folder] for is_folder in (False, True))
+  left = [[n for _, n in some] for some in (files[most[0]:], folders[most[1]:])]
+  kinds = [many(sum(map(often, some)), kind) for some, kind in zip(left, ("more file", "more folder")) if some]
+  tail = " and %s, %s" % (" and ".join(kinds), _size(*_total(sum(left, []), sizes))) if kinds else ""
+  return ", ".join(words for words, _ in files[:most[0]] + folders[:most[1]]) + tail
+
+
 def _takes(line, got, most):
-  """What goes for good with a worktree and is not on the list, the files first. most: how many files and folders by name."""
-  off = _sized(got.get("rest", []), got.get("sizes", {}))
-  if not off:
-    return ""
-  files, folders = ([one for one in off if one[1].endswith("/") == is_folder] for is_folder in (False, True))
-  left = [n for _, n, _ in files[most[0]:] + folders[most[1]:]]
-  kinds = (len(files[most[0]:]), "more file"), (len(folders[most[1]:]), "more folder")
-  tail = " and %s, %s" % (" and ".join(many(*kind) for kind in kinds if kind[0]), _size(*_total(left, got["sizes"]))) if left else ""
-  return "%s: %s takes along for good: %s%s" % (line["at"], plain(line["name"]), ", ".join(w for w, _, _ in files[:most[0]] + folders[:most[1]]), tail)
+  """What goes for good with a worktree and is not on the list."""
+  off = _off(got.get("rest", []), got.get("sizes", {}), most)
+  return "%s: %s takes along for good: %s" % (line["at"], plain(line["name"]), off) if off else ""
+
+
+def _together(trees, most):
+  """That of several worktrees in one note, each name once."""
+  trees = [got for _, got in trees if got.get("rest")]
+  times, sizes = {}, {}
+  for got in trees:
+    for name in got["rest"]:
+      (n, whole), (had, all_) = got["sizes"].get(name, (0, False)), sizes.get(name, (0, True))
+      times[name], sizes[name] = times.get(name, 0) + 1, (had + n, all_ and whole)
+  return "%s take along for good: %s" % (many(len(trees), "worktree"), _off(times, sizes, most, times)) if trees else ""
 
 
 def _inner(line, p):
@@ -758,11 +775,14 @@ def _lost(line, files):
   return "%s dropped files that no trunk ever had: %s%s" % (named(line), ", ".join(files[:NAMES]), more) if files else ""
 
 
-def _notes(items, olds, files, room, stay=(), most=NAMED[0]):
+def _notes(items, olds, files, room, stay=(), most=NAMED[0], together=False, mute=False):
   """(the notes of a question, how many of the first have to be read, how many say what is lost). files: {key: what goes
-  with a branch or a worktree}, without the key of a worktree that is not read. room: the cells of a line. most: as of `_takes`."""
+  with a branch or a worktree}, without the key of a worktree that is not read. room: the cells of a line. most: as of `_off`.
+  together: one note for all worktrees on what they take along. mute: does swarmdeck not answer."""
   trees = [(line, files[line["key"]]) for line in items if line["item"]["kind"] == "tree" and files.get(line["key"])]
-  must = list(filter(None, (_takes(line, got, most) for line, got in trees)))
+  must = ["swd does not answer: whether an agent is at work in %s cannot be told" % (
+    plain(trees[0][0]["name"]) if len(trees) == 1 else "one of these %d worktrees" % len(trees))] if mute and trees else []
+  must += filter(None, [_together(trees, most)] if together else (_takes(line, got, most) for line, got in trees))
   gone = _olds(olds)
   must += [_inner(line, p) for line, got in trees for p in got.get("repos", [])] + gone
   lost = []
@@ -772,10 +792,10 @@ def _notes(items, olds, files, room, stay=(), most=NAMED[0]):
     elif line["item"]["kind"] == "tree" and files.get(line["key"]):
       lost.append(_lost(line, files[line["key"]]["dropped"]))
   said = must + _weak(items) + list(filter(None, lost))
+  alone = len(items) == 1 and len(said) > len(gone)  # a single one that has a note is named by it
+  said += filter(None, [_listed(got for _, got in trees)])
   grow = len(said)
-  if len(items) > 1 or items and grow == len(gone):  # a single one that has a note is named by it
-    said.append(_names(items, room))
-  said += list(filter(None, [_listed(got for _, got in trees)])) + list(stay) + [_KEPT] * bool(items)
+  said += [_names(items, room)] * bool(items and not alone) + list(stay) + [_KEPT] * bool(items)
   said += [GONE] * any(line["item"]["kind"] == "tree" for line in items)
   return said, len(must), grow
 
@@ -798,10 +818,10 @@ def rows(lines, files, room):
   return sum(len(popup._wrap(note, room)) for note in _notes(items, olds, _known(files), room)[0]) + 3 * unread(lines, files)
 
 
-def question(got, olds, action, room=popup.room(popup.MAX_W + 2)):
+def question(got, olds, action, room=popup.room(popup.MAX_W + 2), mute=False):
   """The box for what `judge` gave, [(line, (why, what goes, exact))], and the old backups. action: what a yes calls, with
   [("remove" or "empty", line)], each with the proof that is named here, and of a worktree the names and repos. room: the
-  cells of a line in it."""
+  cells of a line in it. mute: does swarmdeck not answer."""
   go, files = [], {}
   for line, (why, gone, exact) in got:
     if why:
@@ -816,7 +836,7 @@ def question(got, olds, action, room=popup.room(popup.MAX_W + 2)):
   stay = ["%s stays: %s" % (named(line), why) for line, (why, *_) in got if why]
   if not go + olds:
     return popup.Done("nothing can go", stay, bad=False)
-  (notes, must, grow), *shorter = (_notes(go, olds, files, room, stay, most) for most in NAMED)
+  (notes, must, grow), *shorter = (_notes(go, olds, files, room, stay, most, together, mute) for together in (False, True) for most in NAMED)
   todo = [("remove", line) for line in go] + [("empty", line) for line in olds]
   return popup.Ask("clear", ask(go + olds), notes, lambda: action(todo), must=must, grow=grow, shorter=shorter)
 
@@ -824,9 +844,9 @@ def question(got, olds, action, room=popup.room(popup.MAX_W + 2)):
 # working ----------------------------------------------------------------
 class Job:
   """As that of `act.py`. What has begun is never cut short, so there is nothing to end. locks: of the worktree that is being
-  removed, () for anything else."""
+  removed, () for anything else. ended: has all of it come to its end."""
   def __init__(self):
-    self.stop, self.now, self.folder, self.locks = threading.Event(), [], "", ()
+    self.stop, self.now, self.folder, self.locks, self.ended = threading.Event(), [], "", (), False
 
   end = None
 

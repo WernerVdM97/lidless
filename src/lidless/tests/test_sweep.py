@@ -12,7 +12,7 @@ import time
 import unittest
 from unittest import mock
 
-from lidless import clean, config, deck, github, landed, popup, repos, sweep, views
+from lidless import app, clean, config, deck, github, landed, popup, repos, sweep, views
 from lidless.app import HELD, TWICE, UNREAD, App
 from lidless.glyphs import SPIN, TIERS, spinner
 from lidless.views import LOOKING, ago
@@ -705,6 +705,42 @@ class Asking(Fake):
         self.key("esc")
         self.open()
 
+  def test_a_resize_has_to_be_read_as_well(self):
+    clock, begun = [100.0], lambda: "_cleaning" in self.later.waiting
+    with mock.patch("lidless.app.time.monotonic", lambda: clock[0]):
+      self.open()
+      self.key("a", "enter")
+      self.run_it("_judge")
+      for before in ((30, 6), (100, 30)):  # no room for a yes, and other rows
+        self.app.draw(*before)
+        clock[0] += 9
+        self.app.draw(100, 36)
+        self.app.handle(("key", "y"))
+        self.assertFalse(begun(), before)
+      clock[0] += HELD + UNREAD
+      self.app.draw(100, 36)
+      self.app.handle(("key", "y"))
+      self.assertTrue(begun())
+
+  def test_a_question_that_the_terminal_has_not_taken_yet(self):
+    clock, events = [100.0], [[("key", "y")], [("key", "ctrl-c")]]
+
+    class Slow:
+      wake = aside = lambda *_: None
+      __enter__, __exit__ = lambda t: t, lambda t, *_: None
+      size = lambda t: (100, 36)
+      wait = lambda t, seconds: events.pop(0)
+
+      def write(self, out):
+        clock[0] += 9 if "(y)es" in out else 0
+    with mock.patch("lidless.app.time.monotonic", lambda: clock[0]), mock.patch("lidless.app.term.Terminal", Slow):
+      self.open()
+      self.key("a", "enter")
+      self.run_it("_judge")
+      app._loop(self.app)
+    self.assertEqual(events, [])
+    self.assertNotIn("_cleaning", self.later.waiting)
+
   def test_a_double_click_on_the_yes_to_come_is_none(self):
     self.open()
     self.key("a", "enter")
@@ -824,23 +860,28 @@ class Asking(Fake):
     self.assertTrue(self.s.box.ready)
 
   def test_an_swd_that_does_not_answer(self):
-    asked, says = [], [None]
-    with mock.patch("lidless.deck.Deck.who", lambda deck: asked.append(1) or says[0]):
+    asked = []
+    with mock.patch("lidless.deck.Deck.who", lambda deck: asked.append(1)):
       self.open(trees())
       self.key("a")
       said = self.ask()
-      self.assertIn("nothing can go", said)
-      self.assertIn("worktree det stays: " + sweep.MUTE, said)
+      self.assertIn("swd does not answer: whether an agent is at work in one of these 2 worktrees cannot be told", said)
+      self.assertGreater(self.s.box.must, 0)
       self.assertEqual(len(asked), 1)  # one answer for all of them
-      says[0] = []
-      self.app.boxed -= UNREAD
-      self.key("x")
-      self.load(trees())
-      self.look()
-      self.load(trees())
-      self.look()
+      self.yes()
+      with mock.patch.object(sweep, "work") as work:
+        self.run_it("_cleaning")
+      used = work.call_args[0][4]
+      self.assertEqual(used("/code/x/det"), "")  # it was said, so a yes will do
+      self.app.agents = [("/code/x/det", {})]
+      self.assertEqual(used("/code/x/det"), "an agent is at work in it")
+
+  def test_an_swd_that_stops_to_answer_after_the_question(self):
+    says = [[]]
+    with mock.patch("lidless.deck.Deck.who", lambda deck: says[0]):
+      self.open(trees())
       self.key("a")
-      self.assertIn("Remove 2 worktrees", self.ask())
+      self.assertNotIn("swd", self.ask())
       says[0] = None
       self.yes()
       self.run_it("_cleaning")
@@ -927,11 +968,15 @@ class Working(Fake):
 
   def test_ctrl_c_while_quitting_waits(self):
     self.begin()
-    self.app.worker = mock.Mock(**{"is_alive.return_value": True, "join.side_effect": [None, KeyboardInterrupt]})
+    self.app.worker = mock.Mock(**{"is_alive.side_effect": [True, False], "join.side_effect": [None, KeyboardInterrupt]})  # as in Python 3.12, see `finish`
     self.app.job.now = ["a: x"]
     with mock.patch("sys.stderr", io.StringIO()) as err, self.assertRaises(KeyboardInterrupt):
       self.app.finish()
     self.assertEqual(err.getvalue().splitlines()[1:], ["lidless: git may not be done with a: x: start lidless again to see"])
+    self.app.job.ended, self.app.worker.join.side_effect = True, KeyboardInterrupt
+    with mock.patch("sys.stderr", io.StringIO()) as err, self.assertRaises(KeyboardInterrupt):
+      self.app.finish()
+    self.assertEqual(err.getvalue(), "")
 
   def left(self):
     """What quitting says when the work has come to its end."""
@@ -1639,6 +1684,7 @@ class Hints(Fake):
       self.s.page.at = next(k for k, line in self.s.page.lines.items() if "entry" in line and line["name"] == name)
       self.assertEqual("u" in self.hints(), want, name)
 
+  @mock.patch.dict(os.environ, LIDLESS_LAZYGIT="/bin/lazygit")
   def test_no_lazygit_without_a_checkout(self):
     self.app.s.lazygit = "lazygit"
     self.load(repo("a", [branch("x", commit=1)]))
@@ -2416,8 +2462,28 @@ class Removal(TreeCase):
       seen.append(said.count(".env"))
     self.assertEqual((seen[0], seen[-1], sorted(seen, reverse=True)), (36, 3, seen))
     self.assertIn("and 11 more files and 5 more folders, 110 KB", said)
-    self.assertIn("too small to name what goes for good", self.said(50, 16))
-    self.assertNotIn("yes", self.s.box.tiles)
+    said = self.said(50, 16)
+    self.assertIn("yes", self.s.box.tiles)
+    self.assertIn("3 worktrees take along for good: 3 x a-rather-long-name-00.env 2.7 KB, 3 x build-with-a-long-name-0 60 KB and 33 more files and 15 more folders, 330 KB", said)
+
+  def test_the_tiles_stay_for_many_names_of_one_that_was_not_read(self):
+    t = self.add()
+    self.ignore("*.env", "build*/", "log/")
+    self.put(t.d, "log/run.txt", "x" * 3000)
+    for n in range(12):
+      self.put(t.d, "a-rather-long-name-of-a-file-%02d.env" % n, "x" * 900)
+    self.open()
+    self.tick("wt")
+    for w, h in ((50, 39), (100, 30), (148, 39)):
+      with self.subTest((w, h)):
+        self.key("enter")
+        self.app.draw(w, h)
+        waiting = self.s.box.waiting
+        self.run_it("_judge")
+        self.assertIn("log: 3.0 KB", self.said(w, h))  # what is on the list is no longer folded
+        self.assertEqual(self.s.box.tiles["yes"], waiting)
+        self.app.handle(("key", "n"))
+        self.s.page.files.clear()  # as if nobody had read it
 
   def test_a_small_file_is_named_before_what_is_large(self):
     t = self.add()
@@ -2658,11 +2724,11 @@ class Live(test_app.Live):
     os.write(self.fd, b"\r")
     self.seen(r"Backups stay[\s\S]*\(y\)es")  # "(y)es" stands there before the question does
     self.assertIn("refs/heads/topic", c.refs())
-    time.sleep(UNREAD + .1)
+    self.rest(UNREAD + .1)
     os.write(self.fd, b"y")
     self.seen("2 removed")
     self.assertNotIn("refs/heads/topic", c.refs())
-    time.sleep(UNREAD + .1)
+    self.rest(UNREAD + .1)
     os.write(self.fd, b"x")
     time.sleep(.3)
     os.write(self.fd, b"q")
@@ -2676,7 +2742,7 @@ class Live(test_app.Live):
     for _ in range(2):  # the stash and the branch, whichever comes first
       os.write(self.fd, b"u")
       self.seen("1 put back")
-      time.sleep(UNREAD + .1)
+      self.rest(UNREAD + .1)
       os.write(self.fd, b"x")
       time.sleep(.3)
       os.write(self.fd, b"G")
@@ -2694,7 +2760,7 @@ class Live(test_app.Live):
     self.seen("remove 1")
     os.write(self.fd, b"\r")
     self.seen(r"Backups stay[\s\S]*\(y\)es")  # "(y)es" stands there before the question does
-    time.sleep(UNREAD + .1)
+    self.rest(UNREAD + .1)
     os.write(self.fd, b"y")
     until = time.time() + 20
     while time.time() < until and not os.path.exists(flag):
@@ -2713,7 +2779,7 @@ class Live(test_app.Live):
       f.write("mine\n")
     os.mkdir(bin_)
     with open(os.path.join(bin_, "git"), "w") as f:  # a git that takes its time and then refuses
-      f.write("#!/bin/sh\ncase \"$*\" in *'worktree remove'*) touch '%s'; while [ ! -e '%s' ]; do sleep .05; done; touch '%s.done'; exit 1;; esac\nexec '%s' \"$@\"\n"
+      f.write("#!/bin/sh\ncase \"$*\" in *'worktree remove'*) touch '%s'; while [ ! -e '%s' ] && [ -e \"$0\" ]; do sleep .05; done; touch '%s.done'; exit 1;; esac\nexec '%s' \"$@\"\n"
               % (going, go, go, shutil.which("git")))
     os.chmod(os.path.join(bin_, "git"), 0o755)
     self.addCleanup(lambda: open(go, "w").close())
@@ -2728,7 +2794,7 @@ class Live(test_app.Live):
     self.seen("remove 1")
     os.write(self.fd, b"\r")
     self.seen(r"takes along for good[\s\S]*\(y\)es")
-    time.sleep(UNREAD + .1)
+    self.rest(UNREAD + .1)
     os.write(self.fd, b"y")
     _until(lambda: os.path.exists(going))
     os.write(self.fd, b"\x03")

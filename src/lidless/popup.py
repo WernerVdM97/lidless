@@ -28,7 +28,7 @@ CLOSE = ("close", "ok", "fg", "surface_2", "surface_3")
 class Ask:
   """must: how many of the notes, the first ones, have to be read before a yes: without room for them there is none.
   grow: how many of the first name a loss, the box grows for them while the window has room.
-  shorter: the same with fewer names, [(notes, must, grow)], for a window that is too low for what has to be read.
+  shorter: the same with fewer names, [(notes, must, grow)], for a window that is too low.
   rows: the lines of notes a box that is not ready keeps free for those of the question to come. more: how many may come
   beyond these, for which it stands as much lower as the window allows."""
   def __init__(self, title, question, notes, action, ready=True, must=0, rows=0, grow=0, more=0, shorter=()):
@@ -164,6 +164,14 @@ def _sign(now, tier):
   return lambda words="": (spinner(now, tier) + " " + words).rstrip()
 
 
+def _words(ask, n, free):
+  """(the notes, how many have to be read, how many name a loss), with as many names as leave room for all that names a
+  loss, else for all that has to be read, else with the fewest. free: the lines there are, of n cells."""
+  tries = [(ask.notes, ask.must, ask.grow)] + ask.shorter
+  lines = lambda notes, k: sum(len(_wrap(t, n)) for t in notes[:k]) + (len(notes) > k)
+  return next((t for least in (2, 1) for t in tries if lines(t[0], t[least]) <= free), tries[-1])
+
+
 def draw_ask(c, ask, pointed=None, now=0, tier=None, sign=None):
   first = ask.after or ask
   steady = ask.after or not ask.ready  # in the place the waiting box has, else as large as its words
@@ -180,10 +188,9 @@ def draw_ask(c, ask, pointed=None, now=0, tier=None, sign=None):
   asked, area, top, kept = _kept(c, first) if steady else (0, 0, 0, 0)
   taken = lambda k: len(sum(notes[:k], [])) + (len(notes) > k)  # the lines that the first k take
   must, grow = ask.must, ask.grow
-  for fewer, *counts in ask.shorter if ask.ready else ():
-    if taken(must) <= left:
-      break
-    notes, (must, grow) = [_wrap(t, n) for t in fewer], counts
+  if ask.shorter and ask.ready:
+    words, must, grow = _words(ask, n, left)
+    notes = [_wrap(t, n) for t in words]
   warn = len(sum(notes[:must], []))  # the lines in the warning colour
   if taken(must) > left and must:
     seen, notes = False, [_wrap(t, n) for t in SMALL]

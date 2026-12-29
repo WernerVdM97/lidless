@@ -414,12 +414,12 @@ class Live(test_app.Live):
     self.read(r"Fetch 1 repo\?")
     self.read(r"\(y\)es")
     self.assertIn("feature/x", self.git("app", "branch", "-r"))
-    time.sleep(UNREAD + .1)
+    self.rest(UNREAD + .1)
     os.write(self.fd, b"y")
     self.read("1 fetched")
     self.read("its last commit was")
     self.assertNotIn("feature/x", self.git("app", "branch", "-r"))
-    time.sleep(UNREAD + .1)
+    self.rest(UNREAD + .1)
     os.write(self.fd, b"q")
     time.sleep(.3)
     os.write(self.fd, b"q")
@@ -442,7 +442,7 @@ class Live(test_app.Live):
     self.read("safe")
     os.write(self.fd, b"\x06")
     self.read(r"Fetch 1 repo\?[\s\S]*\(y\)es")  # "(y)es" stands there before the question does
-    time.sleep(UNREAD + .1)
+    self.rest(UNREAD + .1)
     os.write(self.fd, b"y")
     until = time.time() + 20
     while time.time() < until and not (os.path.exists(pid) and os.path.getsize(pid)):
@@ -500,11 +500,11 @@ class Live(test_app.Live):
     self.read("0 fetched, 1 not")
     self.assertTrue(self.dead(pid))
     self.git("app", "config", "remote.origin.url", self.up)
-    time.sleep(UNREAD + .1)
+    self.rest(UNREAD + .1)
     seen = len(self.out)
     os.write(self.fd, b"\x06")
     self.read(r"(?s)0 fetched.*Fetch 1 repo\?.*\(y\)es")  # the question, not the box that waits for it
-    time.sleep(UNREAD + .1)
+    self.rest(UNREAD + .1)
     os.write(self.fd, b"y")
     self.read("1 fetched")
     self.assertGreater(len(self.out), seen)
