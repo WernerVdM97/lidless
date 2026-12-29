@@ -126,7 +126,7 @@ In the dashboard: <kbd>A</kbd> to <kbd>Z</kbd> open a repo, <kbd>↑</kbd> <kbd>
 | --- | --- |
 | 🎨 [hue-maxxing](https://github.com/WernerVdM97/hue-maxxing) | one theme for all of it; `huemax set nord` and lidless follows on its next frame |
 | 🌿 [lazygit](https://github.com/jesseduffield/lazygit) | <kbd>Ctrl</kbd> <kbd>g</kbd> opens it on the selected repo |
-| 🐝 swarmdeck (`swd`) | every repo's face stands before its name, bright while an agent works there and muted when none does |
+| 🐝 [swarmdeck](https://github.com/WernerVdM97/swarmdeck) | the dashboard for your agents; one newer than 0.2.0 puts every repo's face before its name, bright while an agent works there and muted when none does |
 
 ## Docs
 
