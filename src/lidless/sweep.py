@@ -1,9 +1,9 @@
-"""The page that clears: what `clean.py` may remove, the worktrees that can go by hand, the ticks, the question before it
+"""The page that clears: what `clean.py` may remove, branches, stashes and worktrees, the ticks, the question before it
 and what came of it.
 
-`Page` is what is on it, `App` runs the threads. A line is an item of `clean.candidates` or an entry of `clean.trash` with
+`Page` is what is on it, `App` runs the threads. A line is an item for `clean.remove` or an entry of `clean.trash` with
 what is drawn beside it. Its key names the repo, the kind, the name and the commit, never a place: a tick belongs to that,
-and that is what `clean.remove` gets. A line of a worktree has a command in its footer instead, and is never ticked.
+and that is what `clean.remove` gets. A line of a worktree also has a command in its footer, to remove it by hand.
 Nothing here writes, but `work`, which runs after a yes, or for `u`, which only adds.
 """
 import os
@@ -11,14 +11,18 @@ import shlex
 import threading
 import time
 
-from . import clean, popup, repos
+from . import clean, config, deck, popup, repos
 from .canvas import Canvas
 from .glyphs import cells, cut, spinner
 from .glyphs import clean as plain
 from .views import KINDS, about, ago, exit_button, footer, many, pack, proving, scrollbar, since, tell
 
 NAMES = 8  # as many dropped files as a question lists by name
-NO_REMOVE = "lidless removes no worktree: y copies the command"
+MOST = 6  # as many ignored names as a question lists of one worktree
+LOOK_S, REST_S = 10, 2  # how long a question, for all its worktrees, and a footer look for sizes and repos
+MAIN = "it is the main checkout: switch it to another branch"
+UNTOLD = "whether it can go cannot be told"
+GONE = "Ignored files do not come back."
 WEAKER = "weaker proof: every version of its files was there, not the change as one"
 HINTS = "esc stops after this one", "stopping after this one"
 
@@ -67,20 +71,48 @@ def _trees(r, offered):
     if t["path"] and proof:
       ts = next((b["ts"] for b in r["branches"] if b["name"] == t["branch"]), t["ts"])
       key = r["path"], "tree", t["path"], t["oid"]
-      out[key] = {"tree": t, "key": key, "ts": ts, "name": os.path.basename(t["path"]), "why": proof[0], "exact": proof[1],
-                  "branch": t["branch"], "main": main}
+      item = {"repo": r["path"], "kind": "tree", "name": t["path"], "oid": t["oid"], "branch": t["branch"], "main": main,
+              "why": proof[0], "exact": proof[1]}
+      out[key] = {"tree": t, "item": item, "key": key, "ts": ts, "name": os.path.basename(t["path"]), "at": r["name"],
+                  "why": proof[0], "exact": proof[1], "branch": t["branch"], "main": main}
   return out
 
 
 def removed(path, name):
   """The lines of what lies in the trash of a repo."""
   return [{"entry": e, "key": (path, "trash", e["folder"], e["kind"], e["name"]), "ts": e["at"], "at": name,
-           "name": e["message"] or "stash " + e["oid"][:7] if e["kind"] == "stash" else e["name"]} for e in clean.trash(path)]
+           "name": _called(e)} for e in clean.trash(path)]
 
 
-def judge(line, files=None):
-  """(why an item would stay or "", the files it dropped, None when that cannot be told, is its proof exact). Runs git."""
-  why, exact = clean.check(line["item"]["repo"], line["item"], time.time())
+def _called(e):
+  if e["kind"] == "stash":
+    return e["message"] or "stash " + e["oid"][:7]
+  return e["kind"] == "tree" and os.path.basename(e["path"]) or e["name"]
+
+
+def in_use(folder, agents):
+  """Why a worktree is not to be removed for who is in its folder, or "". agents: as `deck.parse` gives them."""
+  try:
+    here = [os.getcwd()]
+  except OSError:
+    here = []
+  if deck.inside(folder, here):
+    return "lidless runs in it"
+  return "an agent is at work in it" if deck.inside(folder, [d for d, _ in agents]) else ""
+
+
+def judge(line, files=None, near=(), used=None, until=None):
+  """(why an item would stay or "", what goes with it, is its proof exact). Runs git. What goes is of a branch the files it
+  dropped, None when that cannot be told, of a worktree what `dropped` gives, read anew. near, used (gives why a folder
+  is in use) and until (the clock by which its sizes are to be read) are for a worktree."""
+  item = line["item"]
+  if item["kind"] == "tree":
+    why, exact = used(item["name"]) if used else "", item["exact"]
+    if not why:
+      why, exact = clean.check(item["repo"], item, time.time(), near)
+    got = None if why else dropped(line, near, until)
+    return why or (UNTOLD if got is None else got["why"]), got, exact
+  why, exact = clean.check(item["repo"], item, time.time())
   if not why and files is None:
     files = dropped(line)
   return why, files, exact
@@ -91,21 +123,33 @@ def near(rs):
   return [p for r in rs for p in [r["path"]] + [t["path"] for t in r["trees"]] if p]
 
 
-def dropped(line, around=()):
-  """What the footer of a line waits for: of a branch the files it dropped, of a worktree what `clean.worktree` says.
-  around: what `near` gave, for a worktree."""
+def dropped(line, around=(), until=None):
+  """What the footer of a line waits for: of a branch the files it dropped, of a worktree what `clean.worktree` says, and
+  where something ignored goes with it "sizes" and "repos" of `clean.look`, and those names as "listed" in `clean_ignored`
+  and the "rest". around: what `near` gave, for a worktree. until: the clock at which the sizes are cut off."""
   try:
-    if "tree" in line:
-      return clean.worktree(line["tree"], line["main"], around)
-    return clean.dropped(line["item"]["repo"], line["item"])
+    if "tree" not in line:
+      return clean.dropped(line["item"]["repo"], line["item"])
+    got = clean.worktree(line["tree"], line["main"], around)
+    if got["goes"]:
+      # some gits name a folder and a file in it as well, which is in its size already
+      outer = [n for n in got["goes"] if not any(m != n and m.endswith("/") and n.startswith(m) for m in got["goes"])]
+      listed, rest = clean.expected(outer, config.load().items("clean_ignored"))
+      seconds = REST_S if until is None else max(0, until - time.monotonic())
+      sizes, found = clean.look(line["tree"]["path"], rest + listed, seconds)  # the rest first, should the time run out
+      got.update(listed=listed, rest=rest, sizes=sizes, repos=found)
+    return got
   except Exception:  # said as such, and never taken for none
     return None
 
 
 # the page ---------------------------------------------------------------
 class Page:
-  def __init__(self, only, under):
+  def __init__(self, only, under, in_use=lambda folder: ""):
     self.only, self.under = only, under  # the path of the one repo it is about, or ""; the view it was opened from
+    # of worktrees: why its folder is in use, and why it is, as of the last `lay`; why the last read said no; those that
+    # stayed after a yes, whose next question takes its time
+    self.in_use, self.used, self.refused, self.again = in_use, {}, {}, set()
     self.found = {}  # {path: what `look` gave}
     self.due, self.reading, self.turn = set(), False, 0  # paths to look at; is that going on; a removal makes an earlier look worthless
     self.over = False  # something went, and the repos have not been scanned since
@@ -122,7 +166,7 @@ class Page:
     """New repos: all of it is to be looked at again."""
     paths = {r["path"] for r in self.scope(rs)}
     self.found = {p: f for p, f in self.found.items() if p in paths}
-    self.due, self.over, self.files = paths, False, {}
+    self.due, self.over, self.files, self.refused = paths, False, {}, {}
     self.stays, self.later = self.later, {}
     self.lay(rs)
 
@@ -137,9 +181,12 @@ class Page:
     for what, line, result in told:
       if what == "remove":
         if result["done"]:
-          self.found.get(line["key"][0], {"items": {}})["items"].pop(line["key"], None)
+          for kind in ("items", "trees"):
+            self.found.get(line["key"][0], {}).get(kind, {}).pop(line["key"], None)
         else:
           self.stays[line["key"]] = result["why"]
+          if line["key"][1] == "tree":
+            self.again.add(line["key"])
       self.ticks.pop(line["key"], None)
     self.later = dict(self.stays)  # the scan that comes next is of our own doing, so what was said still holds
     for path, lines in trash.items():
@@ -168,6 +215,7 @@ class Page:
     self.rows += [("gap", None, "")] * bool(self.rows and errors) + [("error", None, e) for e in errors]
     self.lines = {k: line for _, k, line in self.rows if k}
     self.keys = list(self.lines)
+    self.used = {k: self.in_use(line["tree"]["path"]) for k, line in self.lines.items() if "tree" in line}
     if self.at not in self.lines:
       self.at = self.keys[min(was, len(self.keys) - 1)] if self.keys else None
     # one commit may be stashed under two messages
@@ -181,11 +229,15 @@ class Page:
   # ticks
   def why_not(self, key):
     """Why an item stays, as far as is known, or ""."""
-    return "" if key[1] == "trash" else self.stays.get(key) or self.found.get(key[0], {}).get("barred", "")
+    if key[1] == "trash":
+      return ""
+    line = self.lines.get(key)
+    main = MAIN if line and "tree" in line and line["tree"]["main"] else ""
+    return self.stays.get(key) or self.found.get(key[0], {}).get("barred", "") or main or self.used.get(key) or self.refused.get(key, "")
 
   def may(self, key):
     """Can it be ticked?"""
-    if key not in self.lines or key[1] == "tree":
+    if key not in self.lines:
       return False
     return old(self.lines[key]) if key[1] == "trash" else not self.why_not(key)
 
@@ -195,13 +247,25 @@ class Page:
       del self.ticks[key]
     elif self.may(key):
       self.ticks[key] = self.lines[key]
-    elif key in self.lines and key[1] == "tree":
-      got = self.files.get(key, {})
-      why = "whether it can go cannot be told" if got is None else got.get("why") or self.why_not(key)
-      return "no command: " + why if why else NO_REMOVE
     elif key in self.lines:
       return self.why_not(key) or "u puts it back"
     return ""
+
+  def read(self, key, got, rs):
+    """What the footer of a line waited for is in. What the disk refuses of a worktree takes its box and its tick."""
+    self.files[key] = got
+    if key in self.lines and "tree" in self.lines[key]:
+      why = UNTOLD if got is None else got["why"]
+      if why:
+        self.refused[key] = why
+      else:
+        self.refused.pop(key, None)
+      self.lay(rs)
+
+  def no_command(self, key):
+    """Why the footer of a worktree has none."""
+    got = self.files.get(key, {})
+    return "no command: " + (UNTOLD if got is None else got.get("why") or self.why_not(key))
 
   def sure(self):
     """What `tick_all` ticks."""
@@ -222,6 +286,7 @@ class Page:
         self.stays[line["key"]] = why
       else:
         self.files[line["key"]] = files
+        self.refused.pop(line["key"], None)
     self.lay(rs)
 
   # moving
@@ -253,7 +318,8 @@ class Page:
     """[(name, words)] of the footer for what is the line's own action, name None for a place that is only kept."""
     if key[1] == "tree":
       command = self.command(key)
-      return [("copy-command" if command else None, "copy command")] * bool(command or self.coming(key))
+      tick = [("tick", "untick" if key in self.ticks else "tick")] * self.may(key)  # first: the other one may go
+      return tick + [("copy-command" if command else None, "copy command")] * bool(command or self.coming(key))
     if key[1] == "trash":
       return [("put-back", "put back")] + [("tick", "untick" if key in self.ticks else "tick")] * self.may(key)
     return [("tick", "untick" if key in self.ticks else "tick")] * self.may(key)
@@ -312,7 +378,7 @@ class Page:
     command = self.command(key)
     if not command:
       return _fit(why + [(0, False, fold("no command: " + x, 3, fg="orange", bold=True))
-                         for x in filter(None, (got["why"], self.why_not(key)))], n)
+                         for x in dict.fromkeys((got["why"], self.why_not(key))) if x], n)
     shown = command if cells(command) <= room else "too long to show here, y copies it"
     parts = why + [(1, False, [[(shown, {"bold": True, "apart": True})]])]
     lost = []
@@ -324,7 +390,15 @@ class Page:
       lost.append("%s that only its reflog holds %s too" % (many(got["reflog"], "commit"), "goes" if got["reflog"] == 1 else "go"))
     elif got["reflog"] is None:
       lost.append("cannot tell what its reflog holds")
-    goes, rest = _goes(got["goes"], room), []
+    sizes, rest = got.get("sizes", {}), []
+    off = [words for words, _, _ in _sized(got.get("rest", []), sizes)]
+    goes = [_goes(off, room)] if off or not got["goes"] else []
+    lost += [_repo_line(p) for p in got.get("repos", [])]
+    on = got.get("listed", [])
+    if on:
+      size = "  " + _size(*_total(on, sizes))
+      head = _named("", [words for words, _ in _plain_names(on, sizes)], room - cells(size), ("name on the list", "names on the list"))
+      rest.append((4, False, [[(head + size, {"fg": "fg_mute"})]]))
     alone = got["alone"] or not (t["upon"] or t["local"] or t["tag"] or t["landed"] and t["landed"]["kind"] == "ancestor")
     if line["branch"]:
       end = " stays: ctrl-r, then tick it here"
@@ -334,10 +408,13 @@ class Page:
       rest.append((3, True, fold("its commit %s is then on no branch" % t["oid"][:10], 1, fg="orange")))
     if not line["exact"]:
       rest.append((5, False, fold(WEAKER, 2, fg="yellow")))
-    said = [goes] + lost
+    said = goes + lost
     if len(parts) + len(said) + len(rest) > n:  # beside each other where they fit, and what is not lost needs no words
       said = _beside(said[1:] if got["goes"] == [] and lost else said, room)
-    parts += [(2, x != "nothing ignored goes along", [[(x, {"fg": "fg_mute" if x == "nothing ignored goes along" else "orange"})]]) for x in said]
+    for x in said:
+      style = {"fg": "fg_mute" if x == "nothing ignored goes along" else "orange"}
+      lines = fold(x, 2, **style) if n > 3 else [[(x, style)]]  # a low footer has a line for it, cut
+      parts.append((2, x != "nothing ignored goes along", lines))
     return _fit(parts + rest, n)
 
   def notes(self, s):
@@ -355,25 +432,23 @@ class Page:
     if self.may(key):
       ticked = key in self.ticks
       c.put(y, 1, "[%s]" % (g["ok"] if ticked else " "), "orange" if ticked else "fg", bold=ticked)
-    if "tree" in line:  # no box: it cannot be ticked
-      c.put(y, 5, g["worktree"], "fg_mute")
-      c.put(y, 7, cut(line["name"], split - 9), "fg_mute", bold=on, italic=True)
-      c.right(y, w - 2, ago(line["ts"], s.now) if line["ts"] else "", fg="fg_mute")
-      words = ("" if line["exact"] else "weaker: ") + line["why"] + (", on " + line["branch"] if line["branch"] else "")
-      c.put(y, split, cut(words, w - 7 - split), "green" if line["exact"] else "yellow", italic=True)
-      return
     trash = "entry" in line
     kind = line["entry"]["kind"] if trash else line["item"]["kind"]
-    c.put(y, 5, g["stash"] if kind == "stash" else g[KINDS[repos.letter(line["name"]) if trash else line["letter"]]], "fg_mute")
+    mark = g[{"stash": "stash", "tree": "worktree"}[kind]] if kind in ("stash", "tree") else g[KINDS[repos.letter(line["name"]) if trash else line["letter"]]]
+    c.put(y, 5, mark, "fg_mute")
     c.put(y, 7, cut(line["name"], split - 9), "fg_mute" if why or trash else "fg", bold=on)
     c.right(y, w - 2, ago(line["ts"], s.now) if line["ts"] else "", fg="fg_mute")
     if trash:
-      words, colour = "of %s%s" % (line["at"], ", is back" if back(s, line) else ""), "fg_mute"
-    elif key in self.stays:
+      e = line["entry"]
+      how = (", on " + e["branch"] if e["branch"] else ", detached") if kind == "tree" else ""
+      words, colour = "of %s%s%s" % (line["at"], how, ", is back" if back(s, line) else ""), "fg_mute"
+    elif why and (key in self.stays or why != self.found.get(key[0], {}).get("barred")):
       words, colour = "stays: " + why, "orange"
     else:
       exact = line["item"]["exact"]  # the title of the repo says why, when none in it may go
       words, colour = ("" if exact else "weaker: ") + line["item"]["why"], "fg_mute" if why else "green" if exact else "yellow"
+      if kind == "tree" and line["item"]["branch"]:
+        words += ", on " + line["item"]["branch"]
     c.put(y, split, cut(words, w - 7 - split), colour)
 
   def _footer(self, s, c, fh):
@@ -390,9 +465,10 @@ class Page:
       return footer(s, c, fh, act, line["name"], "green" if line["exact"] else "yellow", self._tree(line, room, fh - 3, spinner(s.now, s.g.tier)))
     if "entry" in line:
       e, mute = line["entry"], {"fg": "fg_mute"}
+      left = {"branch": "by hand its settings do not come back", "tree": GONE.lower().rstrip(".")}.get(e["kind"], "")
       lines = [[("removed %s from %s" % (since(line["ts"], s.now) if line["ts"] else "at a time not known", line["at"]), {}), ("it is back" if back(s, line) else "", {"fg": "green"})],
                [("u puts it back", {"bold": True}), ("tick it to remove it for good" if old(line) else "", mute)],
-               [(by_hand(e, room), mute)], [("by hand its settings do not come back" if e["kind"] == "branch" else "", mute)],
+               [(by_hand(e, room), mute)], [(left, mute)],
                [("the backup is " + e["refs"][0][0], mute)], [(loose(line).lstrip(",; "), mute)]]
       return footer(s, c, fh, act, line["name"], "fg", pack(lines, fh - 3, c.w))
     title, colour, rest = about(s, r, b, c.w)
@@ -439,6 +515,35 @@ def _named(head, names, room, what):
   return best or head + many(len(names), *what)
 
 
+def _size(n, whole):
+  return clean.say_size(n, whole) if n or whole else "not counted"  # "over 0 B" would be made up
+
+
+def _total(names, sizes):
+  each = [sizes.get(n, (0, False)) for n in names]
+  return sum(n for n, _ in each), all(whole for _, whole in each)
+
+
+def _by_size(names, sizes):
+  """The largest first, and before them what was not counted at all."""
+  return sorted(names, key=lambda n: (sizes.get(n, (0, False)) != (0, False), -sizes.get(n, (0, False))[0]))
+
+
+def _sized(names, sizes):
+  """[(a name with its size, the name as git has it, bytes)]"""
+  return [("%s %s" % (plain(n.rstrip("/")), _size(*sizes.get(n, (0, False)))), n, sizes.get(n, (0, False))[0]) for n in _by_size(names, sizes)]
+
+
+def _plain_names(names, sizes):
+  """[(a name, the name as git has it)], the largest first."""
+  return [(plain(n.rstrip("/")), n) for n in _by_size(names, sizes)]
+
+
+def _repo_line(p):
+  """Of a repo in the folder of a worktree, for its footer. What was not read may be no repo."""
+  return ("a git repo in %s: %s" if p["read"] else "not known whether a git repo goes: %s, %s") % (p["path"], p["what"])
+
+
 def _beside(texts, room):
   """The texts, those that fit on one line joined."""
   out = []
@@ -480,13 +585,31 @@ def old(line):
 def back(s, line):
   """Is what was removed there again?"""
   e, r = line["entry"], s.repo_at(line["key"][0])
+  if s.page and s.page.over:  # the repos are from before the work
+    return False
   if e["kind"] == "stash":
     return bool(r) and any(b["oid"] == e["oid"] and e["message"] in ("", b["subject"]) for b in r["stashes"])
+  if e["kind"] == "tree":
+    return bool(r) and any((t["path"], t["oid"]) == (e["path"], e["oid"]) for t in r["trees"])
   return bool(r) and any((b["name"], b["oid"]) == (e["name"], e["oid"]) for b in r["branches"])
+
+
+def _by_hand_tree(e, room):
+  """That of clean.py: on its branch where that still fits, else the part of it that leaves it detached."""
+  d, branch = e["path"], e["branch"]
+  if not d:
+    return "by hand: git worktree add --detach <folder> %s" % e["oid"][:10]
+  if plain(d + branch) != d + branch:
+    return "by hand: its folder or branch cannot be shown here"
+  said = ["by hand: " + clean._undo_tree(e["repo"], d, branch, e["oid"])]
+  said += ["by hand, detached: " + clean._undo_tree(e["repo"], d, "", e["oid"])] if branch else []
+  return next((t for t in said if cells(t) <= room), "by hand: the command is too long here")
 
 
 def by_hand(e, room):
   """The git command that puts it back, whole or not at all. The name of a branch may be left to fill in."""
+  if e["kind"] == "tree":
+    return _by_hand_tree(e, room)
   if e["kind"] == "stash":
     said = "by hand: git stash store %s%s" % ("-m %s " % clean.quoted(e["message"]) if e["message"] else "", e["oid"][:10])
     if plain(e["message"]) != e["message"]:
@@ -500,7 +623,8 @@ def by_hand(e, room):
 # asking -----------------------------------------------------------------
 def _count(lines):
   kinds = [line["item"]["kind"] for line in lines]
-  return " and ".join(many(kinds.count(k), *words) for k, words in (("branch", ("branch", "branches")), ("stash", ("stash", "stashes"))) if k in kinds)
+  words = ("branch", ("branch", "branches")), ("tree", ("worktree", "worktrees")), ("stash", ("stash", "stashes"))
+  return " and ".join(many(kinds.count(k), *each) for k, each in words if k in kinds)
 
 
 def ask(lines):
@@ -513,7 +637,8 @@ def ask(lines):
 
 
 def named(line):
-  return "%s: %s%s" % (line["at"], "stash " if line["key"][1] == "stash" or "entry" in line and line["entry"]["kind"] == "stash" else "", cut(line["name"], 60))
+  kind = line["entry"]["kind"] if "entry" in line else line["key"][1]
+  return "%s: %s%s" % (line["at"], {"stash": "stash ", "tree": "worktree "}.get(kind, ""), cut(line["name"], 60))
 
 
 def loose(line):
@@ -533,8 +658,40 @@ def again(olds):
 _KEPT = "Backups stay until you remove them, u puts one back."
 
 
+def _takes(line, got):
+  """What goes for good with a worktree and is not on the list, the largest first."""
+  off = _sized(got.get("rest", []), got.get("sizes", {}))
+  if not off:
+    return ""
+  more = off[MOST:]
+  tail = " and %d more, %s" % (len(more), _size(*_total([n for _, n, _ in more], got["sizes"]))) if more else ""
+  return "%s: %s takes along for good: %s%s" % (line["at"], plain(line["name"]), ", ".join(w for w, _, _ in off[:MOST]), tail)
+
+
+def _inner(line, p):
+  """A repo in the folder of a worktree, on the list or not. What was not read is never "no repo"."""
+  name = plain(line["name"])
+  if p["read"]:
+    return "%s: a git repo in %s goes too: %s, %s" % (line["at"], name, p["path"], p["what"])
+  return "%s: whether a git repo goes with %s is not known: %s, %s" % (line["at"], name, p["path"], p["what"])
+
+
+def _listed(gots):
+  """The one line for all that is on the list."""
+  names, total, whole = {}, 0, True
+  for got in gots:
+    on, sizes = got.get("listed", []), got.get("sizes", {})
+    for name, _ in _plain_names(on, sizes):
+      names[name] = None
+    n, all_ = _total(on, sizes)
+    total, whole = total + n, whole and all_
+  if not names:
+    return ""
+  more = " and %d more" % (len(names) - MOST) if len(names) > MOST else ""
+  return "and %s%s: %s" % (", ".join(list(names)[:MOST]), more, _size(total, whole))
+
+
 def _olds(olds):
-  """The notes that have to be read: what goes for good."""
   return ["For good, with no way back:"] * bool(olds) + [named(line) + loose(line) for line in olds]
 
 
@@ -551,26 +708,55 @@ def _lost(line, files):
   return "%s dropped files that no trunk ever had: %s%s" % (named(line), ", ".join(files[:NAMES]), more) if files else ""
 
 
+def _notes(items, olds, files, stay=()):
+  """(the notes of a question, how many of the first have to be read, how many say what is lost). files: {key: what goes
+  with a branch or a worktree}, without the key of a worktree that is not read."""
+  trees = [(line, files[line["key"]]) for line in items if line["item"]["kind"] == "tree" and files.get(line["key"])]
+  must = list(filter(None, (_takes(line, got) for line, got in trees)))
+  must += [_inner(line, p) for line, got in trees for p in got.get("repos", [])] + _olds(olds)
+  lost = []
+  for line in items:
+    if line["item"]["kind"] == "branch":
+      lost.append(_lost(line, files.get(line["key"])))
+    elif line["item"]["kind"] == "tree" and files.get(line["key"]):
+      lost.append(_lost(line, files[line["key"]]["dropped"]))
+  said = must + _weak(items) + list(filter(None, lost))
+  grow = len(said)
+  said += list(filter(None, [_listed(got for _, got in trees)])) + list(stay) + [_KEPT] * bool(items)
+  said += [GONE] * any(line["item"]["kind"] == "tree" for line in items)
+  return said, len(must), grow
+
+
 def rows(lines, files, room):
   """The lines of notes `question` may need for these ticked ones, before the look. Of a branch whose files are not known
-  yet, room is kept to say that they cannot be told; that an item stays only the look can say."""
+  yet, room is kept to say that they cannot be told, of a worktree that is not read, to say what it takes along; that an
+  item stays only the look can say."""
   items, olds = [line for line in lines if "item" in line], [line for line in lines if "entry" in line]
-  notes = _olds(olds) + _weak(items) + [_lost(line, files.get(line["key"])) for line in items if line["item"]["kind"] == "branch"]
-  return sum(len(popup._wrap(note, room)) for note in notes + [_KEPT] * bool(items))
+  known = {k: v for k, v in files.items() if k[1] != "tree" or v and not v["why"]}
+  unread = sum(line["key"][1] == "tree" and line["key"] not in known for line in items)
+  return sum(len(popup._wrap(note, room)) for note in _notes(items, olds, known)[0]) + 3 * unread
 
 
 def question(got, olds, action):
-  """The box for what `judge` gave, [(line, (why, files, exact))], and the old backups. action: what a yes calls, with
-  [("remove" or "empty", line)], each with the proof that is named here."""
-  go = [dict(line, item=dict(line["item"], exact=exact)) for line, (why, _, exact) in got if not why]
+  """The box for what `judge` gave, [(line, (why, what goes, exact))], and the old backups. action: what a yes calls, with
+  [("remove" or "empty", line)], each with the proof that is named here, and of a worktree the names and repos."""
+  go, files = [], {}
+  for line, (why, gone, exact) in got:
+    if why:
+      continue
+    item = dict(line["item"], exact=exact)
+    if item["kind"] == "tree":  # what was named is what may go
+      item.update(goes=gone["goes"], repos=[p["path"] for p in gone.get("repos", [])])
+      names = gone.get("listed", []) + gone.get("rest", [])
+      line = dict(line, freed=_size(*_total(names, gone["sizes"])) if names else "")
+    go.append(dict(line, item=item))
+    files[line["key"]] = gone
   stay = ["%s stays: %s" % (named(line), why) for line, (why, *_) in got if why]
   if not go + olds:
     return popup.Done("nothing can go", stay, bad=False)
-  notes = _olds(olds)
-  must = len(notes)
-  notes += _weak(go) + list(filter(None, (_lost(line, files) for line, (why, files, _) in got if not why))) + stay + [_KEPT] * bool(go)
+  notes, must, grow = _notes(go, olds, files, stay)
   todo = [("remove", line) for line in go] + [("empty", line) for line in olds]
-  return popup.Ask("clear", ask(go + olds), notes, lambda: action(todo), must=must)
+  return popup.Ask("clear", ask(go + olds), notes, lambda: action(todo), must=must, grow=grow)
 
 
 # working ----------------------------------------------------------------
@@ -585,9 +771,10 @@ class Job:
     return self.now
 
 
-def work(todo, job, tell):
+def work(todo, job, tell, near=(), used=None):
   """Do [("remove", "restore" or "empty", line)] one by one, until all is done or the job stops. tell gets each with its
-  result. The one place that writes, by `clean.py`."""
+  result. The one place that writes, by `clean.py`. near and used: as of `judge`, for a worktree, whose folder is asked
+  about once more right before."""
   halted = {}
   for what, line in todo:
     if job.stop.is_set():
@@ -598,6 +785,9 @@ def work(todo, job, tell):
         got = clean.restore(path, line["entry"])
       elif what == "empty":
         got, = clean.empty(path, [line["entry"]], time.time())
+      elif line["item"]["kind"] == "tree":
+        why = used(line["item"]["name"]) if used else ""
+        got = clean._result(line["item"], why) if why else clean.remove(path, [line["item"]], time.time(), near)[0]
       elif line["item"]["kind"] == "stash" and path in halted:
         got = clean._result(line["item"], halted[path])
       else:
@@ -609,6 +799,11 @@ def work(todo, job, tell):
     tell(what, line, got)
 
 
+def _calm(what, line, result):
+  """Is what is said beside it no more than how it went? A worktree that is made again says on what it is."""
+  return not result["why"] or what == "restore" and "entry" in line and line["entry"]["kind"] == "tree" and "git said" not in result["why"]
+
+
 VERB = {"remove": ("stays", "is removed"), "empty": ("stays in the trash", "is gone for good"), "restore": ("is not put back", "is back")}
 
 
@@ -616,7 +811,7 @@ def open_ends(told, total, error="", undo=False):
   """What stayed and why, what is left to know, with the way back when asked, and how many were not begun."""
   stay = ["%s %s: %s" % (named(line), VERB[what][0], result["why"]) for what, line, result in told if not result["done"]]
   know = ["%s %s, but %s%s" % (named(line), VERB[what][1], result["why"], ". To put it back: " + result["undo"] if undo and result["undo"] else "")
-          for what, line, result in told if result["done"] and result["why"]]
+          for what, line, result in told if result["done"] and not _calm(what, line, result)]
   left = total - len(told)
   return [error] * bool(error) + stay + know + ["%s not begun" % many(left, "other was", "others were")] * bool(left)
 
@@ -625,7 +820,14 @@ def results(told, total, error=""):
   """The box after it: what stayed and why, what is left to know, what went. told: [(what, line, result)]"""
   done = lambda *whats: sum(result["done"] for what, _, result in told if what in whats)
   gone_first = sorted(told, key=lambda one: one[0] != "empty")  # those are not on the page behind it
-  fine = ["%s %s%s" % (named(line), VERB[what][1], loose(line) if what == "empty" else "") for what, line, result in gone_first if result["done"] and not result["why"]]
+  def more(what, line, result):
+    if what == "empty":
+      return loose(line)
+    if what == "remove" and line.get("freed"):
+      return ", %s of ignored files freed" % line["freed"]
+    return ": " + result["why"] if result["why"] else ""
+  fine = ["%s %s%s" % (named(line), VERB[what][1], more(what, line, result)) for what, line, result in gone_first
+          if result["done"] and _calm(what, line, result)]
   stay, left = sum(not result["done"] for *_, result in told), total - len(told)
   lines = open_ends(told, total, error)
   bad = len(lines) > bool(left)

@@ -26,13 +26,15 @@ CLOSE = ("close", "ok", "fg", "surface_2", "surface_3")
 
 class Ask:
   """must: how many of the notes, the first ones, have to be read before a yes: without room for them there is none.
+  grow: how many of the first name a loss, the box grows for them while the window has room.
   rows: the lines of notes a box that is not ready keeps free for those of the question to come."""
-  def __init__(self, title, question, notes, action, ready=True, must=0, rows=0):
+  def __init__(self, title, question, notes, action, ready=True, must=0, rows=0, grow=0):
     self.title, self.question, self.notes, self.action = title, question, list(notes), action
     self.ready = ready  # else it is still being worked out what to ask, and there is no yes
     self.rows, self.after = rows, None  # after: the waiting box this one takes the place of
     self.waiting = None  # (x0, y0, x1, y1) of the yes that is not one yet, as last drawn
     self.must, self.held = must, False  # held: a y was swallowed just now
+    self.grow = max(grow, must)
     self.box, self.tiles = None, {}  # (x0, y0, x1, y1) as last drawn
 
 
@@ -163,20 +165,23 @@ def draw_ask(c, ask, pointed=None, now=0, tier=None):
   question = question[:max(0, free)]
   left = max(0, free - len(question))
   asked, area, top, kept = _kept(c, first) if steady else (0, 0, 0, 0)
-  need = len(sum(notes[:ask.must], [])) + (len(notes) > ask.must)  # of what has to be read
-  if need > left and ask.must:
+  taken = lambda k: len(sum(notes[:k], [])) + (len(notes) > k)  # the lines that the first k take
+  warn = len(sum(notes[:ask.must], []))  # the lines in the warning colour
+  if taken(ask.must) > left and ask.must:
     seen, notes = False, [_wrap(t, n) for t in SMALL]
     while len(sum(notes, [])) > left:
       notes.pop()
     notes = sum(notes, [])
+    warn = len(notes)
   else:
-    fit = min(left, max(area, need if ask.must else 0)) if steady else left
+    fit = min(left, max(area, taken(ask.grow) if ask.grow else 0)) if steady else left
     notes = _fit(notes, fit) if seen else []
   # a line of the waiting question stays blank, unless what has to be read needs its room
   question += [""] * (min(asked, free - len(notes)) - len(question))
   notes += [""] * (area - len(notes))
   gap = [""] if tall else []
-  lines = gap + [(t, "fg", True) for t in question] + (gap if notes else []) + [(t, "fg_mute", False) for t in notes] + gap
+  said = [(t, "orange" if i < warn else "fg_mute", False) for i, t in enumerate(notes)]
+  lines = gap + [(t, "fg", True) for t in question] + (gap if notes else []) + said + gap
   tw = min(TILE_W, max(1, (n - PAD) // 2))
   inner = max([2 * tw + PAD, cells(clean(ask.title)) + 2] + [cells(line[0]) for line in lines if line])
   h = len(lines) + th + 2 + tall

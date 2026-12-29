@@ -24,4 +24,4 @@
 - [x] favour slightly wider and rectangle block so that titles render before being cut off for the smaller block repos
 - [x] remove branches and stashes that have landed from the dashboard, picked by hand, after a question, with a backup and a way back
 - [x] name the worktrees that can go on that page, with what goes along for good and the command
-- [ ] remove those from the dashboard too, they take their ignored files along
+- [x] remove those from the dashboard too, they take their ignored files along

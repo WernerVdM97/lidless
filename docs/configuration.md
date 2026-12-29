@@ -24,7 +24,7 @@ jira_url=https://jira.example.com
 
 ## What may go with a worktree
 
-A removed worktree takes its ignored files along, and no backup holds them. `clean_ignored` names those you would not miss. What you set takes the place of the default, so repeat what you want to keep of it:
+A removed worktree takes its ignored files along, and no backup holds them. `clean_ignored` names those you would not miss. [The page that clears](cli.md#worktrees) warns of all that is not on it, by name and size, and gives the rest one muted line; it reads the setting at every question. What you set takes the place of the default, so repeat what you want to keep of it:
 
 ```sh
 clean_ignored=.DS_Store,__pycache__,node_modules,log,tmp,*.log,web/dist
@@ -40,7 +40,7 @@ git ls-files --others --ignored --exclude-standard --directory
 
 The list only changes what is warned about. What is not on it does not keep a worktree, and what is on it gets no backup.
 
-A git repo below an ignored folder is another matter: when it has commits on no remote, a stash, no remote at all or edited files, it is named before the worktree goes, whether the folder is on the list or not. [Bare repos are not looked for](architecture.md).
+A git repo below an ignored folder is another matter: when it has commits on no remote, a stash, no remote at all or edited files, the page names it before the worktree goes, whether the folder is on the list or not. [Bare repos are not looked for](architecture.md).
 
 ## Environment
 

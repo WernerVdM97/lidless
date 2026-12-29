@@ -54,7 +54,7 @@ Press a letter or click a tile twice: branches, worktrees, stashes and the files
 
 ### 🧹 What can go
 
-Squash-merged branches, and worktrees left over from a review, turn green once git finds all of their work on a trunk of the remote, or GitHub says the very commit you hold was merged into one. Tick the branches and stashes among them, say yes, and they go, with a way back.
+Squash-merged branches, and worktrees left over from a review, turn green once git finds all of their work on a trunk of the remote, or GitHub says the very commit you hold was merged into one. Tick the branches, stashes and worktrees among them, say yes, and they go, with a way back. What a worktree takes along for good is named first, with its size.
 
 </td>
 <td valign="top">

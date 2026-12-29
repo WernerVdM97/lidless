@@ -241,6 +241,18 @@ class Steady(unittest.TestCase):
     for line in MANY[:8]:
       self.assertIn(line, text(c))
 
+  def test_what_names_a_loss_grows_upwards_and_need_not_fit(self):
+    one, two = self.pair(148, 39, "nerd", 2, MANY[:9], grow=8)
+    self.assertLess(two.box[1], one.box[1])
+    self.assertEqual((two.box[0], two.box[2], two.box[3]), (one.box[0], one.box[2], one.box[3]))
+    self.assertEqual((two.tiles["no"], two.tiles["yes"]), (one.tiles["no"], one.waiting))
+    c = under(148, 39)
+    popup.draw_ask(c, two, None, NOW, "nerd")
+    for line in MANY[:8]:
+      self.assertIn(line, text(c))
+    _, small = self.pair(100, 13, "nerd", 3, MANY, grow=50)
+    self.assertIn("yes", small.tiles)
+
   def test_no_yes_where_what_must_be_read_has_no_room(self):
     one, two = self.pair(100, 13, "nerd", 3, MANY, must=50)
     self.assertNotIn("yes", two.tiles)

@@ -463,7 +463,7 @@ class App:
   def open_page(self):
     """The page that clears: for the open repo, or for all of the wall."""
     s = self.s
-    s.page = sweep.Page(s.open if s.view == "tree" else "", s.view)
+    s.page = sweep.Page(s.open if s.view == "tree" else "", s.view, lambda d: sweep.in_use(d, self.agents))
     s.page.due = {r["path"] for r in s.page.scope(s.repos)}
     s.view, s.pin, s.hover = "clean", None, None
 
@@ -489,7 +489,11 @@ class App:
   def _dropped(self, looks, key, files):
     self.files.busy = False
     if looks == self.looks and self.s.page:
-      self.s.page.files[key] = files
+      self.s.page.read(key, files, self.s.repos)
+
+  def _used(self, folder):
+    """Who is in a folder by now. Asks swarmdeck, so never on the drawing thread."""
+    return sweep.in_use(folder, self.agents + deck.Deck(None).ask_now())
 
   def ask_clean(self):
     """The question about what is ticked. Each is looked at once more before it is named, and until then there is no yes."""
@@ -500,13 +504,16 @@ class App:
       return
     box = popup.Ask("clear", sweep.ask(lines), ["looking once more whether it may go"], None, ready=False, rows=sweep.rows(lines, page.files, self._room()))
     self._show(box)
-    threading.Thread(target=self._judge, args=(box, page, lines, dict(page.files)), daemon=True).start()
+    args = box, page, lines, dict(page.files), sweep.near(s.repos), set(page.again)
+    threading.Thread(target=self._judge, args=args, daemon=True).start()
 
-  def _judge(self, box, page, lines, files):
+  def _judge(self, box, page, lines, files, near=(), again=()):
     try:
       olds = sweep.again([line for line in lines if "entry" in line])
       items = [line for line in lines if "item" in line]
-      done = dict(repos.each(lambda i: sweep.judge(items[i], files.get(items[i]["key"])), range(len(items)), 4))
+      until = time.monotonic() + sweep.LOOK_S  # one that stayed gets its time, or the same repo is missed again
+      judge = lambda line: sweep.judge(line, files.get(line["key"]), near, self._used, float("inf") if line["key"] in again else until)
+      done = dict(repos.each(lambda i: judge(items[i]), range(len(items)), 4))
       got = [(line, done[i]) for i, line in enumerate(items)]
       self._post(None, "judged", box, page, got, sweep.question(got, olds, self._clean))
     except Exception as e:
@@ -519,12 +526,12 @@ class App:
   def _clean(self, todo, title="removing"):
     """After a yes, and only then, but for what is put back. todo: see `sweep.work`."""
     job = sweep.Job()
-    self._begin(job, job.running, popup.Busy(title, len(todo), bad="not", hints=sweep.HINTS), self._cleaning, todo)
+    self._begin(job, job.running, popup.Busy(title, len(todo), bad="not", hints=sweep.HINTS), self._cleaning, todo, sweep.near(self.s.repos))
 
-  def _cleaning(self, job, todo):
+  def _cleaning(self, job, todo, near=()):
     error, trash = "", {}
     try:
-      sweep.work(todo, job, lambda *one: self._post(None, "told", one, not one[2]["done"]))
+      sweep.work(todo, job, lambda *one: self._post(None, "told", one, not one[2]["done"]), near, self._used)
       for path, name in {line["key"][0]: line["at"] for _, line in todo}.items():
         try:
           trash[path] = sweep.removed(path, name)
@@ -637,6 +644,8 @@ class App:
   def _agents(self, agents):
     self.agents = agents
     deck.assign(self.s.repos, agents, self.faces)
+    if self.s.page:
+      self.s.page.lay(self.s.repos)
 
   def _faces(self, faces):
     self.faces = faces
@@ -830,7 +839,7 @@ class App:
     elif key not in s.page.files:
       s.message = "still looking at the folder"
     elif not s.page.command(key):
-      s.message = s.page.tick(key)
+      s.message = s.page.no_command(key)
     else:  # what is there may be hours old: only what a new read allows is copied
       self.copying, s.message, s.reading = [act, True], LOOKING, LOOKING
       threading.Thread(target=self._ask_copy, args=(self.looks, s.page, s.page.lines[key], sweep.near(s.repos)), daemon=True).start()
@@ -849,15 +858,16 @@ class App:
     here = page is s.page and looks == self.looks
     was = here and page.files.get(key)
     if here:
-      page.files[key] = got
+      page.read(key, got, s.repos)
     if not (wanted and here) or s.box or s.view != "clean" or s.shows() != act:
       s.message = "nothing was copied: press y on its line again"
       return
     command = page.command(key)
     if not command:
-      s.message = page.tick(key)
-    else:
-      self.copy(command, "copied the command" if got == was else "copied, but what goes along has changed")
+      s.message = page.no_command(key)
+    else:  # the sizes change by themselves
+      same = lambda got: got and dict(got, sizes=None, repos=[p["path"] for p in got.get("repos", [])])
+      self.copy(command, "copied the command" if same(got) == same(was) else "copied, but what goes along has changed")
 
   def _arrived(self):
     """A worktree that the cursor comes to rest on is read anew, or its footer would grow old on an open page."""

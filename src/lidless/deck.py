@@ -78,6 +78,18 @@ def _place(d):
   return st.st_dev, st.st_ino
 
 
+def inside(folder, cwds):
+  """Is one of these folders `folder` or below it, whatever either is called?"""
+  want = _place(folder)
+  for d in cwds:
+    d = os.path.realpath(d)
+    while _place(d) != want and d != os.path.dirname(d):
+      d = os.path.dirname(d)
+    if _place(d) == want:
+      return True
+  return False
+
+
 def assign(repos, agents, faces={}):
   """Give each repo its face, that of the first agent in it that has one and else its own from `faces`, and say whether
   an agent is in it. The deepest checkout a folder lies in has it, and a repo's own folder is its own, also where another
