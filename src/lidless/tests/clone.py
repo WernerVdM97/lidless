@@ -211,5 +211,49 @@ class Case(unittest.TestCase):
     return data
 
 
+class TreeCase(Case):
+  """Worktrees on topic, which has landed, and the items of them as the page hands them to clean.py."""
+
+  def add(self, name="wt", branch="", c=None, at="topic"):
+    c = c or self.c
+    d = os.path.join(os.path.realpath(self.top), name)
+    c.g("worktree", "add", "-q", *(() if branch else ("--detach",)), "--", d, branch or at)
+    return Clone(d)
+
+  def item(self, t, c=None, **k):
+    c = c or self.c
+    head = t.rev("HEAD")
+    branch = subprocess.run(["git", "-C", t.d, "symbolic-ref", "-q", "HEAD"], stdout=subprocess.PIPE).stdout.decode().strip()
+    main = "" if c.g("config", "--type=bool", "core.bare") == "true" else os.path.realpath(c.d)
+    return dict({"repo": c.d, "kind": "tree", "name": os.path.realpath(t.d), "oid": head, "branch": branch[len("refs/heads/"):],
+                 "main": main, "why": "", "exact": True, "goes": [], "repos": []}, **k)
+
+  def listed(self, c=None):
+    return [line[len("worktree "):] for line in (c or self.c).g("worktree", "list", "--porcelain").splitlines() if line.startswith("worktree ")]
+
+  def put(self, d, name, text="mine\n"):
+    at = os.path.join(d, name)
+    os.makedirs(os.path.dirname(at), exist_ok=True)
+    with open(at, "w") as f:
+      f.write(text)
+    return at
+
+  def ignore(self, *patterns, c=None):
+    self.put((c or self.c).common(), "info/exclude", "".join(p + "\n" for p in patterns))
+
+  def layouts(self):
+    """(what, the clone, its worktree, the item) of a plain and a bare clone, detached and on topic."""
+    for bare in (False, True):
+      for branch in ("", "topic"):
+        with self.subTest(bare=bare, branch=branch):
+          self.c = self.copy("l%d%d" % (bare, bool(branch)))
+          self.c.g("config", "core.logAllRefUpdates", "true")
+          c = self.bare() if bare else self.c
+          t = self.add("wt%d%d" % (bare, bool(branch)), branch, c)
+          yield c, t, self.item(t, c)
+          if bare:
+            shutil.rmtree(os.path.join(self.top, "bare"))
+
+
 def pull(number, oid, base, merge, **more):
   return dict({"number": number, "title": "t", "url": "u", "fork": False, "state": "merged", "checks": {}, "oid": oid, "base": base, "merge": merge}, **more)

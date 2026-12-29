@@ -20,6 +20,27 @@ jira_url=https://jira.example.com
 | `palette` | empty | path to a palette file; empty uses the current huemax theme, else the built-in Catppuccin Mocha |
 | `jira_url` | empty | your Jira site; a key such as `AB-123` in a branch name then links to its ticket. `lidless doctor` shows the address in use |
 | `jira_projects` | empty | project keys that count (`AB,CD`); empty takes any `KEY-123` in capitals |
+| `clean_ignored` | `.DS_Store,__pycache__,node_modules,log,tmp` | ignored files and folders that may [go with a worktree](#what-may-go-with-a-worktree) without a warning |
+
+## What may go with a worktree
+
+A removed worktree takes its ignored files along, and no backup holds them. `clean_ignored` names those you would not miss. What you set takes the place of the default, so repeat what you want to keep of it:
+
+```sh
+clean_ignored=.DS_Store,__pycache__,node_modules,log,tmp,*.log,web/dist
+```
+
+An entry without `/` is the name of a file or folder at any depth, one with `/` inside or in front is a path from the top of the worktree, and either takes all that lies below a folder it names. `*` and `?` stand for characters of one name, never for a `/`. A `/` at the end changes nothing.
+
+To find what to put there, list what git ignores in a worktree:
+
+```sh
+git ls-files --others --ignored --exclude-standard --directory
+```
+
+The list only changes what is warned about. What is not on it does not keep a worktree, and what is on it gets no backup.
+
+A git repo below an ignored folder is another matter: when it has commits on no remote, a stash, no remote at all or edited files, it is named before the worktree goes, whether the folder is on the list or not. [Bare repos are not looked for](architecture.md).
 
 ## Environment
 

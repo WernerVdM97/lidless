@@ -1,33 +1,46 @@
-"""Removes branches and stashes that have landed, each with a backup and a way back. With `act.py`, which fetches, the only
+"""Removes branches, stashes and worktrees that have landed, each with a backup and a way back. With `act.py`, which fetches, the only
 one that writes to a repo, and only when told to on the page of `sweep.py`: a removal after a yes, while putting back, which
 only adds, asks nothing.
 
 The worst fault is to lose what is nowhere else, so in doubt an item stays, with a sentence that says why. `candidates`
 picks from what a scan has shown; `remove` believes none of it and asks git again, item by item, right before the act.
 It never pushes, fetches or runs gc, and the hooks of the repo run as they are: one that says no keeps the item.
-Worktrees it never removes: `worktree` only reads what the page needs to name the command.
+`worktree` only reads what the page needs of a worktree: why it stays, and what would go with it, and `look` how much
+that takes and which git repos in there hold work of their own.
 
 An item is {"repo", "kind": "branch" | "stash", "name", "oid", "why": the proof in words, "exact": False when only every
 file version was found on the base}, and of a stash its "message", since one commit may be in the list twice. One that was
 exact and has only the weaker proof by the time it is to go stays. What was done comes back as {"item", "done", "why",
 "undo"}: why it stayed, or what is left to know, and a command that puts it back.
 
+Of a worktree it is {"repo", "kind": "tree", "name": its folder as a real path, "oid": its HEAD, "branch": "" when detached,
+"main": the folder of the main checkout or "", "why", "exact", "goes": the ignored names the question has named,
+"repos": the paths of `look` it has named}. Nothing else that is ignored goes with it, and no repo with work of its own
+that it has not named. git removes the folder, never with --force, and the branch stays. While it does so
+lidless holds the index.lock and HEAD.lock of that worktree, so that no git commits or checks out in there.
+
 The trash is refs, which gc leaves alone, one folder for each item:
 
   refs/lidless/trash/<yyyymmdd-hhmmss>/<kind>/<name, or the id of a stash>    UTC, with -2 and so on when it is taken
   refs/lidless/trash/<yyyymmdd-hhmmss>/reflog/<id>                            what only the reflog of the branch held
 
-Beside it lies <git dir>/lidless/trash/<yyyymmdd-hhmmss>.json with the branch's settings or the stash's message. That is a
+A worktree is a <kind> "tree" with its HEAD, named after its folder; its reflog/<id> are what only the reflog of its HEAD held.
+
+Beside it lies <git dir>/lidless/trash/<yyyymmdd-hhmmss>.json with the branch's settings, the stash's message, or the
+folder, branch and ignored names of a worktree. That is a
 file and not the reflog of the backup, since gc expires reflogs. Making it also claims the folder.
 
 Settings that are in the config when a branch comes back are never overwritten. Known gaps: a lidless that is killed after
 a branch went and before its settings did leaves them, for the next branch of that name; the age in the trash is by the
 clock of the removal; another session's stash that goes by mistake is on no ref until it is put back, a moment later; a
 kill at the wrong moment leaves a config.lock, which git names when it stops at it; and what only the reflog of a branch and
-the parent of a stash hold is not backed up with the branch, as the stash still has it.
+the parent of a stash hold is not backed up with the branch, as the stash still has it. Of worktrees: an ignored file that is
+made between the last look and git goes unnamed, as does what a repo below a named folder gets after `remove` has looked
+into it; a bare repo in there is not looked for; and a kill while git removes leaves the two locks, which git names.
 """
 import calendar
 import filecmp
+import fnmatch
 import itertools
 import json
 import os
@@ -565,7 +578,7 @@ def _landed(r, item, data, now):
   else:
     prove = lambda bases: landed.prove(r["path"], [oid], bases).get(oid)
     proof = prove(bases)
-    new = bool(proof) and proof["kind"] == "ancestor" and _new(r, item["name"], oid, bases)
+    new = bool(proof and item["name"]) and proof["kind"] == "ancestor" and _new(r, item["name"], oid, bases)  # "": detached
     if not proof or new:
       why, base = _pulled(r, item, data, bases, new)
       if why or base:
@@ -586,7 +599,45 @@ def _landed(r, item, data, now):
 _NO_DESK = "git stash wants a checkout, and none of this clone can be used"
 
 
-def _judge(path, item, now):
+def _tree_free(r, d, item, near, ours=False):
+  """(why a worktree may not go, whatever has landed, or "", its submodules), for `check` and for `worktree` alike.
+  ours: lidless holds its locks."""
+  if os.path.realpath(d) != d or not os.path.exists(os.path.join(d, ".git")):
+    return "its folder is gone or moved", []
+  gitdir = repos._gitdir(d)
+  admin = os.path.realpath(gitdir)
+  if os.path.isdir(os.path.join(d, ".git")) or admin == r["common"]:
+    return "it is the main checkout: switch it to another branch", []
+  back = _text(os.path.join(gitdir, "gitdir")).rstrip("\n")
+  if os.path.dirname(admin) != os.path.join(r["common"], "worktrees") or os.path.realpath(os.path.join(gitdir, back)) != os.path.join(d, ".git"):
+    return "it is no worktree of this clone, or was moved by hand", []
+  if any(_same(os.path.realpath(p) + os.sep).startswith(_same(d + os.sep)) for p in (r["path"], r["common"])):
+    return "the repo itself lies in its folder", []
+  branch = item["branch"]
+  if branch and (branch.casefold() in repos.TRUNK or branch in r["defaults"].values() or branch == r["data"]["default"]):
+    return "it is on a trunk, %s" % branch, []
+  for name in () if ours else ("index.lock", "HEAD.lock"):
+    if repos._there(os.path.join(gitdir, name)):
+      return "another git is at work in it, or was killed there: it has an %s" % name, []
+  why, links = _keeps(d, gitdir, item, near)
+  return why or _own(r, gitdir), links
+
+
+def _own(r, gitdir):
+  """Why a worktree that is made again would not be as this one, or "": settings that `git worktree add` does not copy."""
+  read = lambda path: _config(r["path"], "--file", path) if repos._there(path) else []
+  new = []
+  if repos.maybe(r["path"], "config", "--type=bool", "extensions.worktreeConfig") == "true":
+    new = [(k, v) for k, v in read(os.path.join(r["common"], "config.worktree"))
+           if k != "core.worktree" and not (k == "core.bare" and v.lower() in ("true", "yes", "on", "1"))]
+  sparse = _text(os.path.join(gitdir, "info", "sparse-checkout"))
+  if Counter(read(os.path.join(gitdir, "config.worktree"))) - Counter(new) or \
+     sparse not in ("", _text(os.path.join(r["common"], "info", "sparse-checkout"))):
+    return "it has settings of its own"
+  return ""
+
+
+def _judge(path, item, now, near=(), ours=False):
   """(why it stays or "", the repo, the base that has it, is the proof exact)"""
   r = _open(path)
   data = r["data"] = github._NOTHING
@@ -603,18 +654,25 @@ def _judge(path, item, now):
     elif not why and len(listed) > 1 and not _desk(r):
       why = _NO_DESK
     why = why or _busy(r)
+  elif item["kind"] == "tree":
+    data = r["data"] = github.known([r]).get(r["path"]) or data
+    try:
+      why = _tree_free(r, item["name"], item, near, ours)[0]
+    except (repos.GitError, OSError) as e:
+      why = "whether it has changed cannot be told: %s" % e
   else:
-    why = "only branches and stashes can go"
+    why = "only branches, stashes and worktrees can go"
   base, exact = None, False
-  if not why:
-    why, base, exact = _landed(r, item, data, now)
+  if not why:  # of a worktree what its HEAD holds is judged, as for its branch
+    why, base, exact = _landed(r, dict(item, kind="branch", name=item["branch"]) if item["kind"] == "tree" else item, data, now)
   return why, r, base, exact
 
 
-def check(r_path, item, now):
-  """("" when it may go or why it stays, does it rest on an exact proof). The "exact" of the item is not looked at."""
+def check(r_path, item, now, near=()):
+  """("" when it may go or why it stays, does it rest on an exact proof). The "exact" of the item is not looked at, nor the
+  "goes" of a worktree. near: the folders of all repos and worktrees of the scan, which a worktree may have below it."""
   try:
-    why, _, _, exact = _judge(r_path, item, now)
+    why, _, _, exact = _judge(r_path, item, now, near)
     return why, exact
   except Exception as e:  # not read is not safe
     return _said(e), False
@@ -670,7 +728,7 @@ def dropped(r_path, item):
   return [name for name in names if last[name] not in had]
 
 
-# worktrees, which are never removed here -------------------------------
+# worktrees --------------------------------------------------------------
 def worktree(item, main, near=()):
   """What the disk says now of a worktree of a scan: "why" its folder is not to be removed by git, or ""; "quiet", that
   git would overlook new files there; "goes", what it would delete without a word, None with a "why";
@@ -678,27 +736,15 @@ def worktree(item, main, near=()):
   again; "reflog", how many commits of yours only its own reflog holds. None in the last two: cannot be told.
   main: the folder of the main checkout, or "". near: the folders of all repos and worktrees of the scan. Reads only."""
   got, d = {"why": "", "quiet": False, "goes": None, "alone": False, "dropped": [], "reflog": 0}, item["path"]
-  if not os.path.exists(os.path.join(d, ".git")):
-    return dict(got, why="its folder is gone or moved")
   if item["main"]:
     return dict(got, why="it is the main checkout: switch it to another branch")
   try:
+    if not os.path.exists(os.path.join(d, ".git")):
+      return dict(got, why="its folder is gone or moved")
+    r = _open(d)
+    r["data"] = github.known([r]).get(r["path"]) or github._NOTHING
     gitdir = repos._gitdir(d)
-    lock = os.path.join(gitdir, "locked")
-    if repos._there(lock):
-      said = _text(lock).strip()
-      return dict(got, why="it is locked" + (": " + said if said else ""))
-    if _moved(d, item):
-      return dict(got, why=_MOVED)
-    if repos.unfinished(gitdir, set())[0]["doing"]:
-      return dict(got, why="something is not finished in it: ctrl-r looks again")
-    if repos.changes(d):
-      return dict(got, why="it has edits or new files: ctrl-r looks again")
-    links = [e.split("\t", 1)[1] for e in repos.git(d, "ls-files", "-s", "-z").split("\0") if e.startswith("160000 ")]
-    # as git decides it, which then wants --force
-    if os.path.isdir(os.path.join(gitdir, "modules")) or any(os.path.exists(os.path.join(d, n, ".git")) for n in links):
-      return dict(got, why="it has submodules, which git does not remove with it")
-    why = _inside(d, near)
+    why, links = _tree_free(r, d, item, near)
     if why:
       return dict(got, why=why)
     got["alone"] = not item["branch"] and not repos.git(
@@ -726,6 +772,30 @@ def worktree(item, main, near=()):
 _MOVED = "it has moved since the scan: ctrl-r looks again"
 
 
+def _links(d):
+  """The submodules in the index."""
+  return [e.split("\t", 1)[1] for e in repos.git(d, "ls-files", "-s", "-z").split("\0") if e.startswith("160000 ")]
+
+
+def _keeps(d, gitdir, item, near):
+  """(why git is not to remove the folder of a worktree, or "", its submodules)"""
+  lock = os.path.join(gitdir, "locked")
+  if repos._there(lock):
+    said = _text(lock).strip()
+    return "it is locked" + (": " + said if said else ""), []
+  if _moved(d, item):
+    return _MOVED, []
+  if repos.unfinished(gitdir, set())[0]["doing"]:
+    return "something is not finished in it: ctrl-r looks again", []
+  if repos.changes(d):
+    return "it has edits or new files: ctrl-r looks again", []
+  links = _links(d)
+  # as git decides it, which then wants --force
+  if os.path.isdir(os.path.join(gitdir, "modules")) or any(os.path.exists(os.path.join(d, n, ".git")) for n in links):
+    return "it has submodules, which git does not remove with it", links
+  return _inside(d, near), links
+
+
 def _moved(d, item):
   head = repos.maybe(d, "symbolic-ref", "--quiet", "HEAD"), repos.maybe(d, "rev-parse", "--verify", "--quiet", "HEAD")
   return head != ("refs/heads/" + item["branch"] if item["branch"] else "", item["oid"])
@@ -733,7 +803,7 @@ def _moved(d, item):
 
 def _inside(d, near):
   """Why what lies in the folder of a worktree keeps it, or "": refs of its own, and checkouts that git's remove takes
-  along without a word. Of those below an ignored folder only the ones the clone or the scan know."""
+  along without a word. Of those below an ignored folder only the ones the clone or the scan know: `look` finds the rest."""
   refs = repos.git(d, "for-each-ref", "--format=%(refname)", "refs/worktree", "refs/bisect", "refs/rewritten").split("\n")
   if refs[0]:
     return "it has a ref of its own, %s, which goes with it" % refs[0]
@@ -770,35 +840,53 @@ def _commits(d, ids):
   return {i: line.split()[0] for i, line in zip(asked, said.splitlines()) if line.split()[1] == "commit"}
 
 
-def _reflog_only(d, gitdir, tip):
-  """How many commits of yours go with the reflog of the HEAD of a worktree: what no ref, no other checkout and no other
-  reflog holds, but for what its HEAD now does."""
+def _behind(d, gitdir, tip, trash=True):
+  """(the commits in the reflog of the HEAD of a worktree, {id: parents} of those and theirs that go with it, the newest
+  first): what no ref, no other checkout and no other reflog holds, but for what its HEAD now does. trash: does the trash
+  hold anything. Without it also what ORIG_HEAD names, which goes too."""
   common = repos.locate(d)[1]
   if repos._there(os.path.join(common, "reftable")):
     raise repos.GitError("its reflogs are in a reftable")
-  mine = set(_commits(d, _logged(_text(os.path.join(gitdir, "logs", "HEAD")))).values())
+  ids = _logged(_text(os.path.join(gitdir, "logs", "HEAD")))
+  if not trash:
+    ids |= _logged(_text(os.path.join(gitdir, "ORIG_HEAD")))
+  mine = set(_commits(d, ids).values())
   if not mine:
-    return 0
+    return mine, {}
 
   def fail(e):
     if not isinstance(e, FileNotFoundError):
       raise repos.GitError("cannot read %s: %s" % (e.filename, e.strerror))
 
-  held = set(repos.git(d, "for-each-ref", "--format=%(objectname)").split())
+  refs = [line.split(" ", 1) for line in repos.git(d, "for-each-ref", "--format=%(objectname) %(refname)").split("\n") if line]
+  held = {oid for oid, ref in refs if trash or not ref.startswith("refs/lidless/")}
   for folder in _folders(common):
     if os.path.realpath(folder) == os.path.realpath(gitdir):
       continue
     held |= _logged(_text(os.path.join(folder, "HEAD")))
     for sub in ("logs", "refs"):
-      for at, _, files in os.walk(os.path.join(folder, sub), onerror=fail):
+      for at, dirs, files in os.walk(os.path.join(folder, sub), onerror=fail):
+        if not trash and os.path.basename(at) == "refs":
+          dirs[:] = [n for n in dirs if n != "lidless"]
         for f in files:
           held |= _logged(_text(os.path.join(at, f)))
-  said = landed._git(d, "rev-list", "--stdin", input="".join(
-    "%s\n" % i for i in sorted(mine) + ["^" + c for c in sorted(set(_commits(d, held | {tip}).values()))]).encode()).decode().split()
-  if not said:
+  said = landed._git(d, "rev-list", "--topo-order", "--parents", "--stdin", input="".join(
+    "%s\n" % i for i in sorted(mine) + ["^" + c for c in sorted(set(_commits(d, held | {tip}).values()))]).encode()).decode()
+  return mine, {oid: parents for oid, *parents in (line.split() for line in said.split("\n") if line)}
+
+
+def _reflog_only(d, gitdir, tip):
+  """How many commits of yours go with the reflog of the HEAD of a worktree."""
+  graph = _behind(d, gitdir, tip)[1]
+  if not graph:
     return 0
   r = _open(d)
-  return len(set(said) & repos._yours(dict(r, me=_me(r)), said))
+  return len(set(graph) & repos._yours(dict(r, me=_me(r)), list(graph)))
+
+
+def _left(d, gitdir, tip):
+  """The ids to keep of what only the reflog of the HEAD of a worktree holds, whoever wrote it."""
+  return _tips(*_behind(d, gitdir, tip, trash=False))
 
 
 def _goes(d, main, links):
@@ -825,6 +913,156 @@ def _copy(path, other, d):
     return False
 
 
+# what goes with a worktree --------------------------------------------
+def weigh(folder, names, seconds, found=None):
+  """{name: (bytes, whole)} of what each ignored name in a folder takes, a folder with all below it, never through a
+  symlink, a file with several links once. whole: all of it was counted, in the time there was.
+  found: a list that gets (folder, "") for every folder with a .git, and (path, words) for what was not seen."""
+  end, seen, out = time.monotonic() + seconds, set(), {}
+  for name in names:
+    total, whole, todo = 0, True, [os.path.join(folder, name.rstrip("/"))]
+    while todo:
+      if time.monotonic() >= end:
+        whole = False
+        if found is not None:
+          found.append((os.path.join(folder, name), "not all of it was looked through"))
+        break
+      path = todo.pop()
+      try:
+        info = os.lstat(path)
+        if stat.S_ISDIR(info.st_mode):
+          inside = os.listdir(path)
+          if found is not None and ".git" in inside:
+            found.append((path, ""))
+          todo += [os.path.join(path, n) for n in inside]
+        elif info.st_nlink < 2 or (info.st_dev, info.st_ino) not in seen:
+          seen.add((info.st_dev, info.st_ino))
+          total += info.st_size
+      except FileNotFoundError:
+        pass
+      except OSError:
+        whole = False
+        if found is not None:
+          found.append((path, _UNREAD))
+    out[name] = total, whole
+  return out
+
+
+_UNREAD = "cannot be read"
+
+
+def look(folder, names, seconds):
+  """(what `weigh` gives, [{"path", "what", "read"}] of the git repos below the ignored names that hold work of their own),
+  in one walk. path: from the top of the folder, what: that work in a few words. "read" is False where it is not known,
+  as it cannot be read or there was no time left, and then the path may be a folder that was not looked through. Bare
+  repos, such as those in bundler's cache, are not looked for: nor what a submodule without a checkout holds."""
+  end, seen = time.monotonic() + seconds, []
+  sizes, out = weigh(folder, names, seconds, seen), []
+  for path, what in sorted(set(seen)):
+    read = not what
+    if read:
+      if time.monotonic() >= end:
+        what, read = "not looked into", False
+      else:
+        try:
+          what = _work(folder, path)
+        except (repos.GitError, OSError):
+          what, read = _UNREAD, False
+    if what:
+      at = os.path.relpath(path, folder)
+      out.append({"path": at, "what": what, "read": read})
+  return sizes, out
+
+
+def _work(top, d):
+  """What a repo in the folder top has that goes with that folder and is nowhere else, or ""."""
+  at = repos.locate(d)
+  if not at:
+    return ""  # an empty .git folder is no repo
+  if at[2]:
+    raise repos.GitError(at[2])
+  gitdir, common = os.path.realpath(repos._gitdir(d)), at[1]
+  conf = ["--git-dir=" + gitdir, "--work-tree=" + d]  # none of the commands below runs a hook, as none writes
+  git = lambda at, *args: repos.git(at, *(conf + list(args)))  # hands on the command, with the options as they are by then
+  # a filter is a program that `status` would run, and this config is nobody's we know
+  for name in git(d, "config", "--name-only", "-z", "--list").split("\0"):
+    if name.startswith("filter."):
+      driver = name[len("filter."):].rpartition(".")[0]
+      if "=" in driver:
+        raise repos.GitError("a filter that cannot be switched off")
+      for key, value in (("clean", ""), ("smudge", ""), ("process", ""), ("required", "false")):
+        conf += ["-c", "filter.%s.%s=%s" % (driver, key, value)]
+  try:
+    head = [git(d, "rev-parse", "--verify", "-q", "HEAD").strip()]
+  except repos.GitError as e:
+    if not e.silent:
+      raise
+    head = []  # no commit yet
+  # of a worktree whose repo lies elsewhere only what it alone holds goes
+  goes = _same(common + os.sep).startswith(_same(os.path.realpath(top) + os.sep))
+  out, remote = [], not goes or bool(git(d, "remote").strip())
+  if goes:
+    revs = ["--exclude=refs/" + n for n in ("stash", "notes/*", "prefetch/*", "original/*", "replace/*")] + ["--all"] + head + ["--not", "--remotes"]
+  else:
+    revs = head + ["--not", "--branches", "--tags", "--remotes"]
+  n = int(git(d, "rev-list", "--count", *revs, "--")) if head or goes else 0
+  if n:
+    out.append("%d commit%s%s" % (n, "" if n == 1 else "s", "" if not remote else " on no remote" if goes else " on no branch or remote"))
+  if not remote:
+    out.append("no remote")
+  if goes and git(d, "for-each-ref", "refs/stash"):
+    n = len(git(d, "log", "-g", "--format=%H", "refs/stash", "--").split())
+    out.append("%d stashes" % n if n > 1 else "a stash")
+  changed = [f for f in git(d, "status", "--porcelain", "-z", "--untracked-files=normal", "--ignore-submodules=dirty").split("\0") if f]
+  # bundler writes the gemspec of a gem it checked out anew
+  gem = os.path.basename(os.path.dirname(d)) == "gems" and os.path.basename(os.path.dirname(os.path.dirname(d))) == "bundler"
+  if changed and not (gem and all(f.startswith(" M ") and f.endswith(".gemspec") for f in changed)):
+    out.append("edits")
+  elif any(f[0].islower() or f[0] == "S" and os.path.lexists(os.path.join(d, f[2:])) for f in git(d, "ls-files", "-v", "-z").split("\0") if f):
+    out.append("files that status does not look at")  # comparing them would take the filters
+  return ", ".join(out)
+
+
+def _found(d, goes, item):
+  """Why a repo below an ignored name keeps a worktree: one that the question has not named. No time limit here."""
+  new = [p for p in look(d, goes, float("inf"))[1] if p["path"] not in (item.get("repos") or ())]
+  if not new:
+    return ""
+  words = "a git repo with work of its own since the question: " if new[0]["read"] else "whether a git repo with work of its own is there cannot be told: "
+  return words + ", ".join(p["path"] for p in new[:5]) + (" and %d more" % (len(new) - 5) if len(new) > 5 else "")
+
+
+def say_size(n, whole=True):
+  """"512 B", "48 KB", "7.3 MB", and "over 1.2 GB" when not all of it was counted."""
+  units = ["B", "KB", "MB", "GB", "TB"]
+  while round(n) >= 1000 and len(units) > 1:
+    n /= 1000
+    del units[0]
+  words = ("%.1f %s" if units[0] != "B" and n < 9.95 else "%.0f %s") % (n, units[0])
+  return words if whole else "over " + words
+
+
+def expected(names, patterns):
+  """(those of the ignored names that are on the list of `clean_ignored`, the rest), each in their order. A pattern without
+  a slash is the name of a file or folder at any depth, one with a slash a path from the top; * and ? stop at a slash."""
+  def on(name):
+    parts = name.rstrip("/").split("/")
+    for pattern in patterns:
+      pattern = pattern.rstrip("/")
+      if "/" in pattern:
+        want = pattern.lstrip("/").split("/")
+        if len(want) <= len(parts) and all(map(fnmatch.fnmatchcase, parts, want)):
+          return True
+      elif any(fnmatch.fnmatchcase(part, pattern) for part in parts):
+        return True
+    return False
+
+  out = [], []
+  for name in names:
+    out[not on(name)].append(name)
+  return out
+
+
 def _said(e):
   return str(e) if isinstance(e, repos.GitError) else "%s: %s" % (type(e).__name__, e)
 
@@ -837,6 +1075,16 @@ def _me(r):
   mine = [repos.maybe(d, "config", "--get-all", k + ".email") for d in where for k in ("user", "author", "committer")]
   mine += [os.environ.get(k, "") for k in ("GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL", "EMAIL")]
   return sorted({e.lower() for e in " ".join(mine).split() + config.load().items("emails")})
+
+
+def _tips(ids, graph):
+  """Those of the ids that hold all of a graph, which is in the order of `rev-list --topo-order`."""
+  out, taken = [], set()
+  for oid in graph:
+    if oid in ids and oid not in taken:
+      taken |= repos._reach(graph, oid)
+      out.append(oid)
+  return out
 
 
 def _loose(r, name):
@@ -1028,18 +1276,145 @@ def halts(result):
   return not result["done"] and result["why"].startswith((_SWAPPED, _UNSURE))
 
 
-def remove(r_path, items, now):
-  """[{"item", "done", "why", "undo"}] in the order of the items. Stashes go first, as they are backed up together."""
+def remove(r_path, items, now, near=()):
+  """[{"item", "done", "why", "undo"}] in the order of the items. Stashes go first, as they are backed up together, and
+  worktrees before branches. near: as of `check`."""
   items, out = list(items), {}
   stashes = [n for n, i in enumerate(items) if i["kind"] == "stash"]
   out.update(zip(stashes, _remove_stashes(r_path, [items[n] for n in stashes], now)))
-  for n, i in enumerate(items):
+  for n, i in sorted(enumerate(items), key=lambda x: x[1]["kind"] != "tree"):
     if n not in out:
       try:
-        out[n] = _remove_branch(r_path, i, now)
-      except Exception as e:  # nothing was removed yet: from then on that function catches its own
+        out[n] = _remove_tree(r_path, i, now, near) if i["kind"] == "tree" else _remove_branch(r_path, i, now)
+      except Exception as e:  # nothing was removed yet: from then on those functions catch their own
         out[n] = _result(i, _said(e))
   return [out[n] for n in range(len(items))]
+
+
+def _ignored(r, item):
+  """The ignored names that would go with a worktree now, as `worktree` names them."""
+  d, main = item["name"], item["main"]
+  if main and os.path.realpath(repos._gitdir(main)) != r["common"]:
+    main = ""  # a copy counts only in the main checkout, which stays
+  return _goes(d, main, _links(d))
+
+
+def _unnamed(names, item):
+  new = sorted(set(names) - set(item.get("goes") or ()))
+  more = " and %d more" % (len(new) - 5) if len(new) > 5 else ""
+  return "new since the question: %s%s" % (", ".join(new[:5]), more) if new else ""
+
+
+def _slug(d):
+  """A folder as a part of a ref."""
+  return re.sub(r"[^A-Za-z0-9]+", "-", os.path.basename(d))[:60].strip("-") or "tree"
+
+
+def _hold(gitdir):
+  """The locks without which no git commits, checks out or moves HEAD in a worktree: [(path, inode)]"""
+  held = []
+  try:
+    for name in ("index.lock", "HEAD.lock"):
+      path = os.path.join(gitdir, name)
+      fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+      held.append((path, os.fstat(fd).st_ino))
+      os.close(fd)
+  except OSError as e:
+    _release(held)
+    raise repos.GitError("another git is at work in it: %s: %s" % (os.path.basename(path), e.strerror))
+  return held
+
+
+def _release(held):
+  """Take away the locks that are still ours. git takes them along with the folder it has removed."""
+  for path, inode in held:
+    try:
+      if os.lstat(path).st_ino == inode:
+        os.remove(path)
+    except OSError:
+      pass
+
+
+_KEPT = "; a backup is in the trash"
+
+
+def _unmake(r, folder, refs, same):
+  """Take away the backup of a worktree that was not touched, if same() says it still holds all that the backup does.
+  Gives what is to be said."""
+  try:
+    if same() and not _transact(r["path"], [("delete", ref, oid) for ref, oid in refs]):
+      _forget(r, folder)
+      return ""
+  except Exception:
+    pass
+  return _KEPT
+
+
+def _undo_tree(path, d, branch, oid):
+  """The command that makes it again: on its branch where that is still on the commit and free, else detached."""
+  add = ("-C", path, "worktree", "add")
+  alone = _shell(add + ("--detach", "--", d, oid))
+  if not branch:
+    return alone
+  return 'if [ "$(%s)" = %s ]; then { %s; } || { %s; }; else %s; fi' % (
+    _shell(("-C", path, "rev-parse", "--verify", "-q", "refs/heads/" + branch)), oid, _shell(add + ("--", d, branch)), alone, alone)
+
+
+def _remove_tree(r_path, item, now, near):
+  why, r, base, exact = _judge(r_path, item, now, near)
+  why = why or _weaker(item, exact)
+  if why:
+    return _result(item, why)
+  path, d, oid, branch = r["path"], item["name"], item["oid"], item["branch"]
+  gitdir = repos._gitdir(d)
+  goes = _ignored(r, item)
+  why = _unnamed(goes, item) or _found(d, goes, item)
+  if why:
+    return _result(item, why)
+  loose, slug = _left(d, gitdir, oid), _slug(d)
+  folder = _claim(r, now, {"kind": "tree", "name": slug, "oid": oid, "path": d, "branch": branch, "goes": goes})
+  top = TRASH + folder
+  backup = "%s/tree/%s" % (top, slug)
+  refs = [(backup, oid)] + [("%s/reflog/%s" % (top, i), i) for i in loose]
+  same = lambda: not _moved(d, item) and _left(d, gitdir, oid) == loose
+  on = [("verify", "refs/heads/" + branch, oid)] if branch else []
+  why = _transact(path, [("create",) + ref for ref in refs] + [("verify",) + base] + on, lambda: "" if same() else "it has moved since")
+  if why:
+    if backup not in _open(path)["refs"]:
+      _forget(r, folder)
+      return _result(item, why)
+    return _result(item, why + _KEPT)
+  held = []
+  try:
+    try:  # everything once more, now that no git can commit or check out in there
+      held = _hold(gitdir)
+      why, _, _, exact = _judge(r_path, item, now, near, ours=True)
+      why = why or _weaker(item, exact) or ("" if same() else "it has moved since") or _unnamed(_ignored(r, item), item)
+    except Exception as e:
+      why = _said(e)
+    if why:
+      return _result(item, why + _unmake(r, folder, refs, same))
+    undo = _undo_tree(path, d, branch, oid)
+    code, said = _act(path, "-c", "status.showUntrackedFiles=normal", "worktree", "remove", "--", d)
+    return _removed(item, d, gitdir, code, said, undo)
+  finally:
+    _release(held)
+
+
+def _removed(item, d, gitdir, code, said, undo):
+  """What is so after git was asked to remove a worktree, whatever it says."""
+  listed = os.path.isdir(gitdir)
+  if not os.path.lexists(d):
+    return _result(item, "git still lists it: git worktree remove takes it off the list" if listed else "", undo)
+  if not code:
+    return _result(item, "there is something in its folder again", undo)
+  if code < 0:
+    why = "git was killed: part of it may be gone, look in %s" % d
+  elif listed and os.path.isfile(os.path.join(d, ".git")):
+    why = said or "git did not remove it"
+  else:  # git takes it off its list even when it cannot delete all
+    why = "git stopped half way: part of it is left in %s, and git no longer knows it as a worktree; %s" % (d, said)
+  return _result(item, why + _KEPT)
 
 
 def _remove_branch(r_path, item, now):
@@ -1229,16 +1604,20 @@ def _trash(r):
 
 
 def trash(r_path):
-  """[{"repo", "folder", "kind", "name", "oid", "at", "age": seconds, "message": of a stash, "refs": [[ref, id]]}], the newest
-  first. The first ref is the thing itself, the rest is from its reflog, and "loose" the number of commits that no other ref but
+  """[{"repo", "folder", "kind", "name", "oid", "at", "age": seconds, "message": of a stash, "path" and "branch": of a
+  worktree, "refs": [[ref, id]]}], the newest first. The first ref is the thing itself, the rest is from its reflog, and "loose" the number of commits that no other ref but
   those of the trash holds, None when it cannot be told. at and age are None when the folder was not named by lidless."""
   if not repos.git(r_path, "for-each-ref", "--count=1", TRASH):
     return []  # most repos have none, and the rest takes more than one git
   now, r = time.time(), _open(r_path)
   found = _trash(r)
   loose = _only_there(r, found)
-  return [dict(e, age=None if e["at"] is None else max(0, now - e["at"]), message=_kept(r, e).get("message", "") if e["kind"] == "stash" else "", loose=n)
-          for e, n in zip(found, loose)]
+  out = []
+  for e, n in zip(found, loose):
+    note = _kept(r, e) if e["kind"] in ("stash", "tree") else {}
+    out.append(dict(e, age=None if e["at"] is None else max(0, now - e["at"]), message=note.get("message", ""),
+                    path=note.get("path", ""), branch=note.get("branch", ""), loose=n))
+  return out
 
 
 def _only_there(r, entries):
@@ -1297,7 +1676,8 @@ def _kept(r, e):
   try:
     note = json.loads(_text(_note(r, e["folder"])))
     ok = all(note[k] == e[k] for k in ("kind", "name", "oid")) and all(
-      isinstance(k, str) and isinstance(v, str) for k, v in note.get("settings", [])) and isinstance(note.get("message", ""), str)
+      isinstance(k, str) and isinstance(v, str) for k, v in note.get("settings", [])) and all(
+      isinstance(note.get(k, ""), str) for k in ("message", "path", "branch"))
     return note if ok else {}
   except (repos.GitError, ValueError, KeyError, TypeError):
     return {}
@@ -1305,7 +1685,9 @@ def _kept(r, e):
 
 def restore(r_path, entry):
   """Put an entry of `trash` back, {"item", "done", "why", "undo": ""}. It stays in the trash too. A stash comes back on
-  top of the list, the only place git has for it. Settings that are in the config by now stay as they are."""
+  top of the list, the only place git has for it. Settings that are in the config by now stay as they are. A worktree is
+  made again in its folder, on its branch where that is still on the commit and free, else detached; its post-checkout
+  hook runs, and ignored files do not come back."""
   try:
     r = _open(r_path)
     e = _find(r, entry)
@@ -1326,6 +1708,8 @@ def _restore(r, e):
     code, said = _act(command[1], *command[2:])
     ok = not code and oid in [s[0] for s in _stashes(r)]
     return (lost, True) if ok else (said or "git did not take it", False)
+  if e["kind"] == "tree":
+    return _restore_tree(r, e, note)
   if e["kind"] != "branch":
     return "it is a commit of a reflog: git branch <name> %s" % oid, False
   ref = "refs/heads/" + name
@@ -1344,3 +1728,21 @@ def _restore(r, e):
 
   why = _transact(path, [("verify", e["refs"][0][0], oid), ("create", ref, oid)], between)
   return (why, False) if why else ("; ".join([lost] * bool(lost) + others), True)
+
+
+def _restore_tree(r, e, note):
+  oid, d, branch = e["oid"], note.get("path", ""), note.get("branch", "")
+  if not os.path.isabs(d):
+    return "the file with its folder cannot be read: git worktree add --detach <folder> %s" % oid, False
+  if os.path.lexists(d) and (os.path.islink(d) or not os.path.isdir(d) or os.listdir(d)):
+    return "its folder is not free: %s" % d, False
+  ref, off = "refs/heads/" + branch, ""
+  if branch:
+    off = "it is gone" if ref not in r["refs"] else "it has moved" if r["refs"][ref] != oid else _held(r, branch, oid)
+  on = branch if not off else ""
+  code, said = _act(r["path"], "worktree", "add", *(("--", d, on) if on else ("--detach", "--", d, oid)))
+  at = repos.locate(d)
+  if not at or at[1] != r["common"] or _moved(d, {"branch": on, "oid": oid}):
+    return said or "git did not make it", False
+  where = "it is on the branch " + on if on else "it is detached" + (", not on %s: %s" % (branch, off) if branch else "")
+  return "; ".join([where, "ignored files do not come back"] + ["git said: " + said] * bool(code)), True

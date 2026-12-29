@@ -5,9 +5,9 @@ import time
 import unittest
 from unittest import mock
 
-from lidless import clean, github, landed, remotes, repos
+from lidless import clean, config, github, landed, remotes, repos
 
-from .clone import DAY, URL, Case, Clone, pull
+from .clone import DAY, URL, Case, Clone, TreeCase, pull
 from .world import sh, stops
 
 
@@ -611,7 +611,7 @@ class Stays(Case):
 
   def test_no_repo_and_no_such_kind(self):
     self.assertIn("no git repo", clean.check(self.top, self.c.branch("topic"), time.time())[0])
-    self.stays("only branches and stashes", dict(self.c.branch("topic"), kind="tree"))
+    self.stays("only branches, stashes and worktrees", dict(self.c.branch("topic"), kind="tag"))
 
   def test_an_autostash_or_a_stash_that_is_gone(self):
     self.stays("gone", dict(self.c.stash(1), oid=""))
@@ -834,6 +834,550 @@ class Trash(Case):
       self.assertEqual(c.g("cat-file", "-t", oid), "commit")
     self.assertTrue(clean.restore(c.d, next(e for e in clean.trash(c.d) if e["kind"] == "branch"))["done"])
     self.assertIn("branch.topic.remote=origin", c.config())
+
+
+class Trees(TreeCase):
+  """A worktree stays wherever something would be gone that the question did not name and no backup holds."""
+
+  def stays_tree(self, why, item, c=None, near=()):
+    c = c or self.c
+    before, there = c.refs(), os.path.lexists(item["name"])
+    self.assertRegex(clean.check(c.d, item, time.time(), near)[0], why)
+    got, = clean.remove(c.d, [item], time.time(), near)
+    self.assertEqual((got["done"], got["undo"]), (False, ""))
+    self.assertRegex(got["why"], why)
+    self.assertEqual((c.refs(), os.path.lexists(item["name"])), (before, there))
+
+  def test_it_would_go(self):
+    for c, t, item in self.layouts():
+      before = c.refs("refs/heads")
+      self.assertEqual(clean.check(c.d, item, time.time()), ("", True))
+      got, = clean.remove(c.d, [item], time.time())
+      self.assertEqual((got["done"], got["why"]), (True, ""))
+      self.assertTrue(got["undo"])
+      self.assertFalse(os.path.exists(t.d))
+      self.assertNotIn(item["name"], self.listed(c))
+      self.assertEqual(c.refs("refs/heads"), before)
+      self.assertEqual(sorted(ref.split("/")[4] for ref in c.refs("refs/lidless")), ["tree"])
+
+  def test_the_main_checkout(self):
+    self.c.g("checkout", "-q", "--detach", "topic")
+    self.stays_tree("main checkout", self.item(self.c))
+
+  def test_one_of_another_clone(self):
+    other = self.copy("other")
+    self.stays_tree("no worktree of this clone", self.item(self.add(c=other), other))
+
+  def test_locked(self):
+    t = self.add()
+    self.c.g("worktree", "lock", "--reason", "on a stick", t.d)
+    self.stays_tree("^it is locked: on a stick$", self.item(t))
+
+  def test_moved(self):
+    t = self.add()
+    item = self.item(t)
+    t.g("checkout", "-q", "--detach", "main")
+    self.stays_tree("it has moved", item)
+    t.g("checkout", "-q", "topic")
+    self.stays_tree("it has moved", item)  # on the commit, but on a branch now
+    self.c.g("worktree", "move", t.d, t.d + "-new")
+    self.stays_tree("gone or moved", item)
+
+  def test_a_link_in_its_place(self):
+    t = self.add()
+    item = self.item(t)
+    os.rename(t.d, t.d + "-new")
+    os.symlink(t.d + "-new", t.d)
+    self.stays_tree("gone or moved", item)
+
+  def test_not_finished(self):
+    t = self.add("wt", "topic")
+    t.g("merge", "-q", "--no-commit", "--no-ff", "-s", "ours", "main")
+    self.stays_tree("not finished", self.item(t))
+
+  def test_edits_and_new_files(self):
+    for n, change in enumerate((lambda t: self.put(t.d, "f"), lambda t: self.put(t.d, "new"),
+                                lambda t: (t.g("update-index", "--assume-unchanged", "f"), self.put(t.d, "f")))):
+      t = self.add("wt%d" % n)
+      item = self.item(t)
+      change(t)
+      self.c.g("config", "status.showUntrackedFiles", "no")
+      self.stays_tree("edits or new files", item)
+
+  def test_submodules(self):
+    t = self.add()
+    os.makedirs(os.path.join(t.g("rev-parse", "--absolute-git-dir"), "modules"))
+    self.stays_tree("submodules", self.item(t))
+
+  def test_a_ref_of_its_own(self):
+    t = self.add()
+    t.g("update-ref", "refs/worktree/x", "main")
+    self.stays_tree("a ref of its own, refs/worktree/x", self.item(t))
+
+  def test_a_repo_in_a_folder_of_the_index(self):
+    t = self.add("wt", "topic")
+    self.put(t.d, "lib/code")
+    t.g("add", "lib")
+    t.g("commit", "-qm", "lib")
+    t.g("init", "-q", "lib")
+    self.c.fetch("main", "topic")
+    self.merged_into_main(t)
+    self.stays_tree("lib/.git", self.item(t))
+
+  def merged_into_main(self, t):
+    """All of its HEAD squashed into origin/main."""
+    was = self.c.rev("origin/main")
+    self.c.fetch(main=self.c.g("commit-tree", "-p", was, "-m", "squash", t.g("rev-parse", "HEAD^{tree}")))
+
+  def test_a_worktree_or_a_repo_below(self):
+    t = self.add()
+    self.ignore(".claude/", "vendor/")
+    inner = self.add("wt/.claude/in", at="main")
+    self.stays_tree(".claude/in is a repo or worktree", self.item(t, goes=[".claude/"]))
+    self.c.g("worktree", "remove", inner.d)
+    t.g("init", "-q", "vendor/x")
+    self.stays_tree("vendor/x is a repo", self.item(t, goes=[".claude/", "vendor/"]), near=[os.path.join(t.d, "vendor", "x")])
+
+  def test_unreadable(self):
+    t = self.add()
+    with mock.patch.object(repos, "changes", side_effect=repos.GitError("odd")):
+      self.stays_tree("cannot be told: odd", self.item(t))
+
+  def test_another_git_at_work(self):
+    t = self.add()
+    for name in ("index.lock", "HEAD.lock"):
+      lock = self.put(t.g("rev-parse", "--absolute-git-dir"), name, "")
+      self.stays_tree("another git is at work in it.*" + name, self.item(t))
+      self.assertTrue(os.path.exists(lock))  # it is not ours to take away
+      os.remove(lock)
+
+  def test_settings_of_its_own(self):
+    self.c.g("config", "extensions.worktreeConfig", "true")
+    self.c.g("config", "--worktree", "user.name", "Me")
+    t = self.add()
+    self.assertEqual(clean.check(self.c.d, self.item(t), time.time())[0], "")  # what a new one gets too
+    t.g("config", "--worktree", "user.email", "other@example.invalid")
+    self.stays_tree("settings of its own", self.item(t))
+
+  def test_sparse(self):
+    t = self.add()
+    t.g("sparse-checkout", "set", "--no-cone", "/f")
+    self.stays_tree("settings of its own", self.item(t))
+
+  def test_not_landed(self):
+    t = self.add("wt", "topic")
+    t.commit(33, "only here")
+    self.stays_tree("nothing shows that it has landed", self.item(t))
+
+  def test_a_branch_that_may_be_new(self):
+    self.c.g("branch", "new", "main")
+    self.stays_tree("may be new", self.item(self.add("wt", "new")))
+
+  def test_on_a_trunk(self):
+    self.c.g("checkout", "-q", "topic")
+    self.stays_tree("on a trunk, main", self.item(self.add("wt", "main")))
+
+  def test_barred_and_weaker(self):
+    t = self.add()
+    item = self.item(t)
+    self.c.fetch("main", age=2 * DAY)
+    self.stays_tree(clean.FETCH_FIRST, item)
+    self.c.fetch("main")
+    with mock.patch.object(clean, "_landed", lambda r, i, data, now: ("", ("refs/remotes/origin/main", self.c.rev("origin/main")), False)):
+      got, = clean.remove(self.c.d, [item], time.time())
+    self.assertIn("weaker", got["why"])
+    self.assertTrue(os.path.exists(t.d))
+
+  def test_the_repo_lies_in_its_folder(self):
+    t = self.add()
+    self.ignore("store/")
+    store = os.path.join(t.d, "store")
+    os.rename(self.c.common(), store)
+    for at, git in ((self.c.d, store), (t.d, store + "/worktrees/wt")):
+      with open(os.path.join(at, ".git"), "w") as f:
+        f.write("gitdir: %s\n" % git)
+    self.stays_tree("the repo itself lies in its folder", self.item(t, goes=["store/"]))
+
+  def test_an_ignored_name_the_question_did_not_have(self):
+    t = self.add()
+    self.ignore("*.env", "log/")
+    self.put(t.d, "a.env")
+    self.put(t.d, "log/x")
+    before = self.c.refs()
+    for goes, new in (([], "a.env, log/"), (["log/"], "a.env")):
+      got, = clean.remove(self.c.d, [self.item(t, goes=goes)], time.time())
+      self.assertEqual((got["done"], got["why"]), (False, "new since the question: " + new))
+    self.assertEqual((self.c.refs(), clean.trash(self.c.d), os.path.exists(t.d)), (before, [], True))
+    got, = clean.remove(self.c.d, [self.item(t, goes=["a.env", "log/"])], time.time())
+    self.assertEqual((got["done"], os.path.exists(t.d)), (True, False))
+
+  def test_a_copy_of_what_the_main_checkout_has(self):
+    t = self.add()
+    self.ignore("*.env")
+    self.put(t.d, "a.env")
+    self.put(self.c.d, "a.env")
+    other = self.add("other")
+    self.put(other.d, "a.env")
+    got, = clean.remove(self.c.d, [self.item(t, main=other.d)], time.time())  # only the main checkout counts
+    self.assertEqual(got["why"], "new since the question: a.env")
+    self.assertTrue(clean.remove(self.c.d, [self.item(t)], time.time())[0]["done"])
+
+
+class TreeRaces(TreeCase):
+  """Another session does something between two steps. `_claim` follows the first look, `_act` is git removing."""
+
+  def go(self, step, act, item, after=False):
+    with self.during(step, act, after=after):
+      got, = clean.remove(self.c.d, [item], time.time())
+    return got
+
+  def held_back(self, t, got):
+    """The worktree is there as it was, and no lock of ours."""
+    self.assertEqual((got["done"], got["undo"], os.path.isdir(t.d)), (False, "", True), got)
+    admin = t.g("rev-parse", "--absolute-git-dir")
+    self.assertEqual([f for f in os.listdir(admin) if f.endswith(".lock")], [])
+
+  def acts(self, t):
+    return {"an edit": (lambda: self.put(t.d, "f"), "edits or new files"),
+            "a commit": (lambda: t.g("commit", "-q", "--allow-empty", "-m", "late"), "moved"),
+            "an ignored file": (lambda: self.put(t.d, "late.env"), "new since the question: late.env"),
+            "a lock": (lambda: self.c.g("worktree", "lock", t.d), "locked"),
+            "the branch": (lambda: self.c.g("update-ref", "refs/heads/topic", "main"), "moved|but expected"),
+            "another in its place": (lambda: (self.c.g("worktree", "remove", t.d), self.add(os.path.basename(t.d), at="main")), "moved")}
+
+  def test_after_the_first_look(self):
+    for n, what in enumerate(self.acts(self.c)):
+      for after in (False, True):
+        with self.subTest(what, after=after):
+          self.c = self.copy("a%d%d" % (n, after))
+          self.ignore("*.env")
+          t = self.add("wt%d%d" % (n, after), "topic" if what == "the branch" else "")
+          act, why = self.acts(t)[what]
+          got = self.go("_claim", act, self.item(t), after)
+          self.assertFalse(got["done"], got)
+          self.assertRegex(got["why"], why)
+          self.assertTrue(os.path.isdir(t.d))
+
+  def test_nobody_commits_between_the_last_look_and_git(self):
+    t = self.add()
+    item, failed = self.item(t), []
+
+    def act():
+      for args in (("commit", "-q", "--allow-empty", "-m", "late"), ("checkout", "-q", "main~1"), ("update-ref", "HEAD", "main")):
+        try:
+          t.g(*args)
+        except AssertionError as e:
+          failed.append("lock" in str(e))
+    got = self.go("_act", act, item)
+    self.assertEqual((failed, got["done"]), ([True] * 3, True))
+
+  def test_git_refuses_what_came_late(self):
+    for n, (what, why) in enumerate((("an edit", "modified or untracked"), ("a lock", "locked"), ("the branch", "modified or untracked"))):
+      with self.subTest(what):
+        self.c = self.copy("g%d" % n)
+        t = self.add("wt%d" % n, "topic" if what == "the branch" else "")
+        got = self.go("_act", self.acts(t)[what][0], self.item(t))
+        self.held_back(t, got)
+        self.assertIn(why, got["why"])
+        self.assertIn("a backup is in the trash", got["why"])
+        self.assertEqual([e["kind"] for e in clean.trash(self.c.d)], ["tree"])
+
+  def test_replaced_between_the_last_look_and_git(self):
+    t = self.add()
+    item, oid = self.item(t), self.c.rev("topic")
+
+    def act():
+      self.c.g("worktree", "remove", "--force", t.d)
+      self.add("wt", at="main")
+      self.put(t.d, "f")
+    got = self.go("_act", act, item)
+    self.assertFalse(got["done"])
+    with open(os.path.join(t.d, "f")) as f:
+      self.assertEqual(f.read(), "mine\n")
+    self.assertEqual([e["oid"] for e in clean.trash(self.c.d)], [oid])
+
+  def test_an_ignored_file_that_comes_at_the_very_last_goes(self):
+    """A known gap: git has no way to hold it back."""
+    self.ignore("*.env")
+    t = self.add()
+    self.assertTrue(self.go("_act", lambda: self.put(t.d, "late.env"), self.item(t))["done"])
+
+  def test_git_is_killed_before_it_begins(self):
+    t = self.add()
+    with mock.patch.object(clean, "_act", lambda *a: (-9, "")):
+      got, = clean.remove(self.c.d, [self.item(t)], time.time())
+    self.held_back(t, got)
+    self.assertRegex(got["why"], "git was killed.*a backup is in the trash")
+
+  def test_git_says_no(self):
+    t = self.add()
+    with mock.patch.object(clean, "_act", lambda *a: (128, "fatal: no")):
+      got, = clean.remove(self.c.d, [self.item(t)], time.time())
+    self.held_back(t, got)
+    self.assertEqual(got["why"], "fatal: no; a backup is in the trash")
+
+  @unittest.skipIf(os.geteuid() == 0, "root may write anywhere")
+  def test_git_stops_half_way(self):
+    self.ignore("log/")
+    t = self.add()
+    self.put(t.d, "log/x")
+    at = os.path.join(t.d, "log")
+    os.chmod(at, 0o500)
+    self.addCleanup(lambda: os.path.isdir(at) and os.chmod(at, 0o700))
+    got, = clean.remove(self.c.d, [self.item(t, goes=["log/"])], time.time())
+    self.assertEqual((got["done"], got["undo"]), (False, ""))
+    self.assertRegex(got["why"], "git stopped half way: part of it is left in .*a backup is in the trash")
+    self.assertTrue(os.path.exists(os.path.join(at, "x")))
+    self.assertEqual(len(clean.trash(self.c.d)), 1)
+
+
+class Nested(TreeCase):
+  """A repo below an ignored name is named before it goes, when it has work of its own."""
+
+  def setUp(self):
+    super().setUp()
+    self.ignore("tmp/", "vendor/", "node_modules/")
+    self.t = self.add()
+
+  def clone(self, name="tmp/probe"):
+    at = os.path.join(self.t.d, name)
+    self.c.g("clone", "-q", self.c.d, at)
+    return Clone(at)
+
+  def init(self, name="tmp/probe"):
+    at = os.path.join(self.t.d, name)
+    self.c.g("init", "-q", "-b", "main", at)
+    return Clone(at)
+
+  def look(self, *names, seconds=60):
+    return clean.look(self.t.d, list(names or ["tmp/"]), seconds)[1]
+
+  def said(self, *names):
+    return {r["path"]: r["what"] for r in self.look(*names)}
+
+  def stays_for(self, path, why="a git repo with work of its own since the question: ", goes=("tmp/",), repos=()):
+    got, = clean.remove(self.c.d, [self.item(self.t, goes=list(goes), repos=list(repos))], time.time())
+    self.assertEqual((got["done"], got["why"]), (False, why + path))
+    self.assertEqual((os.path.isdir(self.t.d), clean.trash(self.c.d)), (True, []))
+
+  def named_then_goes(self, what, path="tmp/probe", goes=("tmp/",)):
+    self.assertEqual(self.said(*goes), {path: what})
+    self.stays_for(path, goes=goes)
+    got, = clean.remove(self.c.d, [self.item(self.t, goes=list(goes), repos=[path])], time.time())
+    self.assertEqual((got["done"], got["why"], os.path.exists(self.t.d)), (True, "", False))
+
+  def test_a_commit_of_its_own(self):
+    probe = self.clone()
+    probe.commit(1)
+    probe.commit(2)
+    self.named_then_goes("2 commits on no remote")
+
+  def test_only_a_stash(self):
+    probe = self.clone()
+    probe.edit(1)
+    probe.g("stash", "push", "-q")
+    self.named_then_goes("a stash")
+
+  def test_only_a_tag(self):
+    probe = self.clone()
+    probe.g("tag", "keep", probe.g("commit-tree", "-p", "HEAD", "-m", "x", "HEAD^{tree}"))
+    self.named_then_goes("1 commit on no remote")
+
+  def test_nothing_of_its_own(self):
+    self.clone()
+    self.assertEqual(self.said(), {})
+    self.assertTrue(clean.remove(self.c.d, [self.item(self.t, goes=["tmp/"])], time.time())[0]["done"])
+
+  def test_without_a_remote(self):
+    probe = self.init()
+    self.put(probe.d, "a")
+    probe.g("add", "a")
+    probe.g("commit", "-qm", "a")
+    self.named_then_goes("1 commit, no remote")
+
+  def test_an_empty_one(self):
+    self.init()
+    self.named_then_goes("no remote")
+
+  def test_edits(self):
+    probe = self.clone()
+    probe.edit(1)
+    self.named_then_goes("edits")
+
+  def test_files_that_status_does_not_look_at(self):
+    probe = self.clone()
+    probe.g("update-index", "--assume-unchanged", "f")
+    self.assertEqual(self.said(), {"tmp/probe": "files that status does not look at"})
+
+  def test_a_gem_that_bundler_has_rewritten(self):
+    name = "vendor/bundle/ruby/3.0/bundler/gems/x-1a2b"
+    gem = self.clone(name)
+    self.put(gem.d, "x.gemspec", "as written\n")
+    gem.g("add", "x.gemspec")
+    gem.g("commit", "-qm", "spec")
+    gem.g("update-ref", "refs/remotes/origin/main", "HEAD")
+    self.put(gem.d, "x.gemspec", "by bundler\n")
+    self.assertEqual(self.said("vendor/"), {})
+    gem.edit(1)
+    self.assertEqual(self.said("vendor/"), {name: "edits"})
+
+  def test_two_levels_deep_and_the_name_itself(self):
+    self.clone("tmp/a/b/probe").commit(1)
+    self.init("vendor")
+    self.assertEqual(self.said("tmp/", "vendor/"), {"tmp/a/b/probe": "1 commit on no remote", "vendor": "no remote"})
+
+  def test_a_link_to_a_repo_elsewhere(self):
+    other = self.copy("other")
+    os.makedirs(os.path.join(self.t.d, "tmp"))
+    os.symlink(other.d, os.path.join(self.t.d, "tmp", "away"))
+    self.assertEqual(self.said(), {})
+
+  def test_one_that_comes_after_the_question(self):
+    self.put(self.t.d, "tmp/x")
+    self.assertEqual(self.said(), {})
+    self.init()
+    self.stays_for("tmp/probe")
+
+  def test_one_without_work_that_gets_some(self):
+    probe = self.clone()
+    self.assertEqual(self.said(), {})
+    probe.commit(1)
+    self.stays_for("tmp/probe")
+
+  @unittest.skipIf(os.geteuid() == 0, "root may read anywhere")
+  def test_below_a_folder_that_cannot_be_read(self):
+    self.init("tmp/shut/probe")
+    at = os.path.join(self.t.d, "tmp", "shut")
+    os.chmod(at, 0)
+    self.addCleanup(lambda: os.path.isdir(at) and os.chmod(at, 0o700))
+    self.assertEqual(self.said(), {"tmp/shut": "cannot be read"})
+    self.stays_for("tmp/shut", "whether a git repo with work of its own is there cannot be told: ")
+
+  def test_a_repo_that_cannot_be_read(self):
+    self.put(self.t.d, "tmp/probe/.git", "gitdir: /nowhere\n")
+    self.assertEqual(self.said(), {"tmp/probe": "cannot be read"})
+    self.stays_for("tmp/probe", "whether a git repo with work of its own is there cannot be told: ")
+
+  def test_no_time_is_never_nothing(self):
+    self.clone().commit(1)
+    self.assertEqual(clean.look(self.t.d, ["tmp/"], 0), ({"tmp/": (0, False)}, [{"path": "tmp", "what": "not all of it was looked through", "read": False}]))
+    with mock.patch.object(clean, "weigh", lambda d, names, seconds, found: found.append((os.path.join(d, "tmp", "probe"), "")) or {}):
+      self.assertEqual(self.said_at(0), {"tmp/probe": "not looked into"})
+
+  def said_at(self, seconds):
+    return {r["path"]: r["what"] for r in self.look(seconds=seconds)}
+
+  def test_a_worktree_of_another_repo(self):
+    other = self.copy("other")
+    at = os.path.join(self.t.d, "tmp", "wt")
+    other.g("worktree", "add", "-q", "--detach", at, "topic")
+    self.assertEqual(self.said(), {})  # what its branches hold stays with that repo
+    Clone(at).commit(1)
+    self.named_then_goes("1 commit on no branch or remote", "tmp/wt")
+
+  def test_its_config_runs_nothing(self):
+    probe = self.clone()
+    ran = os.path.join(self.top, "ran")
+    program = self.put(self.top, "program", "#!/bin/sh\ntouch %s\ncat\n" % ran)
+    os.chmod(program, 0o755)
+    self.put(probe.d, ".git/info/attributes", "f filter=x\ng filter=y\n")
+    for key in ("core.fsmonitor", "filter.x.clean", "filter.y.process"):
+      probe.g("config", key, program)
+    probe.g("config", "filter.x.required", "true")
+    for name in ("post-index-change", "reference-transaction"):
+      os.chmod(self.put(probe.d, ".git/hooks/" + name, "#!/bin/sh\ntouch %s\n" % ran), 0o755)
+    os.utime(os.path.join(probe.d, "f"), (1, 1))  # so that git has to read it
+    self.assertEqual(self.said(), {})
+    self.assertFalse(os.path.exists(ran))
+
+
+class TreeRefused(TreeCase):
+  """What `check` refuses a worktree for, `worktree` says too."""
+
+  def both(self, t, why):
+    item = self.item(t)
+    read = clean.worktree(dict(item, path=item["name"], main=False), item["main"])
+    self.assertRegex(read["why"], why)
+    self.assertEqual((read["why"], read["goes"]), (clean.check(self.c.d, item, time.time())[0], None))
+
+  def test_on_a_trunk(self):
+    self.c.g("checkout", "-q", "topic")
+    self.both(self.add("wt", "main"), "on a trunk, main")
+
+  def test_another_git_at_work(self):
+    t = self.add()
+    for name in ("index.lock", "HEAD.lock"):
+      lock = self.put(t.g("rev-parse", "--absolute-git-dir"), name, "")
+      self.both(t, name)
+      os.remove(lock)
+
+  def test_settings_of_its_own(self):
+    t = self.add()
+    t.g("sparse-checkout", "set", "--no-cone", "/f")
+    self.both(t, "settings of its own")
+
+  def test_the_repo_lies_in_its_folder(self):
+    t = self.add()
+    self.ignore("store/")
+    store = os.path.join(t.d, "store")
+    os.rename(self.c.common(), store)
+    for at, git in ((self.c.d, store), (t.d, store + "/worktrees/wt")):
+      with open(os.path.join(at, ".git"), "w") as f:
+        f.write("gitdir: %s\n" % git)
+    self.both(t, "the repo itself lies in its folder")
+
+
+class Sizes(TreeCase):
+  def test_weigh(self):
+    d = self.top + "/w"
+    self.put(d, "log/a", "x" * 100)
+    self.put(d, "log/deep/b", "x" * 20)
+    self.put(d, "one", "x" * 5)
+    self.put(self.top, "outside/big", "x" * 9000)
+    os.symlink(self.top + "/outside", d + "/log/link")
+    os.link(d + "/log/a", d + "/log/again")
+    os.symlink(self.top + "/outside", d + "/away")
+    got = clean.weigh(d, ["log/", "one", "away", "gone"], 60)
+    link = os.lstat(d + "/log/link").st_size
+    self.assertEqual(got, {"log/": (120 + link, True), "one": (5, True), "away": (os.lstat(d + "/away").st_size, True), "gone": (0, True)})
+    self.assertEqual(clean.weigh(d, ["log/", "one"], 0), {"log/": (0, False), "one": (0, False)})
+
+  @unittest.skipIf(os.geteuid() == 0, "root may read anywhere")
+  def test_what_cannot_be_read_is_not_whole(self):
+    d = self.top + "/w"
+    self.put(d, "log/shut/a")
+    os.chmod(d + "/log/shut", 0)
+    self.addCleanup(os.chmod, d + "/log/shut", 0o700)
+    self.assertEqual(clean.weigh(d, ["log/"], 60), {"log/": (0, False)})
+
+  def test_said(self):
+    for n, words in ((0, "0 B"), (512, "512 B"), (999, "999 B"), (1000, "1.0 KB"), (48000, "48 KB"), (7300000, "7.3 MB"),
+                     (999999, "1.0 MB"), (1200000000, "1.2 GB"), (3400000000000, "3.4 TB")):
+      self.assertEqual(clean.say_size(n), words)
+    self.assertEqual(clean.say_size(1200000000, False), "over 1.2 GB")
+
+
+class Expected(unittest.TestCase):
+  def split(self, patterns, *names):
+    return clean.expected(list(names), patterns)[0]
+
+  def test_the_default_list(self):
+    patterns = config.Settings().items("clean_ignored")
+    self.assertEqual(patterns, [".DS_Store", "__pycache__", "node_modules", "log", "tmp"])
+    on = [".DS_Store", "lib/__pycache__/", "node_modules/", "web/node_modules/", "log/development.log", "tmp/"]
+    off = [".env", "logs/", "catalog", "config/master.key"]
+    self.assertEqual(clean.expected(on + off, patterns), (on, off))
+
+  def test_a_name_and_a_path(self):
+    self.assertEqual(self.split(["*.log"], "a.log", "x/b.log", "a.log.bak", "c.log/"), ["a.log", "x/b.log", "c.log/"])
+    self.assertEqual(self.split(["web/dist"], "web/dist/", "web/dist/x", "dist/", "a/web/dist/", "web/"), ["web/dist/", "web/dist/x"])
+    self.assertEqual(self.split(["/dist", "log/"], "dist/", "a/dist/", "a/log/"), ["dist/", "a/log/"])
+    self.assertEqual(self.split(["a/*", "v?"], "a/b", "a/b/c", "x/a/b", "v1", "v10"), ["a/b", "a/b/c", "v1"])
+    self.assertEqual(self.split([], "a"), [])
+
+  def test_the_setting_takes_the_place_of_the_default(self):
+    conf = config.Settings(config.parse("clean_ignored = .env , dist\n"))
+    self.assertEqual((conf.items("clean_ignored"), conf.unknown()), ([".env", "dist"], []))
 
 
 if __name__ == "__main__":

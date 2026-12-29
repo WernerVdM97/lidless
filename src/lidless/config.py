@@ -19,6 +19,7 @@ DEFAULTS = {
   "palette": "",
   "jira_url": "",
   "jira_projects": "",
+  "clean_ignored": ".DS_Store,__pycache__,node_modules,log,tmp",
 }
 _FALSE = ("0", "false", "no", "off")
 

@@ -12,7 +12,7 @@ from unittest import mock
 
 from lidless import clean, github, glyphs, landed, repos
 
-from .clone import Case, Clone
+from .clone import Case, Clone, TreeCase
 
 
 class Branches(Case):
@@ -778,6 +778,166 @@ class Everything(Case):
         self.assertEqual((drop(c.refs()), sorted(c.stashes()), c.config()), (drop(refs), sorted(stashes), config))
         gone += len(items)
     self.assertGreater(gone, 2 * len(self.seeds))
+
+
+class Trees(TreeCase):
+  """A worktree that went comes back: with `restore`, or with the command pasted into a shell."""
+
+  def gone(self, item, c=None):
+    got, = clean.remove((c or self.c).d, [item], time.time())
+    self.assertEqual((got["done"], got["why"]), (True, ""))
+    self.assertFalse(os.path.exists(item["name"]))
+    return got
+
+  def entry(self, c=None, name=None):
+    found = [e for e in clean.trash((c or self.c).d) if e["kind"] == "tree" and name in (None, e["path"])]
+    return found[0]
+
+  def there(self, t, item):
+    self.assertEqual((self.item(t)["oid"], self.item(t)["branch"], t.g("status", "--porcelain")), (item["oid"], item["branch"], ""))
+
+  def test_there_and_back(self):
+    for c, t, item in self.layouts():
+      self.gone(item, c)
+      entry = self.entry(c)
+      self.assertEqual((entry["path"], entry["branch"], entry["oid"], entry["message"]), (item["name"], item["branch"], item["oid"], ""))
+      self.assertRegex(entry["refs"][0][0], r"^refs/lidless/trash/\d{8}-\d{6}/tree/wt\d\d$")
+      got = clean.restore(c.d, entry)
+      how = "it is on the branch topic" if item["branch"] else "it is detached"
+      self.assertEqual(got, {"item": entry, "done": True, "why": how + "; ignored files do not come back", "undo": ""})
+      self.there(t, item)
+      self.assertEqual(len(clean.trash(c.d)), 1)
+
+  def test_the_command(self):
+    for c, t, item in self.layouts():
+      self.undo(self.gone(item, c))
+      self.there(t, item)
+
+  def test_odd_folders(self):
+    for n, name in enumerate(("w t", "it's \"here\"", "-wt", "odd\n$(x) ;é", "=ls", "...")):
+      for branch in ("", "topic"):
+        with self.subTest(name, branch=branch):
+          t = self.add(name, branch)
+          item = self.item(t)
+          self.undo(self.gone(item))
+          self.there(t, item)
+          self.gone(item)
+          self.assertTrue(clean.restore(self.c.d, self.entry(name=item["name"]))["done"])
+          self.there(t, item)
+          self.c.g("worktree", "remove", "--", t.d)
+
+  def test_the_branch_is_not_there_to_go_on(self):
+    for n, (change, why) in enumerate(((lambda c: c.g("branch", "-qD", "topic"), "it is gone"),
+                                       (lambda c: c.g("update-ref", "refs/heads/topic", "main"), "it has moved"),
+                                       (lambda c: self.add("other%d" % n, "topic", c), "checked out in worktree other2"))):
+      for back in ("restore", "undo"):
+        with self.subTest(why, back=back):
+          self.c = self.copy("b%d%s" % (n, back))
+          t = self.add("wt%d%s" % (n, back), "topic")
+          item = self.item(t)
+          got = self.gone(item)
+          if back == "undo" and n == 2:
+            change = lambda c: self.add("other2u", "topic", c)
+          change(self.c)
+          if back == "undo":
+            self.undo(got)
+          else:
+            said = clean.restore(self.c.d, self.entry())
+            self.assertTrue(said["done"], said)
+            self.assertIn("it is detached, not on topic: " + why, said["why"])
+          self.assertEqual((self.item(t)["oid"], self.item(t)["branch"]), (item["oid"], ""))
+
+  def test_the_folder_is_not_free(self):
+    t = self.add()
+    item = self.item(t)
+    got = self.gone(item)
+    self.put(t.d, "new")
+    said = clean.restore(self.c.d, self.entry())
+    self.assertEqual((said["done"], said["why"]), (False, "its folder is not free: " + item["name"]))
+    with self.assertRaises(AssertionError):
+      self.undo(got)
+    self.assertEqual(os.listdir(t.d), ["new"])
+    os.remove(os.path.join(t.d, "new"))  # an empty folder is free
+    self.assertTrue(clean.restore(self.c.d, self.entry())["done"])
+    self.there(t, item)
+
+  def test_the_hook_after_a_checkout_runs(self):
+    t = self.add()
+    item = self.item(t)
+    self.gone(item)
+    path = self.put(self.c.common(), "hooks/post-checkout", "#!/bin/sh\necho setup failed >&2\nexit 1\n")
+    os.chmod(path, 0o755)
+    said = clean.restore(self.c.d, self.entry())
+    self.assertTrue(said["done"], said)
+    self.assertRegex(said["why"], r"(?s)git said: .*setup failed")
+    self.there(t, item)
+
+  def test_the_note_is_gone(self):
+    item = self.item(self.add())
+    self.gone(item)
+    shutil.rmtree(os.path.join(self.c.common(), "lidless", "trash"))
+    entry, = clean.trash(self.c.d)
+    said = clean.restore(self.c.d, entry)
+    self.assertEqual((said["done"], entry["path"]), (False, ""))
+    self.assertIn("git worktree add --detach <folder> " + item["oid"], said["why"])
+
+  def test_commits_that_nothing_else_holds(self):
+    for back in ("restore", "undo"):
+      with self.subTest(back):
+        self.c = self.copy("h" + back)
+        t = self.add("wt" + back)
+        head, draft = self.c.rev("topic"), self.c.rev("topic~1")
+        self.c.g("branch", "-qD", "topic")
+        idea = t.g("commit-tree", "-p", "HEAD", "-m", "an idea", "HEAD^{tree}")
+        t.g("update-ref", "-m", "there", "HEAD", idea)
+        t.g("update-ref", "-m", "and back", "HEAD", head)
+        item = self.item(t)
+        got = self.gone(item)
+        entry = self.entry()
+        self.assertIn(["refs/lidless/trash/%s/reflog/%s" % (entry["folder"], idea), idea], entry["refs"])
+        self.assertEqual(entry["loose"], 1)
+        self.c.g("reflog", "expire", "--expire=now", "--all")
+        self.c.g("gc", "-q", "--prune=now")
+        self.undo(got) if back == "undo" else self.assertTrue(clean.restore(self.c.d, entry)["done"])
+        self.there(t, item)
+        for oid in (head, draft, idea):
+          self.assertEqual(self.c.g("cat-file", "-t", oid), "commit")
+
+  def test_what_an_older_backup_holds_is_backed_up_again(self):
+    t = self.add()
+    idea = t.g("commit-tree", "-p", "HEAD", "-m", "an idea", "HEAD^{tree}")
+    t.g("update-ref", "-m", "there", "HEAD", idea)
+    t.g("update-ref", "-m", "and back", "HEAD", "topic")
+    self.c.g("update-ref", "refs/lidless/trash/20200101-000000/branch/old", idea)
+    self.gone(self.item(t))
+    self.assertIn(idea, [oid for _, oid in self.entry()["refs"]])
+
+  def test_two_on_one_commit_in_one_second(self):
+    items = [self.item(self.add(name)) for name in ("a/wt", "b/wt")]
+    got = clean.remove(self.c.d, items, time.time())
+    self.assertEqual([(i["done"], i["why"]) for i in got], [(True, "")] * 2)
+    entries = clean.trash(self.c.d)
+    self.assertEqual((len(entries), len({e["folder"] for e in entries}), {e["path"] for e in entries}), (2, 2, {i["name"] for i in items}))
+    for entry in entries:
+      self.assertTrue(clean.restore(self.c.d, entry)["done"])
+    self.assertLessEqual({i["name"] for i in items}, set(self.listed()))
+
+  def test_the_worktree_goes_before_the_branch_stays(self):
+    t = self.add("wt", "topic")
+    got = clean.remove(self.c.d, [self.c.branch("topic"), self.item(t), self.c.stash(1)], time.time())
+    self.assertEqual([i["done"] for i in got], [True] * 3)
+
+  def test_emptied(self):
+    self.gone(self.item(self.add()))
+    entry = self.entry()
+    self.assertFalse(clean.empty(self.c.d, [entry], time.time())[0]["done"])
+    self.assertTrue(clean.empty(self.c.d, [entry], time.time() + 31 * 86400)[0]["done"])
+    self.assertEqual((clean.trash(self.c.d), os.listdir(os.path.join(self.c.common(), "lidless", "trash"))), ([], []))
+
+  def test_an_entry_of_an_older_lidless_has_no_folder(self):
+    self.assertTrue(self.remove(self.c.branch("topic"))[0]["done"])
+    entry, = clean.trash(self.c.d)
+    self.assertEqual((entry["path"], entry["branch"]), ("", ""))
 
 
 class Never(unittest.TestCase):
